@@ -1735,41 +1735,53 @@ pub(crate) fn default_fields(text: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-// Visit separator spans in the original UTF-8 text. A single delimiter can
+// Visit separator spans until the callback returns false. A single delimiter can
 // use str's character search even when the delimiter is a multibyte scalar.
-pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str)) {
+pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> bool) {
     let mut chars = ifs.chars();
     let Some(first) = chars.next() else { return };
     if chars.next().is_none() {
         for (i, sep) in text.match_indices(first) {
-            visit(i, sep);
+            if !visit(i, sep) {
+                break;
+            }
         }
     } else if ifs == crate::word::DEFAULT_IFS {
         for i in memchr::memchr3_iter(b' ', b'\t', b'\n', text.as_bytes()) {
-            visit(i, &text[i..i + 1]);
+            if !visit(i, &text[i..i + 1]) {
+                break;
+            }
         }
     } else if let [a, b] = ifs.as_bytes()
         && ifs.is_ascii()
     {
         for i in memchr::memchr2_iter(*a, *b, text.as_bytes()) {
-            visit(i, &text[i..i + 1]);
+            if !visit(i, &text[i..i + 1]) {
+                break;
+            }
         }
     } else if let [a, b, c] = ifs.as_bytes()
         && ifs.is_ascii()
     {
         for i in memchr::memchr3_iter(*a, *b, *c, text.as_bytes()) {
-            visit(i, &text[i..i + 1]);
+            if !visit(i, &text[i..i + 1]) {
+                break;
+            }
         }
     } else if ifs.is_ascii() {
         let mask = ifs.bytes().fold(0u128, |mask, b| mask | (1u128 << b));
         for (i, b) in text.bytes().enumerate() {
             if b.is_ascii() && mask & (1u128 << b) != 0 {
-                visit(i, &text[i..i + 1]);
+                if !visit(i, &text[i..i + 1]) {
+                    break;
+                }
             }
         }
     } else {
         for (i, sep) in text.match_indices(|c| ifs.contains(c)) {
-            visit(i, sep);
+            if !visit(i, sep) {
+                break;
+            }
         }
     }
 }
@@ -1826,6 +1838,7 @@ impl Fields<'_> {
                 self.whitespace = false;
             }
             start = i + sep.len();
+            true
         });
         if start < text.len() {
             self.literal(&text[start..], true);

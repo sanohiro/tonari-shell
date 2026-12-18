@@ -1585,7 +1585,7 @@ pub fn line(
         if action != Action::Insert {
             edit.undo.boundary();
         }
-        let history_position = recall.position();
+        let mut history_position = recall.position();
         let history_navigation = matches!(
             action,
             Action::Up
@@ -1634,7 +1634,12 @@ pub fn line(
             Action::NextDirectory => Action::ForwardWord,
             action => action,
         };
-        if (history_navigation
+        if (history_navigation && (session.vi || !recall.local_step(action, cursor))
+            || recall.position() < session.history_lines().len()
+                && matches!(
+                    action,
+                    Action::Search | Action::ForwardSearch | Action::LastArg
+                )
             || matches!(
                 action,
                 Action::ViSearch
@@ -1647,7 +1652,8 @@ pub fn line(
             && session.initial_history.is_some()
         {
             session.load_initial_history();
-            recall = recall::Recall::new(session.history_lines().len());
+            recall.prepend_history(session.history_lines().len());
+            history_position = recall.position();
         }
         if action == Action::ViRepeatSearch {
             if recall.search(

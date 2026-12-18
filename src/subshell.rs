@@ -549,7 +549,6 @@ fn wrapped_capture(
             cmd.to_owned_command(),
             session,
             last,
-            None,
         ));
     }
     if !can_elide_child(session)
@@ -1070,6 +1069,7 @@ fn capture_simple(
             // SHELLOPTS lets even a literal external command observe those changes.
             _ if body.len() == 1
                 && crate::execute::can_capture_external(program)
+                && !session.functions.contains_key("command_not_found_handle")
                 && !((session.verbose || session.errexit || session.jobs.controlling())
                     && session.is_exported("SHELLOPTS")) =>
             {
@@ -1106,29 +1106,8 @@ fn capture_simple(
         };
         safe.then_some(())
     };
-    if let [statement] = body
-        && !statement.negated
-        && statement.condition == parser::Condition::Always
-        && let parser::Command::Pipeline(stages) = &statement.command
-        && let [writer, reader] = stages.as_ref()
-        && writer.redirects.is_empty()
-        && reader.redirects.is_empty()
-        && matches!(
-            writer.words.first().and_then(Word::as_literal),
-            Some("echo" | "printf")
-        )
-        && reader
-            .words
-            .first()
-            .and_then(Word::as_literal)
-            .is_some_and(crate::execute::can_capture_external)
-        && !session.jobs.controlling()
-        && can_elide_child(session)
-        && command(SimpleRef::Command(writer)).is_some()
-        && command(SimpleRef::Command(reader)).is_some()
-    {
-        return crate::execute::capture_with_writer(writer, reader, session, last);
-    }
+    // A pipeline reader can observe the substitution shell as its
+    // parent, even when the producer fits in an empty pipe.
     if !body.iter().all(|s| {
         !s.negated && SimpleRef::from_statement(s).is_some_and(|cmd| command(cmd).is_some())
     }) {
@@ -1162,7 +1141,6 @@ fn capture_simple(
                 cmd.to_owned_command(),
                 session,
                 last,
-                None,
             ));
         }
         let captured = std::cell::Cell::new(None);

@@ -1,5 +1,363 @@
 # Startup and execution / 起動と実行性能
 
+<a id="x64-audit"></a>
+## 2026-12-18 · x86-64 follow-up / 全項目の再調査
+
+[150-row source inventory](x64-20261218/audit.csv) ·
+[125 comparisons](x64-20261218/audit-times.csv) ·
+[Scaling](x64-20261218/scale.csv) · [Trial](x64-20261218/trial.csv) ·
+[Before syscalls](x64-20261218/syscalls.csv) ·
+[After syscalls](x64-20261218/audit-syscalls.csv) ·
+[Core](x64-20261218/audit-core.txt) · [Editor](x64-20261218/audit-editor.txt) ·
+[Pnut](x64-20261218/audit-pnut.txt) · [Notes](engineering-notes.md#x64-audit)
+
+Same Ryzen 9 5950X, WSL2, ext4, tools and runner as the
+[earlier run](#x64-dec18). Here `before` is that run's final release.
+Use separate fresh static PIE builds, equal-length paths, the same
+working tree and the original benchmark document for both executables.
+The trial changed substitution, PATH, replacement and extended matching,
+including a stack buffer for access checks. The revision drops that
+buffer and adds early rejection in dynamic case arms.
+
+| Build / 版 | File B | .text B |
+|---|---:|---:|
+| Before | 2,977,112 | 2,738,280 |
+| Trial | 2,979,128 | 2,740,421 |
+| Revised | 2,955,160 | 2,716,442 |
+
+The revised file exceeds the maintenance guideline by 255,160 B and
+has 44,840 B of headroom under the hard limit. PGO and layout affect
+these differences. No performance baseline was updated.
+
+### Margin against ksh93 / ksh93 との差
+
+Per-row elapsed medians over eight rotations after two warmups.
+The last column is the median of the individual Tonari/ksh93 ratios.
+The 80% threshold illustrates the margin. Each row has equal weight,
+including repeated workloads. The additional probes are separate.
+
+| Suite | Faster / comparable | ≤80% | ≤50% | Median ratio |
+|---|---:|---:|---:|---:|
+| portable | 15/15 | 14 | 9 | 0.434 |
+| korn | 28/28 | 28 | 25 | 0.357 |
+| reuse | 19/19 | 19 | 18 | 0.361 |
+| continuations | 19/19 | 18 | 17 | 0.350 |
+| default | 17/17 | 16 | 11 | 0.431 |
+| development | 8/8 | 6 | 1 | 0.657 |
+| loops | 17/18 | 16 | 15 | 0.294 |
+| Total | 123/124 | 117 | 96 | 0.375 |
+
+Only seven ratios exceeded 0.80. Six invoke external tools
+(`cut`, `cutpipe`, `launch`, `external`, `exports`, `repo`).
+The remaining `continuations/filetest` joins a path and checks it
+10,000 times. Each stat can see a different file. Reusing the path
+buffer is safer than caching metadata. The separate `korn/probe`
+trial replaced CString allocation with stack storage. Its 20-run
+median moved from 2.797 to 2.820 ms (ksh93 3.753, Bash 5.109).
+Keep the original implementation. Both the 1,000 file type checks
+and 1,000 permission checks are necessary.
+
+Bash lost 125/125, with 110 at half time or less and 114 within
+two thirds. Above two thirds were portable/{git,pipe,external},
+default/{git,search,pipe,launch}, development/{repo,exports} and
+loops/{cut,cutpipe}. Dash and zsh each took longer on 15/15 portable
+rows in this sample. Small differences in external launches are
+unstable. As before, ksh93 lacks `local` for default/call.
+
+前回の最終版を比較元とし、同じ環境で個別に PGO ビルドした。新版は
+配布上限まで 44,840 B、維持目安を 255,160 B 超える。8回の中央値を
+各行で比較し、重複入力を含め等しく数えた。右端は各行の時間比の中央値。
+8割以下を差の目安に使った。ksh93 の8割を超えた7件のうち6件が外部起動を
+含む。残る filetest は1万回のファイル検査で、パスの格納域は再利用できても
+検査結果は使い回せない。別の probe で権限検査の文字列をスタックに置く案は
+効果がなく撤回。Bash 比で半分以下は110件、3分の2を超えた上記11件は
+すべて外部処理を含む。dash と zsh は各15件で上回ったが、外部起動の僅差は
+再現性に注意する。ksh93 で local が使えない1件は比較対象外。
+
+### Measured changes / 実測した変更
+
+| Median ms | Before | Revised | ksh93 | Bash |
+|---|---:|---:|---:|---:|
+| continuations/class | 2.138 | 0.937 | 10.664 | 3.624 |
+| Dynamic case, 8,192 | 53.305 | 1.019 | 2.554 | 46.810 |
+| First replacement, 16,384 | 44.927 | 1.072 | 32.862 | 153.914 |
+| All replacements, 16,384 | 16.348 | 0.962 | 33.687 | 156.615 |
+| loops/cut | 30.867 | 31.334 | 26.600 | 41.125 |
+| loops/cutpipe | 21.494 | 28.896 | 31.515 | 42.228 |
+
+The extra scaling probes rotate four shells eight times after one
+warmup. Match `x` against a variable containing b, N copies of a and
+a star 2,000 times. For replacement, a single operation on N copies of
+a searches for a question mark, N/2−2 copies of a and b. Verify every
+output byte. The early mismatch and literal finder eliminate repeated
+scans. The class row runs 100 matches of 512 digits followed by Z.
+Reserving the final character avoids tracking a set of possible endings.
+
+追加試験は4シェルを1回予熱後に8回交互に実行し、全出力を検証した。
+case は先頭が違う長い変数パターンを2千回照合。置換は末尾だけ違う長い
+リテラルと先頭の疑問符を組み合わせ、初回と全置換を別々に測った。
+class は数字512文字と Z の照合100回。末尾1文字を先に確保して高速化した。
+
+[48-rotation checks](x64-20261218/audit-repeat.csv) ·
+[Short PATH control](x64-20261218/audit-path.csv)
+
+For 30 `var=$(cut -c3-5 <<< "$string")` calls printing `rin`, the
+48-run medians were 29.036 → 28.811 ms, ksh93 23.836 and Bash 37.899.
+Skipping duplicates reduced stat calls from 1,290 to 900, though the
+time ranges overlap. The process tree still requires 30 forks, 30
+clones and 60 waits. The gap grows with repetition. The separate
+24-run /usr/bin:/bin control (system Python 3.13.5) also lost, 25.042
+vs 20.848 ms. The earlier claim that the short pipeline could omit its
+parent is superseded by the [parent witness](compatibility.md).
+Restoring that parent costs 20.138 → 26.965 ms in `cutpipe`
+(ksh93 28.766, Bash 39.990). Keep the correct process tree. The
+48-run check confirmed the class gain (2.176 → 0.925 ms). It did
+not reproduce the short read slowdown (0.884 → 0.881 ms).
+For portable/external, dash and Tonari reversed order at 8.822
+and 8.830 ms respectively.
+
+同じ cut を30回実行する試験で stat は390回減ったが、48回の時間範囲は
+重なる。fork 30回、clone 30回、wait4 60回が残り、回数を増やすと差が広がる。
+短い PATH でも ksh93 に負けた。短いパイプで親を省略できるとの旧判断は、
+親 PID の照合で訂正した。cutpipe で約6.83 ms 増えたが、Bash と一致する
+プロセス構成を採用。class の改善は再現し、短い read の低下は再現せず。
+外部コマンド15回は dash と約0.008 ms 差で順位が入れ替わった。
+
+Core medians above two thirds of Bash were first prompt including
+PTY setup, the two-stage pipeline and 16 external launches. The
+last took 8.128 ms including the shell and 7.965 ms directly.
+Exec to prompt was 1.082 vs Bash 1.942 ms. In the editor file
+the columns are previous, revised and Bash, median/p95 ms.
+Up, Down, one scalar and Tab exceeded two thirds. Up took 0.144
+vs 0.136 ms and Tab 2.621 vs 2.906 ms. The Tab case scans file
+names in a directory, so a command-name index would miss that work.
+All 162 Rust tests passed. Of 298 focused shell tests, 296 passed
+and the two Darwin-only ACL and shared /dev/fd tests were skipped.
+
+基本試験の3分の2超は端末準備込みの初回表示、2段パイプ、外部起動16回。
+対話試験の列は旧版・新版・Bash の中央値と95パーセンタイル。↑、↓、1文字、
+Tab が3分の2を超えた。Tab はファイル名を走査するのでコマンド名の索引は
+効かない。Rust 162件成功。関連するシェル試験298件のうち296件成功、
+Darwin 専用の ACL と /dev/fd の2件を除外した。
+
+Pnut at 1193e7e beat both references on all six shared inputs.
+However, [ten alternating runs](x64-20261218/audit-pnut-repeat.txt)
+of the two Tonari builds confirmed higher medians on all six
+(+1.2% to +5.9%, overlapping ranges). Run `bench_pnut.prepare` then
+`bench_pnut.measure(10, ["cc", "fib", "cat", "10000", "80000", "320000"], [before, revised])`
+with absolute Path objects in a fresh checkout directory. Bootstrap
+was measured once per Tonari build, 19.417 → 19.997 s. This remains
+a regression to investigate. Even the memory inputs showed it, though
+their profiles had no active borrowed_case block. Attribution to an
+individual change or to code layout is unresolved. Retain the revised
+build for the correctness fixes and repeatable matching gains.
+
+Pnut 共通6件は ksh93 と Bash に全勝。ただし Tonari 同士で10回ずつ
+比較しても全6件で中央値が1.2～5.9%悪化し、時間範囲は重なった。自己ビルドは
+各版1回。変数 case の処理を通らないメモリ試験でも低下しており、個別の
+変更やコード配置との因果関係は未確認。親 PID 等の修正と照合の改善を優先して
+新版を残すが、Pnut の低下は未解決。
+
+### Reproduction and coverage / 再現と調査範囲
+
+```sh
+export PYTHONPATH=tools
+r=docs/x64-20261218
+python3 "$r/run.py" "$before" "$revised" "$ksh" --runs 8
+python3 "$r/scale.py" "$before" "$revised" "$ksh"
+python3 "$r/run.py" "$before" "$revised" "$ksh" --runs 48 \
+  --case default/short --case korn/look --case continuations/class \
+  --case portable/external --case loops/cut --case loops/cutpipe
+PATH=/usr/bin:/bin python3 "$r/run.py" "$before" "$revised" "$ksh" \
+  --runs 24 --case loops/cut --case loops/cutpipe
+for t in "$before" "$revised"; do python3 "$r/count.py" "$t"; done
+python3 tools/bench.py "$revised" --compare-tonari previous "$before" --bash /usr/bin/bash --runs 51
+python3 tools/bench_editor_input.py "$before" "$revised" /usr/bin/bash --runs 15 --entries 100000 --mixed-history
+python3 tools/bench_pnut.py bench "$revised" "$ksh" /usr/bin/bash --previous "$before" --runs 3 --boots 1
+```
+
+The inventory lists each input, source functions and a candidate cost or
+constraint. Long values are abbreviated. Function lists identify relevant
+code, without implying a call stack. All 133 command cases passed a
+separate GNU Bash stdout, stderr and status check under strace 6.13.
+Counts include descendants. Use `--strace` and `--libdir` for a private
+extraction. Timing runs have no tracer. For a separate pre-change
+`sh tools/build-release.sh --pgo-trainer` build, set LLVM_PROFILE_FILE
+per command and inspect `llvm-profdata show --all-functions --counts`.
+The optional IR column shows one active Tonari symbol and its largest
+block counter, excluding some common helpers. It cannot estimate time
+or count function calls. Six exec cases left empty profiles
+(portable/git, default/{git,search}, development/repo,
+core/{external,external-series}). Use source and syscall evidence for
+these. PTY and direct controls have no IR sample. The final exec can
+replace the process and children may exit without flushing counters.
+
+一覧は各入力、関連関数、削減候補または残す理由を記載した。長い値は省略。
+矢印キーを含む端末操作と直接起動は別に検証。全133コマンドで Bash の出力と
+終了値を照合し、子孫を含むシステムコールを集計した。時間計測とは分離。
+変更前の別ビルドの LLVM 計数は関数内のブロックの最大値で、呼び出し回数や
+所要時間は表さない。上記6件は実行ファイル置換等でプロファイルが空のため、
+ソースとシステムコールを参照した。端末と直接起動の対照には計数なし。
+
+<a id="x64-dec18"></a>
+## 2026-12-18 · Linux x86-64 against ksh93 and Bash / x64 実機比較
+
+[All rows](x64-20261218/final.csv) · [First pass](x64-20261218/times.csv) ·
+[48-run controls](x64-20261218/recheck.csv) · [PATH change](x64-20261218/lookup.csv) ·
+[Driver](x64-20261218/run.py) · [Findings](engineering-notes.md#x64-input)
+
+Ryzen 9 5950X, Pengwin 13, WSL2 6.18.58.1, native x86-64, ext4,
+Python 3.14.6. GNU Bash 5.2.37, Debian ksh93u+m 1.0.10-2 extracted
+locally, dash 0.5.12 and zsh 5.9 on the portable subset. Each Tonari
+build used its own PGO training, nightly-2026-11-20 and static musl PIE.
+The build script checked the ELF headers and shared dependencies.
+Use eb600e1 as `before`, the changes without the edit to
+`src/execute/lookup.rs` as `first`, then the complete change as `final`.
+Run in the same working tree before updating these benchmark notes.
+The 605 tracked paths and the contents of src and docs affect some cases.
+
+| Build / 版 | File B | .text B |
+|---|---:|---:|
+| eb600e1 | 2,981,080 | 2,742,238 |
+| first | 2,953,560 | 2,714,735 |
+| final | 2,977,112 | 2,738,280 |
+
+From the root, set the three absolute paths to copies of the releases
+and `ksh` to the extracted executable. The first full run used the
+in-tree candidate, the repeats and final matrix used equal-length
+Tonari paths on the same filesystem. Keep a fixed PATH within each run.
+Here PATH had 49 entries, with 30 distinct spellings in the 43 entries
+through /usr/bin. No CPU pinning. Use medians and ranges in ms.
+
+```sh
+sh tools/build-release.sh
+wc -c "$final"
+size -A "$final" | grep .text
+export PYTHONPATH=tools
+driver=docs/x64-20261218/run.py
+for candidate in "$first" "$final"; do
+  python3 "$driver" "$before" "$candidate" "$ksh" --runs 8
+  python3 tools/bench.py "$candidate" --bash /usr/bin/bash --runs 51
+  python3 tools/bench_editor_input.py "$before" "$candidate" /usr/bin/bash --entries 100000 --mixed-history --runs 21
+done
+python3 "$driver" "$before" "$first" "$ksh" --runs 48 --case portable/startup --case portable/pipe --case portable/external --case korn/look --case default/launch --case loops/cut
+python3 "$driver" "$first" "$final" "$ksh" --runs 48 --case korn/look --case development/check --case loops/cut --case portable/external
+python3 tools/bench_editor_input.py "$before" "$first" /usr/bin/bash --entries 100000 --mixed-history --runs 51 --case Up --case Down
+for candidate in "$before" "$first" "$final"; do
+  python3 tools/bench_pnut.py bench "$candidate" "$ksh" /usr/bin/bash --runs 3 --boots 1
+done
+```
+
+The matrix imports all seven groups from `bench_noninteractive.py`.
+Two warmups per shell, rotating order, elapsed through output capture,
+temporary HOME, inherited PATH, en_US.UTF-8. Require zero status,
+empty stderr and identical stdout. The first probe stopped on ksh93's
+missing `local` in `default/call`. That row compares Tonari and Bash only.
+For `development/manifest` the locale changed the order of the same
+122 paths (vi and viewport were the first mismatch). Use LC_ALL=C
+for that row to match Tonari's Linux byte order. Count suite rows,
+including repeated inputs such as `list`. The earlier Apple M1 results
+used different systems, versions and launch costs.
+
+同一の Ryzen 9 5950X、WSL2、ext4 で各版を個別に PGO ビルドし、
+静的 PIE と共有依存なしを確認した。7 組の全項目を 2 回予熱後、実行順を
+回して計測。起動から出力取得までの中央値・範囲を ms で示す。終了値 0、
+標準エラーなし、標準出力一致が条件。ksh93 で `local` が使えなかった
+`call` は Bash とだけ比較。ファイル 122 件の並びが異なった `manifest`
+だけ C ロケールにして Linux のバイト順と合わせた。同じ入力を含む
+`list` なども各組で 1 件ずつ数えた。M1 とは OS・版・起動コストも異なる。
+
+The first build led Bash on all 125 rows. Its two ksh93 losses
+were `look` and `cut`. In 48 rotations, probing each distinct directory
+once per single-answer query reduced 60 captured `command -v git`
+calls from 3.461 to 2.866 ms (ksh93 3.696, Bash 25.785).
+`development/check` fell from 1.073 to 0.957 ms. Keep this change.
+The final file is 3,968 B smaller than eb600e1 and .text is 3,958 B
+smaller. It exceeds the 2,700,000 B guideline by 277,112 B, leaving
+22,888 B under the release cap. Profile and layout differences affect
+whole-build deltas.
+
+初回版は Bash 比 125 勝、ksh93 に負けたのは look と cut。1 件検索で
+重複する PATH の再走査を省くと、48 回の比較で look は 3.461 → 2.866 ms、
+check は 1.073 → 0.957 ms になり採用した。最終版は基準より全体で 3,968 B、
+機械語で 3,958 B 小さい。維持目安を 277,112 B 超え、配布上限まで
+22,888 B。差には PGO と配置の変動も含む。
+
+### Final medians / 最終版の中央値
+
+| Case (ms) | eb600e1 | Final | ksh93 | Bash |
+|---|---:|---:|---:|---:|
+| portable/startup | 0.419 | 0.411 | 0.941 | 0.953 |
+| portable/list | 10.712 | 1.993 | 5.171 | 15.130 |
+| korn/look | 3.545 | 2.910 | 3.718 | 25.879 |
+| reuse/tail2048 | 1.906 | 0.786 | 1.905 | 23.244 |
+| reuse/tail8192 | 4.203 | 1.002 | 2.078 | 80.721 |
+| default/escaped | 8.128 | 2.497 | 5.832 | 10.006 |
+| default/colon | 5.794 | 1.227 | 5.041 | 11.360 |
+| loops/cut | 26.538 | 26.349 | 21.182 | 34.044 |
+| loops/cutpipe | 19.494 | 19.324 | 27.575 | 38.128 |
+
+The final median beat Bash in 125/125 rows, ksh93 in 123/124,
+dash in 14/15 and zsh in 15/15. Of the Bash comparisons 108 came
+in at half time or less, 115 within two thirds. The ten above that
+target were portable/{git,pipe,external}, default/{git,search,pipe,launch},
+development/{repo,exports} and loops/cut. These all invoke external
+programs. The separate core run missed two thirds on full PTY launch,
+the two-stage pipeline and 16 external commands. For the last of these,
+direct launch alone took 7.571 ms vs 7.753 through Tonari.
+
+最終中央値は Bash に 125/125、ksh93 に 123/124、dash に 14/15、
+zsh に 15/15 勝。Bash の半分以下は 108 件、3 分の 2 以内は 115 件。
+上記の未達 10 件はすべて外部コマンドを含む。別の起動試験でも PTY 作成を含む
+初回表示、2 段パイプ、外部コマンド 16 回は 3 分の 2 を超えた。最後の処理は
+直接起動だけで 7.571 ms、Tonari 経由で 7.753 ms。
+
+The largest wins came from the private reader in a pipeline, comparing
+unchanged argv in blocks, handling escapes inside an input block and
+ending the named-field scan early. Keep these paths. The `cut` row
+runs 30 redirected substitutions and prints `rin`. In the 48-run check,
+Tonari took 26.180 ms vs ksh93 21.435 and Bash 34.054. The parent PID
+test rules out replacing the substitution shell here. The separate
+pipeline control passes the same data but has a different process tree.
+The portable external loop and dash changed order across runs
+(7.6848 vs 7.6812 ms over eight, 7.5946 vs 7.6347 over 48). Treat that
+comparison as inconclusive.
+
+専用パイプの先読み、長い引数のブロック比較、エスケープの一括処理、
+名前付き変数への分割の早期終了を採用した。cut はヒアストリング付きの
+コマンド置換を 30 回実行して `rin` を出す。48 回の比較でも ksh93 に負けた。
+親 PID を守るため置換シェルを残した。cutpipe は入力が同じでもプロセス構成が
+異なる。外部コマンドの反復では dash との順位が入れ替わり、優劣は決められない。
+
+### Interactive and compiler checks / 対話操作とコンパイラ
+
+[First PTY](x64-20261218/editor.txt) · [Arrow repeats](x64-20261218/arrows.txt) ·
+[Final PTY](x64-20261218/final-editor.txt) · [First launch](x64-20261218/core.txt) ·
+[Final launch](x64-20261218/final-core.txt) · [Pnut](x64-20261218/pnut.csv)
+
+PTY columns are eb600e1, candidate and Bash, median/p95 ms. Three warmups,
+100k mixed history entries, 10k files, INPUTRC=/dev/null. The timer
+starts after the prompt and ends on the visible marker. Check the value
+after Enter. The first Up pair fell from 14.188 to 0.138 ms. In the
+51-run repeat it took 0.145 vs Bash 0.135 ms and Down took 0.135 in both.
+These small differences changed across runs. Bash's Readline driver
+cannot be used for ksh93. Pnut uses the pinned revision and validation
+[below](#pnut-ci), three runs per workload plus a single Tonari
+bootstrap verified against the native compiler. The bootstrap has no
+peer comparison. Final Tonari led all six shared Pnut rows and bootstrapped
+in 18.826 s. On the final PTY run Up twice took 14.163 → 0.144 ms
+(Bash 0.137). Down took 0.136 vs 0.133. The other six medians beat Bash.
+
+端末ログの列順は変更前、各候補、Bash。3 回予熱し、混在履歴 10 万件、
+ファイル 1 万件で入力から表示までの中央値と p95 を ms で示す。Enter 後の値も
+検証した。↑ 2 回は初回比較で 14.188 → 0.138 ms。51 回の再測定では
+Bash と 0.010 ms 差、↓ は同値で、僅差の順位は安定しない。Readline 用の
+試験では ksh93 は比較対象外。Pnut は固定版の各処理を 3 回、Tonari の
+自己コンパイルは 1 回実行してネイティブ版の出力と照合した。最終版は
+Pnut の共通 6 項目で最速、自己コンパイルは 18.826 秒。端末の最終比較で
+↑ 2 回は 14.163 → 0.144 ms（Bash 0.137）、↓ は 0.136 対 0.133 ms。
+残り 6 項目は Bash より速かった。
+
 <a id="shared-newlines"></a>
 ## 2026-12-18 · One newline index per syntax read / 構文検査の改行位置
 

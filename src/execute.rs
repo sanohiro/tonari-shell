@@ -356,6 +356,83 @@ fn stage_owns_redirects(cmd: &PreparedCommand, session: &Session, final_command:
             || cmd.environment == external::ChildEnvironment::AsyncCommand)
 }
 
+// Read ahead only when a newly created pipe feeds a single loop and
+// its body cannot consume, redirect or pass on stdin. A pipeline group
+// with a later reader, a function override or a trap needs the live fd.
+fn private_line_loop(command: &crate::parser::Command, session: &Session) -> bool {
+    use crate::parser::{Assignment, CasePattern, Command, Statement};
+    use crate::word::Part;
+    let Command::While(clause) = command else {
+        return false;
+    };
+    let [test] = &*clause.condition else {
+        return false;
+    };
+    let Some(read) = test.single_stage() else {
+        return false;
+    };
+    let [Word::Literal(name), Word::Literal(flag), Word::Literal(var)] = &*read.words else {
+        return false;
+    };
+    let builtin = |name: &str| {
+        !session.functions.contains_key(name) && !session.disabled_builtins.contains(name)
+    };
+    if name != "read"
+        || flag != "-r"
+        || !builtin(name)
+        || !session.plain_read_target(var)
+        || !read.redirects.is_empty()
+        || read.compound.is_some()
+        || !matches!(&*read.assignments, [(key, Assignment::Scalar(Word::Literal(value)))] if key == "IFS" && value.is_empty())
+        || session.traps.active()
+        || session.xtrace
+        || session.interactive
+        || session.is_nameref("TMOUT")
+        || session.scalar_setting("TMOUT").is_some()
+        || var == "TMOUT"
+    {
+        return false;
+    }
+    let safe_word = |word: &Word| match word {
+        Word::Literal(_) => true,
+        Word::Expanded(parts) => parts.iter().all(|p| match p {
+            Part::Text(_) => true,
+            Part::Parameter { name, quoted: true } => name == var,
+            Part::Trim(t) => {
+                t.quoted
+                    && t.name == *var
+                    && match &t.pattern {
+                        Word::Literal(_) => true,
+                        Word::Expanded(parts) => parts.iter().all(|p| {
+                            matches!(p, Part::Text(_) | Part::Pattern(_) | Part::Unquoted(_))
+                        }),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }),
+        _ => false,
+    };
+    let output = |stmt: &Statement| {
+        matches!(stmt.plain_words(), Some([Word::Literal(cmd), args @ ..])
+        if matches!(cmd.as_str(), "echo" | ":" | "true" | "false") && builtin(cmd)
+            && args.iter().all(safe_word))
+    };
+    clause.body.iter().all(|stmt| match &stmt.command {
+        Command::Case(c) => {
+            safe_word(&c.word)
+                && c.arms.iter().all(|arm| {
+                    arm.head
+                        .patterns()
+                        .iter()
+                        .all(|p| !matches!(p, CasePattern::Dynamic(..)))
+                        && arm.body.iter().all(output)
+                })
+        }
+        _ => output(stmt),
+    })
+}
+
 // A parenthesized pipeline stage is already the subshell Bash exposes.
 fn enter_stage(
     session: &mut Session,
@@ -788,6 +865,12 @@ fn fork_stage(
         }
         session.stdin_redirected |= cmd.redirects.iter().any(|r| r.fd == 0);
         session.stdin_redirected |= input.is_some();
+        session.private_line_input = input.is_some()
+            && cmd.redirects.is_empty()
+            && cmd
+                .compound
+                .as_deref()
+                .is_some_and(|c| private_line_loop(c, session));
         let code = if !apply(&setup, here_pipe_limit(builtin, cmd), session) {
             1
         } else if let Some(external) = external.as_ref() {
@@ -820,41 +903,10 @@ pub(super) fn can_capture_external(name: &str) -> bool {
     !name.is_empty() && named_builtin(name, &[], 0).is_none()
 }
 
-// The builtin's entire output fits in an empty pipe. Keep a pipe on stdin
-// even for zero bytes so the consumer observes the same descriptor type.
-pub(super) fn capture_with_writer(
-    writer: &SimpleCommand<Word>,
-    reader: &SimpleCommand<Word>,
-    session: &mut Session,
-    last: u8,
-) -> Option<Result<(String, u8), &'static str>> {
-    use std::io::Write;
-    let cmd = prepare(writer.clone(), session, last, CommandContext::Child).ok()?;
-    let output = PlainOutput::new(builtin(&cmd, last, session)?, &cmd, 512)?;
-    let (input, write) = pipe().ok()?;
-    let (bytes, status) = output.render(session);
-    if std::fs::File::from(write).write_all(&bytes).is_err() {
-        return Some(Err("cannot write command substitution input"));
-    }
-    Some(
-        capture_external(reader.clone(), session, last, Some(input)).map(|(text, code)| {
-            (
-                text,
-                if code == 0 && session.pipefail {
-                    status
-                } else {
-                    code
-                },
-            )
-        }),
-    )
-}
-
 pub(super) fn capture_external(
     raw: SimpleCommand<Word>,
     session: &mut Session,
     last: u8,
-    input: Option<OwnedFd>,
 ) -> Result<(String, u8), &'static str> {
     let raw_redirections_absent = raw.redirects.is_empty();
     let mut cmd = match prepare(raw, session, last, CommandContext::Child) {
@@ -864,19 +916,9 @@ pub(super) fn capture_external(
             return Ok((String::new(), error.status));
         }
     };
-    // A substitution inherits the parent's hash entries; a fresh lookup must
-    // never insert into the parent's hash table or change its hit counts.
-    if let Some(name) = cmd.words.first()
-        && !name.contains('/')
-        && cmd.cacheable()
-        && cmd.cached_path(session, name).is_none()
-        && let Ok(Some(entry)) = hash::search(name, session)
-    {
-        cmd.resolved = Some(entry.path);
-    }
-    // The sole command can replace its substitution shell. A pipeline reader
-    // or a command with its own redirections keeps the ordinary child level.
-    let replaces_shell = input.is_none() && raw_redirections_absent && !session.pipeline_subshell;
+    // start resolves pipeline stages privately without mutating the
+    // caller's command hash. Do not repeat a failed PATH search here.
+    let replaces_shell = raw_redirections_absent && !session.pipeline_subshell;
     if replaces_shell {
         cmd.environment = external::ChildEnvironment::ReplaceShell;
     }
@@ -887,7 +929,6 @@ pub(super) fn capture_external(
     let stage = start(
         &mut cmd,
         StagePipes {
-            input,
             output: Some(writer),
             ..Default::default()
         },

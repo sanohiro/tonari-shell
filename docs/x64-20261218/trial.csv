@@ -1,0 +1,6 @@
+suite,case,runs,before_median_ms,before_min_ms,before_max_ms,tonari_median_ms,tonari_min_ms,tonari_max_ms,ksh93_median_ms,ksh93_min_ms,ksh93_max_ms,bash_median_ms,bash_min_ms,bash_max_ms,dash_median_ms,dash_min_ms,dash_max_ms,zsh_median_ms,zsh_min_ms,zsh_max_ms
+korn,look,20,3.1508,2.9784,3.4368,3.0369,2.8144,3.4854,4.2219,3.7537,4.4728,29.1426,28.0716,32.2196,,,,,,
+korn,probe,20,2.7966,2.6759,3.2064,2.8201,2.6641,3.2337,3.7526,3.5973,4.1354,5.1094,4.7721,5.3887,,,,,,
+continuations,class,20,2.1860,2.0693,2.4320,0.9623,0.8575,1.1464,10.8620,10.5119,11.2729,3.6355,3.2560,3.9561,,,,,,
+loops,cut,20,28.3997,27.4533,34.1327,28.0034,27.5120,30.3135,23.2698,22.7512,26.7835,37.1665,35.5689,44.6479,,,,,,
+loops,cutpipe,20,20.9530,19.8749,23.1922,28.0755,27.2343,33.5710,30.9314,29.0927,39.6072,43.4777,39.7826,46.3252,,,,,,

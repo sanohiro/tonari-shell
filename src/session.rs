@@ -1019,6 +1019,7 @@ pub struct Session {
     // flag. A newly forked compound command establishes its own context.
     pub(crate) parenthesized_subshell: bool,
     pub(crate) pipeline_subshell: bool,
+    pub(crate) private_line_input: bool,
     pub(crate) substitution_shell: bool,
     pub histexpand: bool,
     pub emacs: bool,

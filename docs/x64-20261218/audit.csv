@@ -1,0 +1,151 @@
+suite,case,work,function,opportunity_or_constraint_ja,sampled_IR_symbol_before,peak_block_count
+portable,startup,:,main · run_invocation,環境変数の実体化を遅らせる候補。起動時のシグナル設定は維持,tonari::invoke,7
+portable,pwd,pwd,run_single,論理PWDを再利用。表示に必要な出力は残す,tonari::invoke,7
+portable,git,git rev-parse --short HEAD,run_external · exec_mode,最終コマンドはプロセスを置換。環境の再構築が候補、外部処理は残る,,
+portable,pipe,"rg -n ""fn main"" src/main.rs | wc -l",run_pipeline · start,argvと環境の共通部分を共有する余地。各段の終了状態とEOFを維持,tonari::execute::hash::search_in,51
+portable,glob,"set -- src/*.rs; echo ""$#""",append_fields_with_glob,名前の格納域を再利用可。ディレクトリの再走査とバイト順は維持,tonari::pattern::paths,48
+portable,capture,"x=$(pwd); echo ""$x""",capture_query · capture_directory,pwdの出力を代入先へ直接コピーする余地。末尾改行を除去,tonari::parser::literal_assignment,17
+portable,lock,"while IFS= read -r line; do case ""$line"" in ""name = ""*) echo ""${line#*= }"";; esac; done < Cargo.lock",read::run · assign_fields · run_case,行長を再利用。次の読者が見るFD位置を保つ範囲でseek削減を検討,tonari::word::is_identifier,1488
+portable,list,"git ls-files | while IFS= read -r f; do case ""$f"" in *.rs) echo ""${f##*/}"";; esac; done",run_pipeline · read::run · run_case,パイプを先読みすると次の読者の入力を奪う。行バッファを再利用,tonari::parser::lexer::plain_prefix,62
+portable,functions,"while IFS= read -r line; do case ""$line"" in 'fn '*) line=${line#fn }; echo ""${line%%'('*}"";; esac; done < src/session.rs",read::run · assign_fields · run_case,行長を再利用。次の読者が見るFD位置を保つ範囲でseek削減を検討,tonari::word::is_identifier,24576
+portable,math,"f() { v=$1; }; n=0; i=0; x=src/editor/picker.rs; v=; while [ ""$i"" -lt 10000 ]; do n=$((n+i)) || exit 1; i=$((i+1)); done; echo ""$n:$i:$v""",run_while · run_literal · write_scalar_decimal,数値比較と再代入の重複変換を検討。各反復の終了状態を維持,tonari::session::copy_text,39998
+portable,function,"f() { v=$1; }; n=0; i=0; x=src/editor/picker.rs; v=; while [ ""$i"" -lt 10000 ]; do f ""$i"" || exit 1; i=$((i+1)); done; echo ""$n:$i:$v""",run_single · copy_existing_scalar,呼出し時の位置引数領域を再利用可。localの復元と再帰に注意,tonari::session::copy_text,39998
+portable,trim,"f() { v=$1; }; n=0; i=0; x=src/editor/picker.rs; v=; while [ ""$i"" -lt 10000 ]; do v=${x##*/} || exit 1; i=$((i+1)); done; echo ""$n:$i:$v""",resolve_simple_rhs · simple_trim_needle,末尾部分を借用。結果の格納域を再利用し自己代入の別名を守る,tonari::session::copy_text,39998
+portable,printf,"f() { v=$1; }; n=0; i=0; x=src/editor/picker.rs; v=; while [ ""$i"" -lt 10000 ]; do printf ""%04d:%s\n"" ""$i"" ""$x"" || exit 1; i=$((i+1)); done; echo ""$n:$i:$v""",run_literal · printf::execute,書式解析結果を再利用。trapと出力エラーがありコマンド間のwrite統合は避ける,tonari::session::printf::execute,80000
+portable,subshell,"f() { v=$1; }; n=0; i=0; x=src/editor/picker.rs; v=; while [ ""$i"" -lt 30 ]; do (true) || exit 1; i=$((i+1)); done; echo ""$n:$i:$v""",isolated_list,安全な組み込みだけを親で処理。trap確認と終了状態は残す,tonari::session::copy_text,88
+portable,external,"f() { v=$1; }; n=0; i=0; x=src/editor/picker.rs; v=; while [ ""$i"" -lt 15 ]; do /usr/bin/true || exit 1; i=$((i+1)); done; echo ""$n:$i:$v""",run_external · start,同じ環境とargvの構築を削減可。実行ファイルの差し替えと各waitを維持,tonari::parser::lexer::plain_prefix,93
+korn,typed,typeset -i n=0; for ((i=0;i<30000;i++)); do ((n+=i)); done; echo $n,run_arithmetic_loop · step_in_place · write_scalar_decimal,十進表現の再解析を減らす余地。整数属性と代入による無効化が必要,tonari::session::is_collate_variable,60006
+korn,assign,x=src/session/read.rs; for ((i=0;i<20000;i++)); do y=$x; z=$y; done; echo $z,copy_existing_scalar,連続代入で値の容量を再利用。参照変数と読み取り専用属性を確認,tonari::session::is_collate_variable,60012
+korn,indexed,a=(one two three four); for ((i=0;i<10000;i++)); do v=${a[i%4]}; done; echo $v,subscript · stored_scalar,添字の構文は再利用可。i%4の評価と境界確認は毎回必要,tonari::word::is_identifier,60020
+korn,assoc,typeset -A a; a[key]=word; for ((i=0;i<10000;i++)); do v=${a[key]}; done; echo $v,subscript · stored_scalar,固定キーの再展開を抑制可。要素の変更後に参照を持ち越さない,tonari::word::is_identifier,30016
+korn,replace,x=src/session/read.rs; for ((i=0;i<10000;i++)); do v=${x//s/S}; done; echo $v,substitute_inner · literal_into,単一リテラルの置換結果を再利用。今回の?付き検索とは別経路,tonari::word::replace::literal_into,40000
+korn,case,x=src/session/read.rs; for ((i=0;i<10000;i++)); do case $x in *.py) exit 1;; *.rs) v=ok;; esac; done; echo $v,run_case · borrowed_case,固定末尾の照合順を維持。変数パターンの先頭不一致は別途測定,tonari::session::is_collate_variable,20010
+korn,test,x=src/session/read.rs; for ((i=0;i<10000;i++)); do [[ $x == *.rs ]] || exit 1; done; echo $x,matches_session,固定末尾は直接比較可。nocasematchの変化を確認,tonari::session::is_collate_variable,10008
+korn,substr,x=src/session/read.rs; for ((i=0;i<10000;i++)); do v=${x:4:7}; done; echo $v,resolve_simple_rhs,ASCIIならバイト範囲を借用可。非ASCIIは文字境界を確認,tonari::word::is_identifier,20011
+korn,fmt,"x=read; for ((i=0;i<10000;i++)); do printf ""%s:%d\n"" ""$x"" ""$i""; done; echo $i",run_literal · printf::execute,書式解析結果を再利用。trapと出力エラーがありコマンド間のwrite統合は避ける,tonari::session::printf::execute,80000
+korn,subst,"x=read; for ((i=0;i<60;i++)); do v=$(printf ""%s:%d"" ""$x"" ""$i""); done; echo $v",capture_simple · captured_output,出力用Vecから代入までの再割当を削減可。改行とNUL処理を維持,tonari::session::printf::execute,480
+korn,fnsubst,"f() { printf ""%s"" ""${1##*/}""; }; for ((i=0;i<60;i++)); do v=$(f src/session/read.rs); done; echo $v",wrapped_capture · captured_output,引数と出力領域を再利用可。関数の局所状態は隔離,tonari::subshell::captured_output,420
+korn,subdir,"start=$PWD; for ((i=0;i<60;i++)); do (cd src && test -f main.rs) || exit 1; done; test ""$start"" = ""$PWD"" && echo ok",directory_query · isolated_directory,パス正規化用の領域を再利用可。実体と権限の照会は維持,tonari::subshell::directory_query,420
+korn,readfile,"v=; for ((i=0;i<100;i++)); do v=$(<Cargo.lock); done; echo ""${#v}""",capture_input · read_regular_file,ファイル読み込み容量を再利用可。毎回開いて変更を観測,tonari::session::array::subscript,408
+korn,look,"v=; for ((i=0;i<60;i++)); do v=$(command -v git); done; echo ""$v""",describe_words · candidate_mode,同一探索内の重複ディレクトリを除外。結果を次のコマンドへ持ち越さない,tonari::execute::lookup::describe_words,2580
+korn,probe,"v=; for ((i=0;i<1000;i++)); do [[ -f Cargo.lock && -r Cargo.lock ]] || exit 1; done; echo ""$i""",builtins::unary,短いC文字列をスタック化しても改善なし。statと権限確認は別,tonari::test_expression::condition,3000
+korn,write,"v=; for ((i=0;i<1500;i++)); do echo ""$i"" > /dev/null; done; echo ""$i""",run_ordered,デバイス判定を再利用。FDの保存と復元は削除不可,tonari::session::copy_text,4496
+korn,sub_pwd,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(pwd) || exit 1; done; echo ""$v""",capture_query · capture_directory,pwdの出力を代入先へ直接コピーする余地。末尾改行を除去,tonari::session::array::subscript,330
+korn,sub_directory,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(cd src && pwd) || exit 1; done; echo ""$v""",directory_query · isolated_directory,パス正規化用の領域を再利用可。実体と権限の照会は維持,tonari::session::directories::normalize_directory,480
+korn,sub_dircheck,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do (cd src && test -f main.rs) || exit 1; done; echo ""$v""",directory_query · isolated_directory,パス正規化用の領域を再利用可。実体と権限の照会は維持,tonari::subshell::directory_query,560
+korn,sub_test,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do (test -f Cargo.lock) || exit 1; done; echo ""$v""",isolated_list · captured_file_test,パス用領域が候補。短絡評価と各ファイル検査は維持,tonari::subshell::isolated_list,160
+korn,sub_guard,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do (test -d src && test -r src/main.rs) || exit 1; done; echo ""$v""",isolated_list · captured_file_test,パス用領域が候補。短絡評価と各ファイル検査は維持,tonari::subshell::isolated_list,320
+korn,sub_var,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do (v=ok; test -n ""$v"") || exit 1; done; echo ""$v""",isolated_list,上書きごとの一時値を減らす余地。変数の復元が必要,tonari::subshell::isolated_list,160
+korn,sub_opt,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(printf ""%s"" ""${x##*/}"") || exit 1; done; echo ""$v""",capture_simple · captured_output,出力用Vecから代入までの再割当を削減可。改行とNUL処理を維持,tonari::subshell::captured_output,560
+korn,sub_or,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(test -d src && echo yes || echo no) || exit 1; done; echo ""$v""",isolated_list · captured_file_test,パス用領域が候補。短絡評価と各ファイル検査は維持,tonari::session::array::subscript,330
+korn,sub_group,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do (true && true) || exit 1; done; echo ""$v""",isolated_list,安全な組み込みだけを親で処理。trap確認と終了状態は残す,tonari::subshell::isolated_list,160
+korn,sub_home,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(echo ""$HOME"") || exit 1; done; echo ""$v""",capture_simple · captured_output,出力用Vecから代入までの再割当を削減可。改行とNUL処理を維持,tonari::word::is_identifier,720
+korn,sub_local,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(a=value; b=other; a=last; printf ""%s"" ""$a"" ""$b"") || exit 1; done; echo ""$v""",isolated_list,上書きごとの一時値を減らす余地。変数の復元が必要,tonari::subshell::captured_output,720
+korn,sub_fallback,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(a=value; echo ""$a""; pwd) || exit 1; done; echo ""$v""",isolated_list,上書きごとの一時値を減らす余地。変数の復元が必要,tonari::session::array::subscript,330
+reuse,plain,"root=""/work/source tree/""; file=src/session/read.rs; mode=; for ((i=0;i<6000;i++)); do printf ""%s:%s\n"" ""$root"" ""$i""; done",run_literal · loop_argument · printf::execute,固定引数と展開先の容量を再利用。変動する値と書式の繰り返しは毎回確認,tonari::session::printf::execute,24000
+reuse,root,"root=""/work/source tree/""; file=src/session/read.rs; mode=; for ((i=0;i<6000;i++)); do printf ""%s:%s\n"" ""${root%/}"" ""$i""; done",run_literal · loop_argument · printf::execute,固定引数と展開先の容量を再利用。変動する値と書式の繰り返しは毎回確認,tonari::session::printf::execute,24000
+reuse,basename,"root=""/work/source tree/""; file=src/session/read.rs; mode=; for ((i=0;i<6000;i++)); do printf ""%s:%s\n"" ""${file##*/}"" ""$i""; done",run_literal · loop_argument · printf::execute,固定引数と展開先の容量を再利用。変動する値と書式の繰り返しは毎回確認,tonari::session::printf::execute,24000
+reuse,slice,"root=""/work/source tree/""; file=src/session/read.rs; mode=; for ((i=0;i<6000;i++)); do printf ""%s:%s\n"" ""${file:4:7}"" ""$i""; done",run_literal · loop_argument · printf::execute,固定引数と展開先の容量を再利用。変動する値と書式の繰り返しは毎回確認,tonari::session::printf::execute,24000
+reuse,default,"root=""/work/source tree/""; file=src/session/read.rs; mode=; for ((i=0;i<6000;i++)); do printf ""%s:%s\n"" ""${mode:-auto}"" ""$i""; done",run_literal · loop_argument · printf::execute,固定引数と展開先の容量を再利用。変動する値と書式の繰り返しは毎回確認,tonari::session::printf::execute,24000
+reuse,mix,"root=""/work/source tree/""; file=src/session/read.rs; mode=; for ((i=0;i<6000;i++)); do printf ""%s:%s\n"" ""${root%/}"" ""${file##*/}"" ""${mode:-auto}"" ""$i""; done",run_literal · loop_argument · printf::execute,固定引数と展開先の容量を再利用。変動する値と書式の繰り返しは毎回確認,tonari::word::is_identifier,54045
+reuse,vary,"root=""/work/source tree/""; file=src/session/read.rs; mode=; for ((i=0;i<6000;i++)); do file=""dir/file-$i.rs""; printf ""%s:%s\n"" ""${file%.*}"" ""$i""; done",run_literal · loop_argument · printf::execute,固定引数と展開先の容量を再利用。変動する値と書式の繰り返しは毎回確認,tonari::session::array::subscript,24015
+reuse,control,"root=""/work/source tree/""; file=src/session/read.rs; mode=; for ((i=0;i<6000;i++)); do printf ""%s:%s\n"" ""$i"" ""$root"" ""$file"" end; done",run_literal · loop_argument · printf::execute,固定引数と展開先の容量を再利用。変動する値と書式の繰り返しは毎回確認,tonari::word::is_identifier,36018
+reuse,tail64,"v=[x × 64]; for ((i=0;i<1500;i++)); do : ""$i"" $v end; done; echo ""$i""",run_literal · stored_single_field_parameter,単一フィールドなら借用。IFS分割やglobがある語は個別展開,tonari::session::copy_text,4496
+reuse,tail2048,"v=[x × 2048]; for ((i=0;i<1500;i++)); do : ""$i"" $v end; done; echo ""$i""",run_literal · stored_single_field_parameter,単一フィールドなら借用。IFS分割やglobがある語は個別展開,tonari::word::is_identifier,3010
+reuse,tail8192,"v=[x × 8192]; for ((i=0;i<1500;i++)); do : ""$i"" $v end; done; echo ""$i""",run_literal · stored_single_field_parameter,単一フィールドなら借用。IFS分割やglobがある語は個別展開,tonari::parser::lexer::plain_prefix,8221
+reuse,suffix128,if command -v shopt >/dev/null; then shopt -s extglob; fi; a=[a × 128]baa; for i in 1 2; do v=${a%%+(aa)}; echo ${#v}; done,trim_boundary,右端から固定単位を消費。失敗位置ごとの再照合を避ける,tonari::parser::lexer::plain_prefix,218
+reuse,suffix256,if command -v shopt >/dev/null; then shopt -s extglob; fi; a=[a × 256]baa; for i in 1 2; do v=${a%%+(aa)}; echo ${#v}; done,trim_boundary,右端から固定単位を消費。失敗位置ごとの再照合を避ける,tonari::parser::lexer::plain_prefix,346
+reuse,suffix512,if command -v shopt >/dev/null; then shopt -s extglob; fi; a=[a × 512]baa; for i in 1 2; do v=${a%%+(aa)}; echo ${#v}; done,trim_boundary,右端から固定単位を消費。失敗位置ごとの再照合を避ける,tonari::parser::lexer::plain_prefix,602
+reuse,run,"a=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab; for ((i=0;i<80;i++)); do [[ $a == +(ab|cd) ]] || exit 1; done; echo ""$i""",match_run · advance,一意な選択肢を順に消費。長さの異なる分岐は曖昧性を確認,tonari::parser::literal_assignment,202
+reuse,unit,"a=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab; for ((i=0;i<80;i++)); do [[ $a == +([abcd]) ]] || exit 1; done; echo ""$i""",match_run · advance,一意な選択肢を順に消費。長さの異なる分岐は曖昧性を確認,tonari::pattern::extended::one_character_in_range,10240
+reuse,variable,"a=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab; for ((i=0;i<80;i++)); do [[ $a == +(ab|c) ]] || exit 1; done; echo ""$i""",match_run · advance,一意な選択肢を順に消費。長さの異なる分岐は曖昧性を確認,tonari::pattern::extended::unambiguous_literals,324
+reuse,suffixrun,"a=abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab; for ((i=0;i<80;i++)); do [[ $a == +(ab|cd)ab ]] || exit 1; done; echo ""$i""",match_run · advance,一意な選択肢を順に消費。長さの異なる分岐は曖昧性を確認,tonari::parser::literal_assignment,204
+reuse,real,"for ((i=0;i<100;i++)); do for file in src/session/*.rs; do printf ""%s\n"" ""${file##*/}""; done; done",append_fields_with_glob,名前の格納域を再利用可。ディレクトリの再走査とバイト順は維持,tonari::word::is_identifier,6203
+continuations,fmt,"x=read; for ((i=0;i<10000;i++)); do printf ""%s:%d\n"" ""$x"" ""$i""; done; echo $i",run_literal · printf::execute,書式解析結果を再利用。trapと出力エラーがありコマンド間のwrite統合は避ける,tonari::session::printf::execute,80000
+continuations,sub_pwd,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(pwd) || exit 1; done; echo ""$v""",capture_query · capture_directory,pwdの出力を代入先へ直接コピーする余地。末尾改行を除去,tonari::session::array::subscript,330
+continuations,sub_directory,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(cd src && pwd) || exit 1; done; echo ""$v""",directory_query · isolated_directory,パス正規化用の領域を再利用可。実体と権限の照会は維持,tonari::session::directories::normalize_directory,480
+continuations,sub_dircheck,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do (cd src && test -f main.rs) || exit 1; done; echo ""$v""",directory_query · isolated_directory,パス正規化用の領域を再利用可。実体と権限の照会は維持,tonari::subshell::directory_query,560
+continuations,sub_or,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(test -d src && echo yes || echo no) || exit 1; done; echo ""$v""",isolated_list · captured_file_test,パス用領域が候補。短絡評価と各ファイル検査は維持,tonari::session::array::subscript,330
+continuations,sub_fallback,"x=src/main.rs; v=; for ((i=0;i<80;i++)); do v=$(a=value; echo ""$a""; pwd) || exit 1; done; echo ""$v""",isolated_list,上書きごとの一時値を減らす余地。変数の復元が必要,tonari::session::array::subscript,330
+continuations,paths,"dir=src; file=main.rs; text=""a b""; for ((i=0;i<10000;i++)); do printf ""%s\n"" ""$dir/$i.log""; done; echo ""$i""",run_literal · loop_argument,連結先と引数配列を再利用。同一展開の共有は副作用のない語に限定,tonari::execute::prepare::joined_argument,39996
+continuations,tags,"dir=src; file=main.rs; text=""a b""; for ((i=0;i<10000;i++)); do printf ""%s\n"" ""[$i] $dir/$file""; done; echo ""$i""",run_literal · loop_argument,連結先と引数配列を再利用。同一展開の共有は副作用のない語に限定,tonari::execute::prepare::joined_argument,59994
+continuations,filetest,"dir=src; file=main.rs; text=""a b""; for ((i=0;i<10000;i++)); do test -f ""$dir/$file"" || exit 1; done; echo ""$i""",joined_argument · unary,連結先を再利用。対象ファイルの再検査は必要,tonari::word::is_identifier,50015
+continuations,joined,"dir=src; file=main.rs; text=""a b""; for ((i=0;i<10000;i++)); do : ""$dir/$i"" ""$file:$i""; done; echo ""$i""",run_literal · loop_argument,連結先と引数配列を再利用。同一展開の共有は副作用のない語に限定,tonari::execute::prepare::joined_argument,59994
+continuations,plain,"dir=src; file=main.rs; text=""a b""; for ((i=0;i<10000;i++)); do : ""$dir"" ""$file"" ""$i""; done; echo ""$i""",run_literal · loop_argument,連結先と引数配列を再利用。同一展開の共有は副作用のない語に限定,tonari::word::is_identifier,50015
+continuations,wide,"dir=src; file=main.rs; text=""a b""; for ((i=0;i<10000;i++)); do : ""$dir/$i"" ""$file"" ""$dir"" ""$file"" ""$dir"" ""$i"" ""$file"" ""$dir"" ""$i""; done; echo ""$i""",run_literal · loop_argument,連結先と引数配列を再利用。同一展開の共有は副作用のない語に限定,tonari::word::is_identifier,170027
+continuations,split,"dir=src; file=main.rs; text=""a b""; for ((i=0;i<10000;i++)); do : ""$dir/$i"" $text; done; echo ""$i""",run_literal · stored_single_field_parameter,単一フィールドなら借用。IFS分割やglobがある語は個別展開,tonari::word::is_identifier,70015
+continuations,args8,"x=zaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; y=X; for ((i=0;i<500;i++)); do : ""$y"" ""${x##*z}"" ""${x##*z}"" ""${x##*z}"" ""${x##*z}"" ""${x##*z}"" ""${x##*z}"" ""${x##*z}"" ""${x##*z}""; done; echo ""$i""",run_literal · loop_argument,連結先と引数配列を再利用。同一展開の共有は副作用のない語に限定,tonari::execute::simple_trim_needle,7984
+continuations,fixed,"v=abababab… (512 B); for ((i=0;i<100;i++)); do [[ $v == +(ab)* ]] || exit 1; done; echo ""$i""",endings_from · advance,作業領域の再利用候補。後続パターンのため複数の到達位置を保持,tonari::parser::literal_assignment,585
+continuations,alts,"v=abcdabcd… (513 B); for ((i=0;i<100;i++)); do [[ $v == +(ab|cd)[0-9] ]] || exit 1; done; echo ""$i""",endings_from · advance,作業領域の再利用候補。後続パターンのため複数の到達位置を保持,tonari::pattern::extended::match_text,38600
+continuations,class,"v=11111111… (513 B); for ((i=0;i<100;i++)); do [[ $v == +([0-9])? ]] || exit 1; done; echo ""$i""",match_run · advance,末尾の?を1文字分先に確保して到達位置集合を省略,tonari::pattern::extended::one_character_in_range,102500
+continuations,any,"v=aaaaaaaa… (128 B); for ((i=0;i<3;i++)); do [[ $v == +(?*z|a) ]] || exit 1; done; echo ""$i""",endings_from · advance,作業領域の再利用候補。後続パターンのため複数の到達位置を保持,tonari::pattern::extended::endings_from,1161
+continuations,overlap,"v=aaaaaaaa… (13 B); for ((i=0;i<4;i++)); do [[ $v == +(aa|a)b* ]] || exit 1; done; echo ""$i""",endings_from · advance,作業領域の再利用候補。後続パターンのため複数の到達位置を保持,tonari::pattern::extended::match_text,152
+default,startup,:,main · run_invocation,環境変数の実体化を遅らせる候補。起動時のシグナル設定は維持,tonari::invoke,7
+default,pwd,pwd,run_single,論理PWDを再利用。表示に必要な出力は残す,tonari::invoke,7
+default,git,git rev-parse --short HEAD,run_external · exec_mode,最終コマンドはプロセスを置換。環境の再構築が候補、外部処理は残る,,
+default,search,"rg -n ""fn main"" src/main.rs",run_external · exec_mode,最終コマンドはプロセスを置換。環境の再構築が候補、外部処理は残る,,
+default,pipe,"rg -n ""fn main"" src/main.rs | wc -l",run_pipeline · start,argvと環境の共通部分を共有する余地。各段の終了状態とEOFを維持,tonari::execute::hash::search_in,51
+default,glob,"set -- src/*.rs; echo ""$#""",append_fields_with_glob,名前の格納域を再利用可。ディレクトリの再走査とバイト順は維持,tonari::pattern::paths,48
+default,capture,"x=$(pwd); echo ""$x""",capture_query · capture_directory,pwdの出力を代入先へ直接コピーする余地。末尾改行を除去,tonari::parser::literal_assignment,17
+default,launch,for i in {1..20}; do /usr/bin/true || exit 1; done,run_external · start,同じ環境とargvの構築を削減可。実行ファイルの差し替えと各waitを維持,tonari::traps::set_disposition,41
+default,math,"s=0; for ((i=0;i<10000;i++)); do ((s+=i)); done; echo ""$s""",run_arithmetic_loop · step_in_place · write_scalar_decimal,十進表現の再解析を減らす余地。整数属性と代入による無効化が必要,tonari::session::is_collate_variable,20008
+default,call,"f() { local v=$1; out=$v; }; for i in {1..3000}; do f ""$i""; done; echo ""$out""",run_single · copy_existing_scalar,呼出し時の位置引数領域を再利用可。localの復元と再帰に注意,tonari::word::is_identifier,18012
+default,format,"for i in {1..3000}; do printf ""%s:%04d\n"" item ""$i""; done",run_literal · printf::execute,書式解析結果を再利用。trapと出力エラーがありコマンド間のwrite統合は避ける,tonari::session::printf::execute,24000
+default,trim,"x=src/editor/picker.rs; for i in {1..5000}; do y=${x##*/}; done; echo ""$y""",resolve_simple_rhs · simple_trim_needle,末尾部分を借用。結果の格納域を再利用し自己代入の別名を守る,tonari::session::is_collate_variable,10009
+default,test,x=src/editor/picker.rs; for i in {1..5000}; do [[ $x == *.rs ]] || exit 1; done,matches_session,固定末尾は直接比較可。nocasematchの変化を確認,tonari::session::is_collate_variable,5007
+default,replace,"x=src/editor/picker.rs; for i in {1..5000}; do y=${x//\//.}; done; echo ""$y""",substitute_inner · literal_into,単一リテラルの置換結果を再利用。今回の?付き検索とは別経路,tonari::session::is_collate_variable,10009
+default,short,"for i in {1..200}; do read -r k v || exit 1; done < ""$HOME/short""; printf ""<%s><%s>"" ""$k"" ""$v"" [body × 1]",assign_fields · scan_fields,最後の変数以降の分割を抑制。IFS空白と非空白の末尾規則を維持,tonari::session::array::subscript,1211
+default,tail,"for i in {1..200}; do read -r k v || exit 1; done < ""$HOME/tail""; printf ""<%s><%s>"" ""$k"" ""$v"" [body × 2048]",assign_fields · scan_fields,最後の変数以降の分割を抑制。IFS空白と非空白の末尾規則を維持,tonari::session::array::subscript,1211
+default,escaped,"for i in {1..200}; do read k v || exit 1; done < ""$HOME/escaped""; printf ""<%s><%s>"" ""$k"" ""$v"" [body × 1024]",read::run · scan_fields,エスケープ位置配列の容量を再利用可。保護された空白は保持,tonari::session::read::run,821980
+default,colon,"for i in {1..200}; do IFS=: read -r a b c d e f g k v || exit 1; done < ""$HOME/colon""; printf ""<%s><%s>"" ""$k"" ""$v"" [body × 2048]",assign_fields · scan_fields,最後の変数以降の分割を抑制。IFS空白と非空白の末尾規則を維持,tonari::session::array::subscript,4234
+development,repo,"root=$(git rev-parse --show-toplevel) && cd ""$root"" && git diff --name-only HEAD~1 HEAD",capture_external · run_external,gitの出力と環境生成が候補。cd後の相対PATHを再評価,,
+development,check,"for t in git cargo rustc make python3 curl tar gzip cc sed awk rg; do command -v ""$t"" >/dev/null || exit; done",describe_words · candidate_mode,同一探索内の重複ディレクトリを除外。結果を次のコマンドへ持ち越さない,tonari::execute::lookup::describe_words,447
+development,exports,rg -n '^pub ' src | cut -d: -f1 | sort -u | wc -l,run_pipeline · start,argvと環境の共通部分を共有する余地。各段の終了状態とEOFを維持,tonari::execute::hash::search_in,137
+development,manifest,"for f in src/*.rs src/*/*.rs; do [[ -s ""$f"" ]] && printf ""%s\n"" ""${f%.rs}""; done",append_fields_with_glob,名前の格納域を再利用可。ディレクトリの再走査とバイト順は維持,tonari::execute::simple_trim_needle,363
+development,list,"git ls-files | while IFS= read -r f; do case ""$f"" in *.rs) echo ""${f##*/}"";; esac; done",run_pipeline · read::run · run_case,パイプを先読みすると次の読者の入力を奪う。行バッファを再利用,tonari::parser::lexer::plain_prefix,62
+development,lock,"while IFS= read -r line; do case ""$line"" in ""name = ""*) echo ""${line#*= }"";; esac; done < Cargo.lock",read::run · assign_fields · run_case,行長を再利用。次の読者が見るFD位置を保つ範囲でseek削減を検討,tonari::word::is_identifier,1488
+development,stats,"n=0; while IFS= read -r line; do case ""$line"" in '## '*) ((++n));; esac; done < docs/benchmarks.md; echo ""$n""",read::run · assign_fields · run_case,行長を再利用。次の読者が見るFD位置を保つ範囲でseek削減を検討,tonari::word::is_identifier,71410
+development,functions,"while IFS= read -r line; do case ""$line"" in 'fn '*) line=${line#fn }; echo ""${line%%'('*}"";; esac; done < src/session.rs",read::run · assign_fields · run_case,行長を再利用。次の読者が見るFD位置を保つ範囲でseek削減を検討,tonari::word::is_identifier,24576
+loops,guards,"set -e; trap ':' TERM HUP; for ((i=0;i<100;i++)); do (true); done; echo ""$i""",isolated_list,安全な組み込みだけを親で処理。trap確認と終了状態は残す,tonari::traps::dispatch,204
+loops,testenv,"set -e; mode=prod; for ((i=0;i<100;i++)); do (mode=test; :); done; echo ""$mode""",isolated_list,上書きごとの一時値を減らす余地。変数の復元が必要,tonari::word::is_identifier,312
+loops,format,"trap 'exit 1' TERM; for ((i=0;i<30000;i++)); do printf ""%s:%04d\n"" item ""$i""; done",run_literal · printf::execute,書式解析結果を再利用。trapと出力エラーがありコマンド間のwrite統合は避ける,tonari::session::printf::execute,240000
+loops,check,"trap ':' USR1; n=0; for ((i=0;i<30000;i++)); do [ ""$i"" -lt 15000 ] && ((++n)); done; echo ""$n""",run_literal · dispatch,数値比較時の文字列変換を減らす余地。割り込み確認は維持,tonari::traps::dispatch,90005
+loops,args,"trap ':' TERM; for ((i=0;i<30000;i++)); do set -- key value; done; echo ""$#:$2""",replace_literals,位置引数の容量を再利用。呼出し側の引数とは分離,tonari::session::copy_text,89996
+loops,plain,"for ((i=0;i<30000;i++)); do printf ""%s:%04d\n"" item ""$i""; done",run_literal · printf::execute,書式解析結果を再利用。trapと出力エラーがありコマンド間のwrite統合は避ける,tonari::session::printf::execute,240000
+loops,decimal,"n=0; for ((i=0;i<60000;i++)); do n=$((n+1)); done; echo ""$n""",run_arithmetic_loop · step_in_place · write_scalar_decimal,十進表現の再解析を減らす余地。整数属性と代入による無効化が必要,tonari::session::is_collate_variable,120008
+loops,integer,"typeset -i n=0; for ((i=0;i<60000;i++)); do n=$((n+1)); done; echo ""$n""",run_arithmetic_loop · step_in_place · write_scalar_decimal,十進表現の再解析を減らす余地。整数属性と代入による無効化が必要,tonari::session::is_collate_variable,120006
+loops,length,"typeset -i n=0; v=src/execute/prepare.rs; for ((i=0;i<60000;i++)); do n=${#v}; done; echo ""$n""",write_scalar_decimal,ASCII長は直接取得。文字ロケール変更時の再計算に注意,tonari::session::is_collate_variable,120009
+loops,counter,"typeset -i n=0; for ((i=0;i<60000;i++)); do ((n++)); done; echo ""$n""",run_arithmetic_loop · step_in_place · write_scalar_decimal,十進表現の再解析を減らす余地。整数属性と代入による無効化が必要,tonari::session::is_collate_variable,120006
+loops,catalog,"trap 'exit 1' TERM; while IFS= read -r line; do printf ""%s\n"" ""$line""; done < src/session.rs",read::run · run_literal,FD位置確認が多い。trapからの読み出しがあり安易な先読み不可,tonari::word::is_identifier,36776
+loops,prefix,n=0; for ((i=0;i<60000;i++)); do ((++n)); done; echo $n,run_arithmetic_loop · step_in_place · write_scalar_decimal,十進表現の再解析を減らす余地。整数属性と代入による無効化が必要,tonari::session::is_collate_variable,120008
+loops,sum,typeset -i n=0; for ((i=0;i<60000;i++)); do n=$((n+i)); done; echo $n,run_arithmetic_loop · step_in_place · write_scalar_decimal,十進表現の再解析を減らす余地。整数属性と代入による無効化が必要,tonari::session::is_collate_variable,120006
+loops,dollar,n=0; for ((i=0;i<60000;i++)); do n=$(($n+1)); done; echo $n,run_arithmetic_loop · step_in_place · write_scalar_decimal,十進表現の再解析を減らす余地。整数属性と代入による無効化が必要,tonari::session::is_collate_variable,120008
+loops,trapcount,trap : HUP TERM PIPE; n=0; while n=$(($n+1)) && [ $n -lt 30000 ]; do :; done; echo $n,run_literal · dispatch,数値比較時の文字列変換を減らす余地。割り込み確認は維持,tonari::traps::dispatch,150003
+loops,empty,for ((i=0;i<60000;i++)); do :; done; echo $i,run_arithmetic_loop · step_in_place,変数参照の再探索が候補。trapと最終カウンタを維持,tonari::session::is_collate_variable,60005
+loops,cut,"string=string; for ((i=0;i<30;i++)); do var=$(cut -c3-5 <<< ""$string""); done; echo ""$var""",capture_simple · run_pipeline · start · search_in,PATH重複を削減。子から見える親と終了状態を維持,tonari::session::array::subscript,127
+loops,cutpipe,"string=string; for ((i=0;i<30;i++)); do var=$(echo ""$string"" | cut -c3-5); done; echo ""$var""",capture_simple · run_pipeline · start · search_in,PATH重複を削減。子から見える親と終了状態を維持,tonari::execute::hash::search_in,1290
+core,startup,:,main · run_invocation,環境変数の実体化を遅らせる候補。起動時のシグナル設定は維持,tonari::invoke,7
+core,external,/usr/bin/true,run_external · exec_mode,最終コマンドはプロセスを置換。環境の再構築が候補、外部処理は残る,,
+core,pipeline,/usr/bin/printf x | /usr/bin/wc -c,run_pipeline · start,argvと環境の共通部分を共有する余地。各段の終了状態とEOFを維持,tonari::parser::lexer::plain_prefix,32
+core,builtins,true; false; true,run_single,固定の組み込み名を再利用可。関数再定義と無効化を確認,tonari::parser::lexer::plain_prefix,15
+core,external-series,/usr/bin/true × 16,run_external · start,同じ環境とargvの構築を削減可。実行ファイルの差し替えと各waitを維持,,
+core,loop,for ((i=0;i<1000;i++)); do :; done,run_arithmetic_loop · step_in_place,変数参照の再探索が候補。trapと最終カウンタを維持,tonari::session::is_collate_variable,1005
+core,redirects,: >/dev/null × 100,run_ordered,デバイス判定を再利用。FDの保存と復元は削除不可,tonari::parser::lexer::plain_prefix,1200
+core,session,"where=.; export where; cd ""$where"" && pwd >/dev/null && unset where",run_single · run_ordered,exportの反映を遅延可。cdとPWDの更新は維持,tonari::word::is_identifier,73
+core,prompt,PTY open to prompt and exec to prompt,run_invocation · editor::line · draw_prompt,同じ試行の2区間。履歴読み込みの遅延は初回操作でも確認,,
+core,direct,/usr/bin/true × 1 or 16,subprocess (control),シェルを経由しない対照。削減対象外,,
+editor,commit1,v= + 1 scalars through visible marker,editor::line · insert · render_frame,連続入力の幅計算をまとめる余地。結合文字と画面折り返しは保持,,
+editor,commit17,v= + 17 scalars through visible marker,editor::line · insert · render_frame,連続入力の幅計算をまとめる余地。結合文字と画面折り返しは保持,,
+editor,commit257,v= + 257 scalars through visible marker,editor::line · insert · render_frame,連続入力の幅計算をまとめる余地。結合文字と画面折り返しは保持,,
+editor,paste,bracketed 16384 B + marker,resume_paste · paste_frame,入力のコピーを削減可。分割された終端と割り込みを維持,,
+editor,Up,two Up keys in 100k mixed history,Recall::navigate,履歴全件のコピーを避けた。重複チェックの二重探索が次候補,,
+editor,Down,return to draft in 100k mixed history,Recall::navigate,保存した下書きの所有権を移動できるか検討。カーソル位置を復元,,
+editor,Ctrl-R,reverse search in 100k mixed history,History::prepare_search · Recall::search,索引の再利用候補。履歴の追記と検索キャンセルを反映,,
+editor,Tab,complete one file among 10000,common_file · Directory::visit,走査中に接頭辞を集計。ファイル名と権限の変更を反映するため再走査,,
+pnut,cc,compile fib.c to shell,expanded_keys · subscript,繰り返す添字解析と変数名の割当が候補,tonari::word::is_identifier,840946
+pnut,fib,20 Fibonacci results,write_scalar_decimal,再帰フレームでの整数変換と一時変数を削減可,tonari::word::is_identifier,4743084
+pnut,cat,copy long-line-1000.txt,read::run · run_literal,レコード領域を再利用し読み出し位置と出力バイトを維持,tonari::word::is_identifier,409430
+pnut,boot,rebuild pnut-sh.sh,expanded_keys · write_scalar_decimal,生成コードの再解析と変数探索が候補。コンパイラ本体の完全一致が条件,tonari::word::is_identifier,364786653
+pnut,10000,memory-size-slowdown.c ARR_SIZE=10000,expanded_keys · subscript,配列サイズごとに添字生成と名前探索を削減可。疎な要素の意味を維持,tonari::arithmetic::check_depth,130081
+pnut,80000,memory-size-slowdown.c ARR_SIZE=80000,expanded_keys · subscript,配列サイズごとに添字生成と名前探索を削減可。疎な要素の意味を維持,tonari::arithmetic::check_depth,1040081
+pnut,320000,memory-size-slowdown.c ARR_SIZE=320000,expanded_keys · subscript,配列サイズごとに添字生成と名前探索を削減可。疎な要素の意味を維持,tonari::arithmetic::check_depth,4160081

@@ -389,24 +389,35 @@ fn substitute_inner(
     }
     let mut out = String::new();
     if let Some(fixed) = ascii
-        && mode == All
+        && matches!(mode, First | All)
     {
         let width = fixed.width;
         debug_assert_ne!(width, 0);
-        // With only edge wildcards, a single literal span decides a match.
-        let literal = fixed.literal_span(pattern).filter(|_| !text.contains('\0'));
-        while let Some(candidate) = text.get(i..i + width) {
-            let matches = literal.map_or_else(
-                || fixed.matches_ascii(pattern, candidate, basic.as_ref().unwrap()),
-                |(offset, literal)| candidate.as_bytes()[offset..].starts_with(literal),
-            );
-            if matches {
-                out.push_str(&text[copied..i]);
-                write_replacement(&mut out, template, candidate, expand_amp);
-                i += width;
-                copied = i;
-            } else {
+        // Search the literal once per unconsumed region. Starting the
+        // search at its offset leaves room for the leading question marks.
+        let literal = fixed
+            .literal_span(pattern)
+            .filter(|(_, span)| !span.is_empty() && !text.contains('\0'))
+            .map(|(offset, span)| (offset, memchr::memmem::Finder::new(span)));
+        while i + width <= text.len() {
+            if let Some((offset, finder)) = &literal {
+                let Some(delta) = finder.find(&text.as_bytes()[i + offset..]) else {
+                    break;
+                };
+                i += delta;
+                if i + width > text.len() {
+                    break;
+                }
+            } else if !fixed.matches_ascii(pattern, &text[i..i + width], basic.as_ref().unwrap()) {
                 i += 1;
+                continue;
+            }
+            out.push_str(&text[copied..i]);
+            write_replacement(&mut out, template, &text[i..i + width], expand_amp);
+            i += width;
+            copied = i;
+            if mode == First {
+                break;
             }
         }
         if copied == 0 {

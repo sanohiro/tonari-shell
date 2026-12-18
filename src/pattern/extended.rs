@@ -867,10 +867,10 @@ impl Pattern {
         let original = text;
         let atoms = sequence(&mut text, 0, extended, PATHNAME)
             .unwrap_or_else(|| vec![Atom::Text(original.into())]);
-        let mut variable = atoms
-            .iter()
-            .enumerate()
-            .filter(|(_, atom)| !matches!(atom, Atom::Text(_) | Atom::Choice(_)));
+        let mut variable = atoms.iter().enumerate().filter(|(_, atom)| {
+            !matches!(atom, Atom::Text(_) | Atom::Choice(_))
+                && (PATHNAME || !matches!(atom, Atom::Any))
+        });
         let single_run = variable
             .next()
             .and_then(|(i, atom)| unit_run(atom, true).map(|_| i))
@@ -901,6 +901,14 @@ impl Pattern {
     fn match_run<const PATHNAME: bool>(&self, value: &str, i: usize, period: bool) -> Option<bool> {
         let mut rest = value;
         for atom in &self.atoms[..i] {
+            if !PATHNAME && matches!(atom, Atom::Any) {
+                let mut chars = rest.chars();
+                if period && rest.len() == value.len() || chars.next().is_none() {
+                    return Some(false);
+                }
+                rest = chars.as_str();
+                continue;
+            }
             let Some(next) = literal_edge(atom, rest, true).ok()? else {
                 return Some(false);
             };
@@ -908,6 +916,14 @@ impl Pattern {
         }
         let at_start = rest.len() == value.len();
         for atom in self.atoms[i + 1..].iter().rev() {
+            if !PATHNAME && matches!(atom, Atom::Any) {
+                let mut chars = rest.chars();
+                if period || chars.next_back().is_none() {
+                    return None;
+                }
+                rest = chars.as_str();
+                continue;
+            }
             let Some(next) = literal_edge(atom, rest, false).ok()? else {
                 return Some(false);
             };

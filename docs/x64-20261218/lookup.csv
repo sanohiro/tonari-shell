@@ -1,0 +1,5 @@
+suite,case,runs,before_median_ms,before_min_ms,before_max_ms,tonari_median_ms,tonari_min_ms,tonari_max_ms,ksh93_median_ms,ksh93_min_ms,ksh93_max_ms,bash_median_ms,bash_min_ms,bash_max_ms,dash_median_ms,dash_min_ms,dash_max_ms,zsh_median_ms,zsh_min_ms,zsh_max_ms
+portable,external,48,7.5922,7.4119,8.0749,7.5946,7.4348,8.1201,8.3549,8.1168,9.5217,9.7735,9.4919,14.7701,7.6347,7.4254,8.4240,11.5920,11.2910,12.0032
+korn,look,48,3.4612,3.1650,3.7479,2.8659,2.5824,3.1730,3.6962,3.3933,4.0088,25.7853,25.1836,32.9622,,,,,,
+development,check,48,1.0733,1.0165,1.3768,0.9572,0.9047,1.1853,1.5009,1.4528,1.7678,1.7290,1.6235,1.9304,,,,,,
+loops,cut,48,26.1991,25.6372,31.1784,26.1802,25.7170,27.8398,21.4349,21.0507,22.7227,34.0544,33.1344,37.9147,,,,,,
