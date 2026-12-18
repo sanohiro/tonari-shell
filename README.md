@@ -1,130 +1,67 @@
 # Tonari
 
-[日本語](README.ja.md)
+[Japanese](README.ja.md) · [Install](#install-and-try-it) · [User guide](docs/guide.md)
 
-Tonari is a fast, Bash-compatible shell written in Rust for macOS and Linux.
+**Keep your Bash setup. Get fast startup and fish-style completion out of the box.**
 
-Keep your Bash scripts and `~/.bashrc`. Tonari comes with fish-style autosuggestions, history search and Tab completion.
+Tonari is a fast, lightweight Bash-compatible shell written in Rust. Use it as your everyday login shell on macOS and Linux.
+
+I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the simplicity of Bash and fish-style completion without extra configuration.
+
+## Built-in fish-style completion and history search
+
+- **Suggestions as you type** — Type `cd Pr` where `Projects/` exists. Even with empty history, Tonari shows `ojects/` in dim text. Press → to accept the suggestion or Alt-F for just the next argument.
+- **Short paths** — Type `cat s/b/c/ker` and press Tab to complete a path like `cat src/backend/cuda/kernel.cu` in one step.
+- **Filter completions** — Press Tab to list matches, Tab again to select, [Ctrl-S to filter or Esc to cancel](docs/guide.md#completion).
+- **Search across sessions** — Press Ctrl-R, then Tab and type `ssh 15432` to find both terms in either order.
+
+## A login shell for your Bash setup
+
+[Make Tonari your login shell](docs/guide.md#login) and keep `/bin/bash` in place. After you log in again, `$SHELL` ends in `/libexec/tonari/bash`, so tools that check the filename see Bash. Scripts can also check `$BASH_VERSION`.
+
+**Many tools work with your existing Bash setup.** For example, [nvm, bash-completion and Starship](docs/guide.md#starship) work without Tonari-specific changes.
 
 ## Install and try it
 
-Run `tonari` after installation and `exit` to return to your shell. Your login shell stays the same.
+[macOS](docs/install.md#macos) · [Debian / Ubuntu / WSL2](docs/install.md#apt) · [Fedora / openSUSE](docs/install.md#rpm) · [Build from source](docs/install.md#source)
 
-<details>
-<summary><strong>macOS · Apple Silicon (Homebrew)</strong></summary>
+- Run `tonari` to start with your `~/.bashrc` and `exit` to return to your shell. Your login shell stays the same.
+- [Try a script](docs/guide.md#scripts) with `tonari ./build.sh`.
 
-```sh
-brew tap sanohiro/tonari
-brew trust --formula sanohiro/tonari/tonari
-brew install sanohiro/tonari/tonari
-```
+## Bash and POSIX sh compatibility
 
-Update with `brew upgrade tonari`.
+Tonari implements Bash syntax and behavior from scratch in Rust. [CI](.github/workflows/posix-shell.yml) compares Tonari with GNU Bash 5.2.21 (Ubuntu 24.04) and 5.3.20, and tests POSIX behavior in `sh` mode.
 
-</details>
+| Selected tests and examples | Scope | Result |
+|---|---|---|
+| GNU Bash 5.3 regression tests | `run-quote`, `run-extglob`, `run-procsub` and others | 26 groups matched expected output |
+| yash | POSIX shell (`sh`) | 11,034 of 11,079 passed (99.6%) |
+| Oils | Extended patterns (`extglob-match`) | All 29 passed |
+| bensch | Interactive shell (`posix_core`) | All 119 passed |
+| brainbash | Brainfuck interpreter written in Bash | Ran unmodified and printed `A` |
 
-<details>
-<summary><strong>Debian 12+ / Ubuntu 22.04+ (including WSL2) · amd64, arm64</strong></summary>
+[Full test results](docs/compatibility.md#external-results) · [Differences from Bash](docs/compatibility.md#intentional-differences)
 
-```sh
-curl -fsSLo tonari.sources https://sanohiro.github.io/tonari-shell/tonari.sources &&
-  sudo install -m 0644 tonari.sources /etc/apt/sources.list.d/tonari.sources &&
-  sudo apt update && sudo apt install tonari
-```
+## Speed
 
-Update with `sudo apt update && sudo apt install --only-upgrade tonari`.
+With both shells already running on Apple M1, Tonari had a lower median first-run time than Bash in [all 25 workloads tested](docs/benchmarks.md#idle-memory-20261216).
 
-</details>
-
-<details>
-<summary><strong>Fedora / openSUSE · x86_64, aarch64 (RPM)</strong></summary>
-
-Available from the [first release with RPM packages](https://github.com/sanohiro/tonari-shell/releases). When prompted, check the fingerprint of the shared signing key (`Tonari APT Archive`).
-
-`881B 45BE 3366 95A0 13FD D0EB 2359 1936 B993 9E18`
-
-**Fedora**
-
-```sh
-curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
-  sudo install -m 0644 tonari.repo /etc/yum.repos.d/tonari.repo &&
-  sudo dnf install tonari
-```
-
-Update with `sudo dnf upgrade tonari`.
-
-**openSUSE Leap 16.0 / Tumbleweed**
-
-```sh
-curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
-  sudo install -m 0644 tonari.repo /etc/zypp/repos.d/tonari.repo &&
-  sudo zypper refresh tonari &&
-  sudo zypper install tonari
-```
-
-Update with `sudo zypper update tonari`.
-
-</details>
-
-<details>
-<summary><strong>Build from source</strong></summary>
-
-Use stable Rust and a native linker.
-
-```sh
-git clone https://github.com/sanohiro/tonari-shell.git
-cd tonari-shell
-cargo build --release --locked
-./target/release/tonari
-```
-
-[Distribution builds and tests](docs/guide.md#build)
-
-</details>
-
-## Try completion and history
-
-The default key bindings follow Bash’s Emacs mode for cursor movement and line editing.
-
-| Try this | What happens |
-|---|---|
-| Type `cd Pr` where `Projects/` exists | Tonari suggests `ojects/` even with empty history. Press → to accept. |
-| Type `git sw` | Press → for the whole history suggestion or Alt-F for just the next argument. |
-| Press Tab | Complete the common prefix and list multiple matches below the command. |
-| Tab again / ↓ / ↑ | Tab or ↓ selects the first match, ↑ the last. Keep typing to continue the command. |
-| Press Ctrl-S or Esc | Ctrl-S filters matches. Esc cancels the selection. |
-| Press Ctrl-R, then Tab and type `ssh 15432` | Search across sessions for both terms in either order. |
-
-- **Dim suggestion** — Enter runs only the text already on the command line.
-- **Selected completion** — Enter inserts the match. Press Enter again to run the command.
-
-Tonari supports Bash completion definitions for Git and GitHub CLI. With GitHub CLI completion loaded, `gh iss` + Tab completes `gh issue`.
-
-[Tab completion](docs/guide.md#completion) · [Editing and history](docs/guide.md#editing)
-
-## Try a Bash script
-
-- Run a script unchanged with `tonari ./build.sh`.
-- Pass options from its first line explicitly, e.g. `tonari -e ./build.sh`.
-
-## Set up Tonari
-
-- [Use your Bash startup files](docs/guide.md#startup)
-- [Make Tonari your login shell or switch back](docs/guide.md#login)
-- [Choose which scripts run with Tonari](docs/guide.md#scripts)
-
-## Performance and compatibility
-
-| Task (median elapsed time) | Tonari | GNU Bash |
+| Task (median on Apple M1, macOS) | Tonari | GNU Bash 5.3.20 |
 |---|---:|---:|
-| First interactive prompt, Apple M1 | 4.02 ms | 8.58 ms |
-| Launch 48 external commands with output to `/dev/null`, Linux x86-64 | 14.0 ms | 22.4 ms |
-| Write `pwd` to a regular file 1,000 times, Linux x86-64 | 68.7 ms | 65.0 ms |
+| [Login to first prompt with bash-completion](docs/benchmarks.md#scalar-memory-20261216) | 32.8 ms | 57.7 ms |
+| [Tab to eighth visible name in a directory with 4,000 symlinks](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
+| [Launch with nvm and run `node --version`](docs/benchmarks.md#expansion-command-review) | 204 ms | 259 ms |
 
-[M1 startup results](https://github.com/sanohiro/tonari-shell/pull/18) · [Linux benchmarks](docs/benchmarks.md#runtime-audit-v2) · [Binary sizes](docs/distribution-size.md)
+## Memory
 
-Tonari reads UTF-8 shell code. Pipes and redirections carry arbitrary bytes. See the [compatibility guide](docs/compatibility.md) for examples of [differences from Bash](docs/compatibility.md#intentional-differences).
+In a separate Apple M1 comparison, Tonari used less memory than Bash after the first run in [22 of 25 workloads](docs/benchmarks.md#scalar-memory-20261216).
+
+| [Idle shell footprint](docs/benchmarks.md#idle-memory-20261216) (median on Apple M1, macOS) | Tonari | GNU Bash 5.3.20 |
+|---|---:|---:|
+| Empty history | 1,184 KiB | 2,736 KiB |
+| 50,000 saved commands | 2,400 KiB | 7,024 KiB |
+| After opening and closing a list of 20,000 completions three times | 2,528 KiB | 4,240 KiB |
 
 ## License
 
-Tonari’s original code and documentation are available under the [MIT License](LICENSE). Third-party dependencies and upstream test material retain their respective licenses.
+[MIT](LICENSE)

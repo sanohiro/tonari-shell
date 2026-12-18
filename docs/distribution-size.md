@@ -1,6 +1,6 @@
 # Distribution size and latency
 
-[日本語](distribution-size.ja.md)
+[Japanese](distribution-size.ja.md)
 
 <a id="linux-size-followup"></a>
 

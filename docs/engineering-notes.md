@@ -1,5 +1,16 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Reading the shell comparisons / シェル比較結果の読み方
+
+The two M1 summaries use different runs. Compare `ms` for matching `case` values in
+[the first-run timings](benchmarks.md#idle-memory-20261216) at `b15b429`. For memory after
+first use, use the [footprint recheck](benchmarks.md#scalar-memory-20261216) at `a2f8031`.
+The idle control illustrates why a smaller median alone can mean little to someone at a terminal.
+
+M1 の 2 つの集計は測定時点が異なる。起動後の[初回実行時間](benchmarks.md#idle-memory-20261216)は
+`b15b429` の CSV で同じ `case` の `ms` を照合し、実行直後の[物理メモリ](benchmarks.md#scalar-memory-20261216)は
+`a2f8031` の再測定で確認する。待機時の対照試験のように、中央値の差が体感できないほど小さい場合もある。
+
 ## 2026-12-18 · Console login with SELinux / SELinux 有効時のログイン
 
 In isolated x86_64 QEMU guests with SELinux enforcing, install the signed
@@ -2170,6 +2181,8 @@ Compare time formatting at fixed instants on both sides of an offset change. Pac
 The older nesting defect crossed function, eval and source entries. Commit `b55dcac` introduced guarded evaluator stacks. Finite calls at depths 8, 32, 64 and 128 returned through each entry with the expected status and state. The audit found a debugger defect on the return path. An argumentless source contributes its filename until the reader exits. An explicit source argument frame under extdebug remains visible during its RETURN trap. A nonempty source can establish the top-level invocation even if the first user read of BASH_ARGV follows a later `set --`. Observe the first bytes the reader accepts. File size alone misclassifies pipes and a descriptor positioned at EOF. General tail-call elimination would discard visible FUNCNAME, caller, dynamic locals or FUNCNEST state. We kept those frames and shared the positional snapshot where possible.
 
 以前の再帰問題は関数・eval・source の混在で起きていた。今回は末尾呼び出しも含む216通りと、引数・shift・RETURN トラップを組み合わせた96通りを検証した。上限から復帰した後にもう一度呼び出すと、フレームの後始末も確認できる。BASH_ARGV の修正では、空ファイル、読み切った FD、内容のあるパイプを別々に検査した。末尾呼び出しのフレームはシェルから観測可能なため保持する。
+
+<a id="brainbash"></a>
 
 The supplied torture archive revealed two symptoms of one compatibility failure. With BASH_COMPAT=5.1, arithmetic may resolve an associative cell name in two stages. A quoted parameter spelling in the Brainfuck tape selected the wrong cell. The unmodified interpreter now prints A. Recheck the direct arithmetic command, arithmetic expansion, arithmetic for loop, stored expression, let, the expansion-once option and a skipped operand. The archive compares stderr, file contents and the PPM digest as well as stdout. Starting with an explicitly vacant destination matters for FD moves. Under Docker's x86 translation, both shells could inherit a read-only executable on FD 4. Duplicating that FD to a builtin that writes nothing succeeds.
 

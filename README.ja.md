@@ -1,130 +1,67 @@
 # Tonari
 
-[English](README.md)
+[English](README.md) · [インストール](#インストールして試す) · [利用ガイド](docs/guide.ja.md)
 
-Tonari は Rust で書かれた高速な Bash 互換シェルです。macOS と Linux で動作します。
+**いつもの Bash 設定で、起動は速く、補完は fish 風に。**
 
-Bash スクリプトや `~/.bashrc` をそのまま使えます。fish 風の入力候補、履歴検索、Tab 補完は標準機能です。
+Tonari は Rust 製の高速で軽量な Bash 互換シェルです。macOS と Linux で普段のログインシェルとして使えます。
+
+Mac で zsh の起動を待つのがもどかしくて、Tonari を作りました。欲しかったのは、細かい設定なしで Bash の手軽さと fish の補完を両方使えるシェルです。
+
+## fish 風の補完と履歴検索
+
+- **入力中に候補を表示** — 履歴が空でも、`Projects/` があれば `cd Pr` に続く `ojects/` が薄く表示されます。→ で候補全体を、Alt-F で次の引数だけを取り込めます。
+- **パスを省略** — `cat s/b/c/ker` + Tab で `cat src/backend/cuda/kernel.cu` のように、途中の階層もまとめて補完できます。
+- **候補を絞り込む** — Tab で一覧を表示し、もう一度 Tab で選択。[Ctrl-S で絞り込み、Esc で取り消し](docs/guide.ja.md#completion)。
+- **履歴を検索** — Ctrl-R → Tab → `ssh 15432` で、別の端末の履歴も語順を問わず検索できます。
+
+## Bash と共存できるログインシェル
+
+`/bin/bash` を残したまま、[Tonari をログインシェルに設定](docs/guide.ja.md#login)できます。再ログイン後の `$SHELL` は `…/libexec/tonari/bash` なので、末尾の名前で判別するツールには Bash として見えます。スクリプトからは `$BASH_VERSION` も参照できます。
+
+**多くのツールで Bash 用の設定をそのまま使えます。** たとえば [nvm、bash-completion、Starship](docs/guide.ja.md#starship) は、ツール側で Tonari に個別対応する必要がありません。
 
 ## インストールして試す
 
-インストール後は `tonari` で起動し、`exit` で元のシェルに戻れます。ログインシェルの変更は不要です。
+[macOS](docs/install.ja.md#macos) · [Debian / Ubuntu / WSL2](docs/install.ja.md#apt) · [Fedora / openSUSE](docs/install.ja.md#rpm) · [ソースから](docs/install.ja.md#source)
 
-<details>
-<summary><strong>macOS · Apple Silicon (Homebrew)</strong></summary>
+- `tonari` で `~/.bashrc` を読み込んで起動。`exit` で元のシェルに戻れます。ログインシェルの変更は不要です。
+- [スクリプトを試す](docs/guide.ja.md#scripts)なら `tonari ./build.sh`。
 
-```sh
-brew tap sanohiro/tonari
-brew trust --formula sanohiro/tonari/tonari
-brew install sanohiro/tonari/tonari
-```
+## Bash・POSIX sh との互換性
 
-更新は `brew upgrade tonari`。
+Bash の構文と動作を Rust で一から実装しました。[CI](.github/workflows/posix-shell.yml) では GNU Bash 5.2.21（Ubuntu 24.04 標準）と 5.3.20 を比較対象にし、`sh` モードで POSIX の動作も検証しています。
 
-</details>
+| 外部テスト・実行例（抜粋） | 対象 | 結果 |
+|---|---|---|
+| GNU Bash 5.3 回帰テスト | `run-quote`・`run-extglob`・`run-procsub` など | 26 組で期待出力と一致 |
+| yash | POSIX シェル（`sh`） | 11,034 / 11,079 件合格（99.6%） |
+| Oils | 拡張パターン照合（`extglob-match`） | 全 29 件合格 |
+| bensch | 対話操作（`posix_core`） | 全 119 件合格 |
+| brainbash | Bash 製の Brainfuck 処理系 | 無改変で `A` を出力 |
 
-<details>
-<summary><strong>Debian 12+ / Ubuntu 22.04+（WSL2 を含む）· amd64, arm64</strong></summary>
+[テスト全体の結果](docs/compatibility.md#external-results) · [Bash との違い](docs/compatibility.md#intentional-differences)
 
-```sh
-curl -fsSLo tonari.sources https://sanohiro.github.io/tonari-shell/tonari.sources &&
-  sudo install -m 0644 tonari.sources /etc/apt/sources.list.d/tonari.sources &&
-  sudo apt update && sudo apt install tonari
-```
+## 速度
 
-更新は `sudo apt update && sudo apt install --only-upgrade tonari`。
+Apple M1 で起動済みのシェルを比較すると、[測定した 25 項目](docs/benchmarks.md#idle-memory-20261216)すべてで初回実行時間の中央値が Bash を下回りました。
 
-</details>
-
-<details>
-<summary><strong>Fedora / openSUSE · x86_64, aarch64 (RPM)</strong></summary>
-
-[RPM を含む最初のリリース](https://github.com/sanohiro/tonari-shell/releases)から利用できます。鍵の確認を求められたら、APT と共通の署名鍵（`Tonari APT Archive`）の指紋を照合してください。
-
-`881B 45BE 3366 95A0 13FD D0EB 2359 1936 B993 9E18`
-
-**Fedora**
-
-```sh
-curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
-  sudo install -m 0644 tonari.repo /etc/yum.repos.d/tonari.repo &&
-  sudo dnf install tonari
-```
-
-更新は `sudo dnf upgrade tonari`。
-
-**openSUSE Leap 16.0 / Tumbleweed**
-
-```sh
-curl -fsSLo tonari.repo "https://sanohiro.github.io/tonari-shell/rpm/$(uname -m)/tonari.repo" &&
-  sudo install -m 0644 tonari.repo /etc/zypp/repos.d/tonari.repo &&
-  sudo zypper refresh tonari &&
-  sudo zypper install tonari
-```
-
-更新は `sudo zypper update tonari`。
-
-</details>
-
-<details>
-<summary><strong>ソースからビルド</strong></summary>
-
-安定版の Rust とネイティブリンカーが必要です。
-
-```sh
-git clone https://github.com/sanohiro/tonari-shell.git
-cd tonari-shell
-cargo build --release --locked
-./target/release/tonari
-```
-
-[配布用ビルドとテスト](docs/guide.ja.md#build)
-
-</details>
-
-## 補完と履歴を試す
-
-カーソル移動や行編集には Bash 標準の Emacs キーバインドが使えます。
-
-| 操作 | 動作 |
-|---|---|
-| `Projects/` のある場所で `cd Pr` | 履歴が空でも `ojects/` が薄く表示されます。→ で取り込みます。 |
-| `git sw` | 履歴候補が出たら、→ で全体を、Alt-F で次の引数だけを取り込めます。 |
-| Tab | 共通部分を補い、候補が複数あれば入力行の下に一覧を表示します。 |
-| もう一度 Tab / ↓ / ↑ | Tab・↓ で先頭、↑ で末尾から選択。そのまま続きを入力できます。 |
-| Ctrl-S / Esc | Ctrl-S で候補を絞り込み、Esc で選択を取り消します。 |
-| Ctrl-R → Tab → `ssh 15432` | 端末をまたいで両方の語を含む履歴を検索。語順は自由です。 |
-
-- **薄い候補の表示中**に Enter を押すと、入力済みの部分だけを実行します。
-- **一覧で候補を選択中**は、Enter で挿入し、もう一度 Enter で実行します。
-
-GitHub CLI の Bash 用補完を読み込めば、`gh iss` + Tab で `gh issue` に補完できます。
-
-[Tab 補完](docs/guide.ja.md#completion) · [編集キーと履歴検索](docs/guide.ja.md#editing)
-
-## Bash スクリプトを試す
-
-- そのまま実行するなら `tonari ./build.sh`
-- 先頭行に `-e` がある場合は `tonari -e ./build.sh`
-
-## Tonari を設定する
-
-- [Bash の設定を引き継ぐ](docs/guide.ja.md#startup)
-- [ログインシェルにする・元に戻す](docs/guide.ja.md#login)
-- [Tonari で実行するスクリプトを選ぶ](docs/guide.ja.md#scripts)
-
-## 速度と互換性
-
-| 操作（所要時間の中央値） | Tonari | GNU Bash |
+| 操作（Apple M1、macOS での中央値） | Tonari | GNU Bash 5.3.20 |
 |---|---:|---:|
-| 最初の対話プロンプトを表示、Apple M1 | 4.02 ms | 8.58 ms |
-| 出力を `/dev/null` に向けて外部コマンドを48回起動、Linux x86-64 | 14.0 ms | 22.4 ms |
-| `pwd` の結果を通常ファイルに1,000回書き込み、Linux x86-64 | 68.7 ms | 65.0 ms |
+| [ログインからプロンプト表示まで（bash-completion あり）](docs/benchmarks.md#scalar-memory-20261216) | 32.8 ms | 57.7 ms |
+| [Tab から候補 8 件目の表示まで（シンボリックリンク 4,000 件）](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
+| [nvm を読み込んで起動し、`node --version` を実行](docs/benchmarks.md#expansion-command-review) | 204 ms | 259 ms |
 
-[M1 の起動計測](https://github.com/sanohiro/tonari-shell/pull/18) · [Linux の測定条件と結果](docs/benchmarks.md#runtime-audit-v2) · [配布サイズ](docs/distribution-size.ja.md)
+## メモリ使用量
 
-スクリプトの文字コードは UTF-8 です。パイプやリダイレクトにはバイナリデータも流せます。[互換性ガイド](docs/compatibility.md)では [Bash と挙動が異なる箇所](docs/compatibility.md#intentional-differences)を実例で紹介しています。
+Apple M1 での再測定では、[25 項目中 22 項目](docs/benchmarks.md#scalar-memory-20261216)で初回実行後のメモリ使用量が Bash を下回りました。
+
+| [入力待ちの物理メモリ使用量](docs/benchmarks.md#idle-memory-20261216)（Apple M1、macOS での中央値） | Tonari | GNU Bash 5.3.20 |
+|---|---:|---:|
+| 履歴なし | 1,184 KiB | 2,736 KiB |
+| 保存した履歴 5 万件 | 2,400 KiB | 7,024 KiB |
+| 補完候補 2 万件の一覧を 3 回開閉した後 | 2,528 KiB | 4,240 KiB |
 
 ## ライセンス
 
-Tonari 独自のコードとドキュメントには [MIT License](LICENSE) を適用します。依存ライブラリや外部由来のテスト資料には、それぞれのライセンスが適用されます。
+[MIT](LICENSE)
