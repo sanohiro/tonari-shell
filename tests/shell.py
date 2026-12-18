@@ -402,6 +402,30 @@ echo "${v#+(a|ab)}:${v##+(a|ab)}:${v%+(b|ab)}:${v%%+(b|ab)}"
 [[ '' == +(|x) ]] && echo nullable
 """, 0, b"cabc::abcab:\nb::a:\noverlap\npartial\ngap\nshort\nwide\nnullable\n", minimum=5)
 
+    def test_long_repeated_literal_trims_and_replacements(self):
+        self.compare(r"""
+shopt -s extglob
+printf -v x '%0300d' 0
+v=${x}c00
+echo "${v/%+(00|11)/<&>}" "${v%%+(0|10)}" "${v/%+(0|10)/X}"
+echo "${v/%*(11|22)/X}" "${v//+(00|11)c/Y}"
+v=${x}あ日本あ
+echo "${v/%+(日本|あ)/Z}" "${v%%+(本|日本|あ)}"
+""", 0, b"0" * 300 + b"c<00> " + b"0" * 300 + b"c " + b"0" * 300 + b"cX\n"
+         + b"0" * 300 + b"c00X Y00\n" + b"0" * 300 + b"Z " + b"0" * 300 + b"\n",
+                     minimum=(5, 3))
+
+    def test_long_indexed_array_values_keep_independent_storage(self):
+        self.compare(r"""
+printf -v x '%04096d' 0
+b=("$x" "${x}b")
+a=(one two)
+for ((i=0;i<4;i++)); do a[i%2]=${b[i%2]}; done
+a[90000]=${a[1]}
+a[1]=new
+echo "${#a[0]}:${a[1]}:${#a[90000]}:${a[90000]: -1}"
+""", 0, b"4096:new:4097:b\n", minimum=5)
+
     def test_extglob_star_has_room_for_both_edges(self):
         self.compare(r"""
 for v in ab abcd abZZcd cdab a abcdx; do

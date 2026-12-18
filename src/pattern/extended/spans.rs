@@ -80,6 +80,12 @@ pub(crate) fn match_ends(
                 matches!(seq.as_slice(), [Atom::Any | Atom::Class(..) | Atom::CharacterClass(_)]) ||
                 matches!(seq.as_slice(), [Atom::Text(s) | Atom::FoldedText(s, _)] if s.chars().count()==1)
             }) => (true, *op == b'*'),
+            Atom::Group(op @ (b'+' | b'*'), options) if options.iter().all(|seq| {
+                matches!(seq.as_slice(), [Atom::Text(s)] if !s.is_empty())
+            }) => {
+                repeat_literals(&mut ends, bytes, options, *op == b'+', longest);
+                continue;
+            }
             _ => return None,
         };
         let mut stop = ends[text.len()];
@@ -137,6 +143,41 @@ pub(crate) fn match_ends(
         }
     }
     Some(ends)
+}
+
+// First compute zero or more copies in reverse. Every nonempty branch
+// points to a completed cell. For +, walk forward to require one copy
+// while the cells to the right still describe zero or more.
+fn repeat_literals(
+    ends: &mut [usize],
+    text: &[u8],
+    options: &[Vec<Atom>],
+    required: bool,
+    longest: bool,
+) {
+    let step = |i: usize, row: &[usize], mut best: usize| {
+        for branch in options {
+            let Atom::Text(s) = &branch[0] else {
+                unreachable!()
+            };
+            if text[i..].starts_with(s.as_bytes()) {
+                let end = row[i + s.len()];
+                if end != MISS && (best == MISS || if longest { end > best } else { end < best }) {
+                    best = end;
+                }
+            }
+        }
+        best
+    };
+    for i in (0..text.len()).rev() {
+        ends[i] = step(i, ends, ends[i]);
+    }
+    if required {
+        for i in 0..text.len() {
+            ends[i] = step(i, ends, MISS);
+        }
+        ends[text.len()] = MISS;
+    }
 }
 
 // The bulk matcher advances one scalar per list. Single-character

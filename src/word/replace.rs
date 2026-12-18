@@ -408,6 +408,15 @@ fn substitute_inner(
         out.push_str(&text[copied..]);
         return out;
     }
+    if mode == Suffix
+        && let Some(start) = group.and_then(|g| g.repeated_suffix(&text, true))
+    {
+        if let Some(start) = start {
+            let replacement = literal_replacement(template, &text[start..], expand_amp);
+            text.replace_range(start.., &replacement);
+        }
+        return text;
+    }
     if let Some(ends) =
         crate::pattern::extended::spans::match_ends(compiled, &text, mode == Suffix, true)
     {
