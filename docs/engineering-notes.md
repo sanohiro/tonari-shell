@@ -1,5 +1,26 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Release review / リリース前の確認
+
+On Linux x86-64, delaying journal import until a key needs older rows
+requires rebasing the selected row before an edit clears a prefix search.
+History expansion can import rows too. With saved `echo saved` and local
+`echo local`, Up then Alt+. then Enter prints `localsaved`. Ctrl+P, a
+space, `!!`, Esc ^, Ctrl+P and Enter prints `saved`. Check
+`test_recall_import_keeps_row_for_argument_and_expansion`.
+
+With `trap '' CHLD`, the fork fallback must use the same private lookup
+as spawn. Put a self-referential directory symlink before /bin in PATH.
+Both `$(cat)` and `$(echo hi | cat)` must find the later executable
+without populating the parent hash. Run
+`test_capture_ignored_sigchld_uses_valid_path_entry`.
+
+Linux x64 で保存履歴の読み込みを遅らせる際、前方一致検索が編集で解除される
+前に履歴位置を補正する。履歴展開も読み込みの契機になる。上記のキー操作で
+順に `localsaved`、`saved` を確認する。SIGCHLD を無視した場合も fork の前に
+同じ PATH 探索を通し、先頭の循環リンクの後にある cat を使う。親のコマンド
+ハッシュを変更しないことも上記テストで確認する。
+
 <a id="x64-audit"></a>
 ## 2026-12-18 · Cost of matching and process identity / パターン照合と親プロセス
 

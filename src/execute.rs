@@ -622,18 +622,6 @@ fn start(
         cmd.prepare_missing_hook(session)
             .then_some(Builtin::Function)
     });
-    // posix_spawn has no portable attribute to install SIG_IGN in the child.
-    if builtin.is_none() && session.traps.child_ignores_chld() {
-        return fork_stage(
-            cmd,
-            None,
-            (input.as_ref(), output.as_ref(), next_reader),
-            None,
-            last_status,
-            session,
-            launch,
-        );
-    }
     // Numeric exit and constant status builtins do not inspect either pipe end.
     // Keep a real child for job control and observable child-signal traps.
     // Closing the reader at once would send SIGPIPE to a writer that is still
@@ -669,6 +657,19 @@ fn start(
             Err(hash::Absent) => cmd.missing_path = true,
             Ok(None) => {}
         }
+    }
+    // Even the fork fallback needs the same private PATH resolution.
+    // posix_spawn has no portable attribute to install SIG_IGN in the child.
+    if builtin.is_none() && session.traps.child_ignores_chld() {
+        return fork_stage(
+            cmd,
+            None,
+            (input.as_ref(), output.as_ref(), next_reader),
+            None,
+            last_status,
+            session,
+            launch,
+        );
     }
     let cached = cmd
         .words

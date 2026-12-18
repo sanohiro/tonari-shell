@@ -1597,12 +1597,6 @@ pub fn line(
                 | Action::PrefixDown
         ) || session.bindings.map == Keymap::Command
             && vi.is_count_key(action, first);
-        if !history_navigation
-            && search.is_none()
-            && !matches!(action, Action::Search | Action::ForwardSearch)
-        {
-            recall.edited(session.history_lines().len());
-        }
         let action = match action {
             Action::PrefixUp | Action::PrefixDown
                 if read.is_none()
@@ -1638,11 +1632,15 @@ pub fn line(
             || recall.position() < session.history_lines().len()
                 && matches!(
                     action,
-                    Action::Search | Action::ForwardSearch | Action::LastArg
+                    Action::Search
+                        | Action::ForwardSearch
+                        | Action::HistoryExpand
+                        | Action::MagicSpace
                 )
             || matches!(
                 action,
-                Action::ViSearch
+                Action::LastArg
+                    | Action::ViSearch
                     | Action::ViRepeatSearch
                     | Action::PreviousToken
                     | Action::NextToken
@@ -1654,6 +1652,13 @@ pub fn line(
             session.load_initial_history();
             recall.prepend_history(session.history_lines().len());
             history_position = recall.position();
+        }
+        // LastArg uses the selected row even when editing ends a prefix search.
+        if !history_navigation
+            && search.is_none()
+            && !matches!(action, Action::Search | Action::ForwardSearch)
+        {
+            recall.edited(session.history_lines().len());
         }
         if action == Action::ViRepeatSearch {
             if recall.search(

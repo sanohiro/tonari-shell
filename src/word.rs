@@ -1771,10 +1771,8 @@ pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &st
     } else if ifs.is_ascii() {
         let mask = ifs.bytes().fold(0u128, |mask, b| mask | (1u128 << b));
         for (i, b) in text.bytes().enumerate() {
-            if b.is_ascii() && mask & (1u128 << b) != 0 {
-                if !visit(i, &text[i..i + 1]) {
-                    break;
-                }
+            if b.is_ascii() && mask & (1u128 << b) != 0 && !visit(i, &text[i..i + 1]) {
+                break;
             }
         }
     } else {

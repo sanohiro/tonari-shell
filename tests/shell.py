@@ -3870,6 +3870,37 @@ done; cat; }
   cat; } <rows
 ''', 0, b"< b><c d e fg>\n<1><:2:3:>\nlast\n")
 
+    def test_capture_ignored_sigchld_uses_valid_path_entry(self):
+        (self.cwd / "loop").symlink_to("loop")
+        for shell in self.shells_for(5):
+            for body in ("cat", "command cat", "echo hi | cat"):
+                source = ("trap '' CHLD; PATH=loop:/bin:/usr/bin; x=$(" + body +
+                          "); echo \"$?:$x\"; if hash -t cat 2>/dev/null; then exit 1; fi")
+                p = subprocess.run([shell, "-c", source], cwd=self.cwd, env=self.env,
+                                   input=b"orig\n", capture_output=True, timeout=5)
+                expected = b"0:hi\n" if "|" in body else b"0:orig\n"
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""), (shell, body))
+
+    def test_recall_import_keeps_row_for_argument_and_expansion(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        bindings = self.cwd / "inputrc"
+        bindings.write_text('"\\C-xm": magic-space\n')
+        self.env["INPUTRC"] = str(bindings)
+        for keys, result in [(b"\x1b[A\x1b.", b"localsaved"),
+                             (b"\x10 !!\x1b^\x10", b"saved"),
+                             (b"\x10 !!\x18m\x10", b"saved")]:
+            with self.subTest(keys=keys):
+                journal.write_text("1\t1\t0\t/\techo saved\n")
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"echo local\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, keys + b"\r")
+                output = self.read_until(fd, b"\x1b[?2004h")
+                self.assertIn(b"\x1b[?2004l" + result + b"\r\n", output)
+                os.write(fd, b"exit\r")
+                self.read_until(fd, None)
+
     def test_recall_across_session_boundary_preserves_draft(self):
         self.env["INPUTRC"] = "/dev/null"
         journal = self.cwd / ".local/state/tonari/history"
