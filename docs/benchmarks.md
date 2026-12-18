@@ -1,5 +1,120 @@
 # Startup and execution / 起動と実行性能
 
+<a id="korn-arguments"></a>
+## 2026-12-18 · Argument reuse and fixed-width repetition / 引数の再利用と固定長反復
+
+[19 scripts](noninteractive-20261218/reuse.csv) ·
+[After startup](noninteractive-20261218/reuse-gate.csv) ·
+[Longer patterns](noninteractive-20261218/reuse-scaling.csv).
+Medians and min–max in ms on M1 macOS 27.2.1 arm64, APFS.
+Native PGO releases built with `sh tools/build-release.sh`.
+Base 09fdf13 uses the identical runtime from 318d6e4. First pass
+5985b6c resolves mixed arguments into borrowed slots and scans literal
+runs directly. Final a7de1f9 also keeps validated long fields.
+Apple ksh 93u+ and Homebrew Bash 5.3.20. Temporary HOME, inherited PATH,
+en_US.UTF-8, two warmups, rotating launch order, equal stdout, empty
+stderr and zero exit required.
+
+```sh
+python3.14 tools/bench_noninteractive.py --reuse --runs 10 "$base" "$first" "$final" /bin/ksh /opt/homebrew/bin/bash
+```
+
+| Input | Base | First | Final | Apple ksh | Bash |
+|---|---:|---:|---:|---:|---:|
+| mix | 12.121 | 8.925 | 8.529 | 20.472 | 52.706 |
+| vary | 12.624 | 10.938 | 10.781 | 22.338 | 41.804 |
+| tail8192 | 24.728 | 5.881 | 4.661 | 4.362 | 119.320 |
+| suffix512 | 7.510 | 4.124 | 3.807 | 14.903 | 200.447 |
+| real | 9.784 | 9.246 | 9.094 | 9.989 | 19.438 |
+
+Keep both changes. After startup, tail8192 fell from 20.713 through
+1.981 to 0.962 ms. The first equality check at 43dde5f improved stable
+input but took 3.547 vs 3.232 ms for changing8192. With a last-byte
+check the final comparison was 3.217 vs 3.245 ms for the first pass.
+Plain formatting stayed close (6.313 vs 6.325). Longer end2048 fell from
+44.835 to 3.497 ms including launch. Among the 19 inputs Apple ksh led
+on tail2048, tail8192 and variable, the latter by 0.001 ms. All final
+medians met the two-thirds Bash target. This suite targets the changed
+paths and does not rank overall shell performance.
+
+Native whole file / machine code in bytes from `wc -c` and `size -m`:
+09fdf13 2,199,296 / 1,985,420, 5985b6c 2,199,296 / 1,984,756,
+a7de1f9 2,182,784 / 1,975,784. PGO layout affects these totals.
+The file remains above the maintenance guideline and below the hard limit.
+No Linux timings. Strict Clippy still reports the same 19 diagnostics
+as the baseline.
+
+起動後の 8 KiB の固定引数は 20.713 → 1.981 → 0.962 ms。毎回末尾を変えると、
+単純な全体比較では 3.232 → 3.547 ms に悪化した。最後のバイトから確認する版で
+3.245 → 3.217 ms と同程度になったため採用。末尾削除の 2,048 文字は起動込み
+44.835 → 3.497 ms。変更箇所を中心とする 19 例のうち 3 例で Apple ksh が先行。
+全体の順位には使えない。配布ファイルは 16,512 B、機械語は 9,636 B 減少。
+維持目安を超えるが上限内。Linux 未計測。Clippy の厳格な検査は従来と同じ 19 件。
+
+At a7de1f9, 165 Rust tests passed. The Bash comparison suite ran 912
+tests with seven skips and no failures. A separate differential check
+combined 20 subjects, 13 bodies, two repetition operators and both
+nocasematch settings. All 1,040 rows per locale matched Bash in C and
+en_US.UTF-8 for whole matches, a trailing literal and four trim forms.
+The unrelated ordinary indirect IFS discrepancy remains in the
+[engineering notes](engineering-notes.md).
+
+Rust 試験 165 件成功、シェル試験は 912 件中 7 件スキップで失敗なし。
+C と en_US.UTF-8 で各 1,040 通りの照合と前後の削除が Bash と一致。
+通常の間接 IFS に関する既存の差は開発ノートに記録した。
+
+**Routes / 実行経路**
+
+- `eval::LoopProgram` prepares on visit three. `plain` and `control`
+  check two and four ordinary operands. `root`, `basename`, `slice`,
+  `default`, `mix` and `vary` each run 6,000 printf calls.
+  `execute::prepare::loop_argument` borrows results from `resolve_simple_rhs`
+  when a quoted scalar can supply one field. `vary` rewrites the source on
+  every visit. `real` includes 100 directory expansions and basename output
+  from src/session/*.rs. Check the directory cost separately from formatting.
+- `tail64/2048/8192` use 1,500 colon calls. `stored_single_field_parameter`
+  checks default splitting and glob triggers. `run_literal` validates up
+  to eight trailing fields together before copying. Larger tails use the
+  previous two-pass strategy. Unchanged long scalars reuse the validated
+  slot. A changed last byte can reject equality early. The first attempt
+  checked `$_`, which ksh left as its executable path. Check the counter
+  across shells and actual argv with `test_loop_long_argument_rechecks_field_splitting`.
+- `run` and `suffixrun` match 64 copies of ab 80 times. `unit` checks
+  a character class, `variable` an unequal-width alternative.
+  `Pattern::match_run` walks one possible end per step. `suffix128/256/512`
+  use `Pattern::repeated_suffix` twice on N copies of a followed by baa.
+  The old fallback built reachable ends for many overlapping suffixes.
+  Reading backwards from the end avoids repeated scans and visited sets.
+  Overlapping unequal-width alternatives still require the general matcher.
+
+引用した加工済み引数は 1 フィールドと判定できる場合だけ代入用の処理を共用する。
+可変の値は毎回確認する。長い引数は分割条件と値が同じなら以前の引数を保持する。
+`$_` は ksh と異なるため、実引数の境界は Bash と直接照合した。固定長の選択肢は
+1 回ごとの終点が一意になる。末尾削除では右端からたどり、同じ範囲の再走査を省く。
+長さの違う選択肢には従来の照合を使う。
+
+**Reproduction controls / 再現条件**
+
+For the 12-sample gated comparison use the [earlier ready protocol](#korn-mechanisms)
+on the three Tonari builds, omitting suffix512. For pair remove the final
+`end` operand from tail. For changing set `a` to N x bytes and replace the
+body with `v=$a$i; : "$i" $v end`. Both use N=256 and 8192. For formatplain
+and formatmix use 10,000 calls with file=src/session/read.rs and mode empty.
+Pass `"$i" "$file"` or `"${file%/*}" "${file##*/}" "${mode:-auto}" "$i"`
+to the same format. For scaling use the following inputs at N=512, 1024
+and 2048 with 12 interleaved launches per build. Embed N literal a bytes
+in the command in place of A. A preliminary Bash suffix2048 invocation
+exceeded the driver's 10 s timeout. Keep that input out of cross-shell medians.
+
+```bash
+shopt -s extglob; a=Abaa; for i in 1 2; do v=${a%%+(aa)}; echo ${#v}; done
+a=A; b=${a%a}b; for ((i=0;i<64;i++)); do for v in "$a" "$b" "$a"; do [[ $v == +(a|b) ]] || exit 1; done; done; echo "$i"
+```
+
+起動後の対照は 12 回。長いパターンは 512、1,024、2,048 文字で起動込み 12 回。
+上の A は a を指定数並べたもの。Bash の末尾削除 2,048 文字は試行時に 10 秒の
+上限を超えたため、この規模の比較は Tonari 同士に限った。
+
 <a id="korn-mechanisms"></a>
 ## 2026-12-18 · Isolation and record input / サブシェルと行入力
 

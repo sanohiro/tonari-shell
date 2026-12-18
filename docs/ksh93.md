@@ -55,7 +55,13 @@ cover this design and its limits. No new timings were taken for this review.
    [`shcomp`][shcomp] serializes a parse tree. [Loading it][restore] still
    prepares arithmetic. None of these techniques requires a JIT.
 
-### What to investigate next in Tonari
+### Follow-up in Tonari
+
+2026-12-18 · [Implementation and measurements](benchmarks.md#korn-arguments).
+Tonari now prepares mixed arguments, rechecks live scalar values and
+keeps unchanged long fields. It also matches equal-width literal runs
+directly, including backwards for suffix removal. These changes require
+no write hooks or persistent caches. Directory isolation remains open.
 
 - **Mixed arguments first.** [`LoopProgram`][tonloop] begins preparing on
   visit three. [`PreparedCommand`][tonprep] already refreshes simple parameters.
@@ -127,7 +133,12 @@ David Korn は[1993 年の技術メモの性能の章][memo]で、プロセス�
    探索条件を確認する。同じ変数でも値は変わり得る。[`shcomp`][shcomp] が
    保存するのは構文木で、[読込時][restore]にも算術式の準備がある。JIT は不要。
 
-### Tonari で優先したい調査
+### Tonari での追試
+
+2026-12-18 · [採用した実装と計測結果](benchmarks.md#korn-arguments)。
+固定・可変の混在する引数を準備し、変数の現在値を確認して長い同一引数を
+再利用するようにした。固定長リテラルの反復も直接照合し、末尾削除では
+逆向きにたどる。書き込みフックや永続キャッシュは不要。cd の隔離は今後の課題。
 
 - **固定部分と可変部分の混在。** [`LoopProgram`][tonloop] は 3 回目から準備し、
   [`PreparedCommand`][tonprep] は単純な変数引数を更新できる。次は

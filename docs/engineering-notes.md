@@ -1,5 +1,37 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Mixed arguments and suffixes / 引数の再利用と末尾照合
+
+[Measurements, controls and build sizes](benchmarks.md#korn-arguments) ·
+[ksh93 background](ksh93.md)
+
+At a7de1f9, a prepared builtin can borrow a quoted scalar trim, simple
+slice or literal default from the assignment evaluator. Resolve the
+current binding before deciding to reuse a field. Values at least 256
+bytes long can benefit from comparing against the already validated
+slot. Check the last byte first for changing numeric suffixes. Preserve
+normal expansion when splitting, glob settings or attributes require it.
+See `test_loop_argument_transformations` and
+`test_loop_long_argument_rechecks_field_splitting`.
+
+An equal-width sequence of nonempty literal alternatives reaches only one
+boundary per repetition count. `Run` shares that property between prefix
+and whole-string matching. `repeated_suffix` walks from the other end.
+For a run of a's followed by baa, retrying `+(aa)` from each position
+revisited the long run even though only the final aa could be removed.
+Keep unequal lengths and empty alternatives on the general path. See
+`test_extglob_fixed_literal_runs`.
+
+引用したスカラーの前後の削除、単純な部分文字列、固定の既定値は代入用の
+評価処理から借りられる。参照先は毎回確認し、長い値は検証済みの引数と比べる。
+末尾に連番を持つ場合は最後のバイトから確認する。引数の境界、IFS の変更、
+参照先の変更は上の回帰試験で確認できる。
+
+空でない同一バイト長の固定文字列なら、反復回数ごとに境界は一意になる。
+末尾の `+(aa)` を削る場合、長い a の列の後ろに baa が続くと、従来は手前の
+列を何度も走査した。末尾から直接たどると最後の aa だけを確認して止まれる。
+異なる長さや空の選択肢は従来の処理を使う。
+
 ## 2026-12-18 · Indirect IFS in a loop / ループ中の間接 IFS
 
 On macOS arm64, `target/debug/tonari` 0.2.7 at 43dde5f and the prior
