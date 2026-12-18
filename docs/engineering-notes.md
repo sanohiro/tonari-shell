@@ -1,5 +1,28 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Indirect IFS in command substitution / コマンド置換中の IFS 参照
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/merge111/tonari` (998bb661,
+`5.2.0(1)-tonari`) reproduces the following difference from Bash 5.3.20.
+The parent should print `17772:abc` but prints `26794:abc`. The unquoted expansion reads
+IFS while running in the parent. Use a child for a nameref IFS.
+
+macOS arm64 の上記実行ファイルで再現。親シェルでは Bash 5.3.20 と同じ
+`17772:abc` を期待したが、実際は `26794:abc`。親で引用なしの展開が IFS を
+読むため、IFS が名前参照なら子で実行する。
+
+```sh
+declare -n IFS=RANDOM; x=abc; RANDOM=42; v=$(true && echo $x); echo "$RANDOM:$v"
+```
+
+Run `tests/shell.py` with `-k capture_keeps_indirect_ifs`. Check the parent's
+next draw against a freshly seeded control. Bash 5.3.20 varied the child’s
+split fields across runs, so the witness checks isolation only.
+
+`tests/shell.py` の `-k capture_keeps_indirect_ifs` で、親の次の乱数を同じ
+種から得た値と比較する。Bash 5.3.20 では子の分割結果に揺れがあったため、
+親の状態が保たれることを検証する。
+
 <a id="pnut-upstream"></a>
 ## 2026-12-18 · Pnut upstream checks / Pnut 公式試験
 

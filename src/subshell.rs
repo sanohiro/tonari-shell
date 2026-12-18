@@ -920,6 +920,8 @@ fn capture_simple(
 ) -> Option<Result<(String, u8), &'static str>> {
     use crate::word::Word;
     if body.is_empty()
+        // Even implicit field splitting can advance the parent's RANDOM via IFS.
+        || session.is_nameref("IFS")
         || single.is_none() && session.pending_path.is_some()
         || session.traps.catches(libc::SIGCHLD)
         || session.xtrace

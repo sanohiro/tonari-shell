@@ -9873,6 +9873,18 @@ f(){ local sep=,; printf '<%s>' "$IFS" $x; }; f""")
         p = self.command(TONARI, """a=(: :); declare -n IFS=a; v='a:b c'; printf '<%s>' "$IFS" $v""")
         self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<:><a><b c>", b""))
 
+    def test_capture_keeps_indirect_ifs_reads_in_child(self):
+        self.compare(r"""
+x=abc; RANDOM=42; first=$RANDOM
+declare -n IFS=RANDOM
+RANDOM=42
+a=$(true && echo $x)
+b=$(false || printf %s $x)
+c=$(true && : $((7)))
+d=$(echo $x)
+[[ $RANDOM == "$first" ]] && echo ok
+""", 0, b"ok\n", minimum=5)
+
     def test_quoted_fragments_do_not_draw_random_separator(self):
         self.compare(r"""
 x='a *'
