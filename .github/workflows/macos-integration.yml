@@ -28,7 +28,7 @@ jobs:
           build_reference_bash "$RUNNER_TEMP/gnu" "$PWD/tools/ci/bash53-patches.sha256" > "$RUNNER_TEMP/bash-build.log"
           reference="$RUNNER_TEMP/gnu/bash-5.3/bash"
           "$reference" --version
-          REFERENCE_BASH="$reference" python3 tests/shell.py "$shell" -q
+          REFERENCE_BASH="$reference" python3 tests/shell.py "$shell" -v
           for suite in tests/review_{builtins,interactive,language,runtime}.py; do
             python3 "$suite" "$shell" "$reference"
           done

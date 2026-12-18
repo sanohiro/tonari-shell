@@ -32,7 +32,11 @@ def prepare(repository, smoke):
     run("git", "init", "-q")
     run("git", "fetch", "-q", "--depth=1", repository, REVISION)
     run("git", "checkout", "-q", "--detach", REVISION)
-    run("make", "pnut-sh.sh")
+    # The package runner exports a Rust target triple. Pnut's Makefile
+    # uses TARGET for its own host identifiers, even for the sh backend.
+    build_env = os.environ.copy()
+    build_env.pop("TARGET", None)
+    run("make", "pnut-sh.sh", env=build_env)
     with open("build/fib.sh", "wb") as output:
         run("build/pnut-sh", "examples/fib.c", stdout=output)
     if not smoke:
