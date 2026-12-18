@@ -116,9 +116,11 @@ and [continuations](#korn-continuations). The filesystem checks still
 depend on live paths. A command substitution must preserve parent state,
 including the observable parent of redirected external commands.
 
-The original release also ran early through first131072. Its all131072
-case exceeded the 10-second sample limit, so use the two later builds
-for the complete early suite. At 32,768 and 65,536 zeros, six global
+The CSV records a separate partial run as `early-control`. Reproduce
+with `python3.14 "$driver" early "$base" "$table" "$edge"`. Fourteen
+rows completed through first131072. The base timed out after 10 seconds
+on all131072, so that row has no control median. The complete `early`
+suite compares the table build with the final one. At 32,768 and 65,536 zeros, six global
 replacements took 2,191.804 and 8,797.211 ms on the original release.
 A Bash 5.3.20 witness with 300 zeros and `//+(0|00)c/Y` exceeded the
 test timeout. The regression test uses `00|11` and separately checks
