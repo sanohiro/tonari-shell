@@ -32,8 +32,9 @@ python3.14 tools/bench_noninteractive.py --reuse --runs 10 "$base" "$final" /bin
 | fallback | 0.688 | 0.678 | 0.676 | 2.014 | 0.633 |
 
 Use the same arithmetic loop as fixed in `continuations()` with the
-following subjects, patterns and counts. The literal control still uses
-`literal_edge`. Variable lengths still use general matching and miss
+following subjects, patterns and counts. The literal control `ab*ab` has no
+extended group, so `Compiled::new` selects the basic matcher.
+Variable lengths still use general matching and miss
 the warm Bash target by 0.254 ms over 40 iterations. The initial
 128-digit Apple ksh smoke test exceeded one second. Compare 16 digits.
 
