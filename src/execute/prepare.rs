@@ -46,6 +46,42 @@ fn loop_argument<'a>(word: &'a Word, session: &'a Session) -> Option<&'a str> {
     resolve_simple_rhs(session, word, &mut [0; 128])
 }
 
+// A concatenation of literal text and quoted scalars produces one field.
+// Only the destination survives a call. Read even the first binding afresh.
+fn joined_argument(word: &Word, session: &Session, mut slot: Option<&mut String>) -> Option<()> {
+    use crate::word::Part;
+    let Word::Expanded(parts) = word else {
+        return None;
+    };
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut parameter = false;
+    if let Some(s) = slot.as_deref_mut() {
+        s.clear();
+    }
+    for part in parts.iter() {
+        let text = match part {
+            Part::Text(s) => s.as_str(),
+            Part::Parameter { name, quoted: true } if crate::word::is_identifier(name) => {
+                parameter = true;
+                session.referenced_scalar(name)?
+            }
+            _ => return None,
+        };
+        if let Some(s) = slot.as_deref_mut() {
+            s.push_str(text);
+        }
+    }
+    if let Some(s) = slot
+        && s.capacity() > 64 * 1024
+        && s.len() < s.capacity() / 4
+    {
+        s.shrink_to_fit();
+    }
+    parameter.then_some(())
+}
+
 impl PreparedCommand {
     pub(crate) fn literal_builtin(
         statement: &crate::parser::Statement,
@@ -119,7 +155,10 @@ impl PreparedCommand {
         for word in raw_words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
-            } else if simple_output && loop_argument(word, session).is_some() {
+            } else if simple_output
+                && (loop_argument(word, session).is_some()
+                    || joined_argument(word, session, None).is_some())
+            {
                 // Read these together just before each invocation, including the first.
                 if refresh_from == 0 {
                     refresh_from = words.len();
@@ -233,42 +272,39 @@ impl PreparedCommand {
             };
             let raw = &all_words[self.refresh_from..];
             let slots = &mut self.words[self.refresh_from..];
-            // Validate before copying so a late missing field can fall back
-            // without copying a large earlier argument. Borrow short tails once.
+            // Resolve borrowed fields once before copying. A failed refresh
+            // never dispatches partial argv. Joined words rebuild their slot
+            // from scratch on the next visit.
             let mut saved = [None; 8];
-            if let Some(fields) = saved.get_mut(..raw.len()) {
-                for ((word, slot), field) in raw.iter().zip(slots.iter()).zip(fields.iter_mut()) {
-                    // This same word already produced exactly one field.
-                    // Unquoted expansions must still check the current IFS.
-                    if word.as_literal().is_some()
-                        || slot.len() >= 256
-                            && word.stored_parameter(session).is_some_and(|value| {
-                                value.as_bytes().last() == slot.as_bytes().last() && value == slot
-                            })
-                            && (word.quoted_parameter()
-                                || !session.is_nameref("IFS")
-                                    && session.ifs().as_ref() == crate::word::DEFAULT_IFS)
-                    {
-                        continue;
-                    }
-                    *field = Some(loop_argument(word, session)?);
-                }
-                for (slot, field) in slots.iter_mut().zip(fields) {
-                    if let Some(value) = field {
-                        crate::session::copy_text(slot, value);
-                    }
-                }
+            let mut large;
+            let fields = if let Some(fields) = saved.get_mut(..raw.len()) {
+                fields
             } else {
-                if raw[1..]
-                    .iter()
-                    .any(|w| w.as_literal().is_none() && loop_argument(w, session).is_none())
+                large = vec![None; raw.len()];
+                &mut large
+            };
+            for ((word, slot), field) in raw.iter().zip(slots.iter_mut()).zip(fields.iter_mut()) {
+                // This same word already produced exactly one field.
+                // Unquoted expansions must still check the current IFS.
+                if word.as_literal().is_some()
+                    || slot.len() >= 256
+                        && word.stored_parameter(session).is_some_and(|value| {
+                            value.as_bytes().last() == slot.as_bytes().last() && value == slot
+                        })
+                        && (word.quoted_parameter()
+                            || !session.is_nameref("IFS")
+                                && session.ifs().as_ref() == crate::word::DEFAULT_IFS)
                 {
-                    return None;
+                    continue;
                 }
-                for (word, slot) in raw.iter().zip(slots) {
-                    if word.as_literal().is_none() {
-                        crate::session::copy_text(slot, loop_argument(word, session)?);
-                    }
+                *field = loop_argument(word, session);
+                if field.is_none() {
+                    joined_argument(word, session, Some(slot))?;
+                }
+            }
+            for (slot, field) in slots.iter_mut().zip(fields) {
+                if let Some(value) = field {
+                    crate::session::copy_text(slot, value);
                 }
             }
         }

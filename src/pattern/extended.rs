@@ -255,7 +255,12 @@ fn match_text(search: &mut Search, value: &str, pos: usize, text: &str) -> Optio
     }
 }
 
-fn subsumed_by_earliest_start(atoms: &[Atom]) -> bool {
+fn subsumed_by_earliest_start(mut atoms: &[Atom]) -> bool {
+    // Outside pathname matching, consuming the same number of '?' units
+    // preserves the order of starts. The following star spans every later one.
+    while let [Atom::Any, rest @ ..] = atoms {
+        atoms = rest;
+    }
     match atoms {
         [Atom::Star, rest @ ..] => !matches!(rest.first(), Some(Atom::Group(b'!', _))),
         [Atom::Group(b'@', alternatives), ..] => {
@@ -279,6 +284,34 @@ fn repeat_ends(
     empty: bool,
     out: &mut Vec<usize>,
 ) {
+    // A deterministic run reaches each boundary once, already in order.
+    if let [start] = starts
+        && let Some(run) = fixed_run(options)
+    {
+        let mut pos = *start;
+        if empty {
+            out.push(pos);
+        }
+        let cache_ascii = !super::glob_locale::collated_ranges();
+        loop {
+            let next = match run {
+                Run::Character(_) if period && pos == 0 => None,
+                Run::Character(_) => {
+                    search.truncated |= pos == value.len();
+                    run.advance(value, pos, cache_ascii, search.pathname)
+                }
+                Run::Literals(branches) => branches.iter().find_map(|seq| {
+                    let Atom::Text(text) = &seq[0] else {
+                        unreachable!()
+                    };
+                    match_text(search, value, pos, text)
+                }),
+            };
+            let Some(end) = next else { return };
+            out.push(end);
+            pos = end;
+        }
+    }
     let mut visited = vec![0u8; value.len() - starts[0] + 1];
     let mut frontier = starts.to_vec();
     let mut next_frontier = Vec::new();
@@ -297,11 +330,7 @@ fn repeat_ends(
             *entry = 3;
         };
         for branch in options {
-            if !first_wave
-                && !search.pathname
-                && !period
-                && subsumed_by_earliest_start(branch)
-            {
+            if !first_wave && !search.pathname && !period && subsumed_by_earliest_start(branch) {
                 continue;
             }
             match branch.as_slice() {
@@ -337,13 +366,8 @@ fn repeat_ends(
                         if i == value.len() {
                             search.truncated = true;
                         } else if (!period || i != 0)
-                            && let Some(end) = one_character_in_range(
-                                a,
-                                value,
-                                i,
-                                cache_ascii,
-                                search.pathname,
-                            )
+                            && let Some(end) =
+                                one_character_in_range(a, value, i, cache_ascii, search.pathname)
                         {
                             reach(end);
                         }
@@ -482,33 +506,6 @@ fn endings_from(
                     break;
                 }
                 Atom::Group(op, alternatives) => {
-                    if let [sequence] = alternatives.as_slice()
-                        && let [unit @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))] =
-                            sequence.as_slice()
-                        && points.len() == 1
-                        && matches!(op, b'+' | b'*')
-                    {
-                        if *op == b'*' {
-                            next.push(pos);
-                        }
-                        if !period || pos != 0 {
-                            let mut previous = pos;
-                            while let Some(end) = one_character_in_range(
-                                unit,
-                                value,
-                                previous,
-                                !super::glob_locale::collated_ranges(),
-                                search.pathname,
-                            ) {
-                                next.push(end);
-                                previous = end;
-                            }
-                            if previous == value.len() {
-                                search.truncated = true;
-                            }
-                        }
-                        continue;
-                    }
                     if *op == b'!' {
                         search.truncated = true;
                         // The first start reaches every boundary except its
@@ -654,9 +651,16 @@ fn unit_run(atom: &Atom) -> Option<(Run<'_>, bool)> {
     let Atom::Group(op @ (b'+' | b'*'), alternatives) = atom else {
         return None;
     };
-    let first = alternatives.first()?.as_slice();
-    let run = match first {
-        [unit @ (Atom::Any | Atom::Class(..))] if alternatives.len() == 1 => Run::Character(unit),
+    Some((fixed_run(alternatives)?, *op == b'*'))
+}
+
+fn fixed_run(alternatives: &[Vec<Atom>]) -> Option<Run<'_>> {
+    Some(match alternatives.first()?.as_slice() {
+        [unit @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))]
+            if alternatives.len() == 1 =>
+        {
+            Run::Character(unit)
+        }
         [Atom::Text(text)]
             if !text.is_empty()
                 && alternatives.iter().skip(1).all(
@@ -666,8 +670,7 @@ fn unit_run(atom: &Atom) -> Option<(Run<'_>, bool)> {
             Run::Literals(alternatives)
         }
         _ => return None,
-    };
-    Some((run, *op == b'*'))
+    })
 }
 
 fn literal_edge<'v>(atom: &Atom, value: &'v str, prefix: bool) -> Result<Option<&'v str>, ()> {

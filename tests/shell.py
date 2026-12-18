@@ -350,6 +350,57 @@ v=$([ -e fd/1 ] && echo yes || echo no)
 echo "$v" >&3
 """, 0, b"other\nyes\n")
 
+    def test_capture_direct_entries(self):
+        (self.cwd / "data").write_bytes(b"x")
+        (self.cwd / "symlink").symlink_to("data")
+        self.compare(r"""
+echo "$(test -d . && [ -f data ] && test -s data && echo ok)"
+echo "$(test -L symlink && test -f symlink && echo linked)"
+echo "$(test -e missing && echo bad || echo absent)"
+""", 0, b"ok\nlinked\nabsent\n")
+
+    def test_isolated_pwd_list(self):
+        self.compare(r"""
+a=outer
+dir=$(pwd -P)
+out=$(a=inner; echo "$a"; pwd -P && pwd -L)
+test "$out" = "inner
+$dir
+$PWD" && echo "$a"
+out=$(pwd; echo "$BASH_SUBSHELL")
+test "$out" = "$PWD
+1" && echo once
+pwd() { echo custom; }
+echo "$(echo first; pwd)"
+""", 0, b"outer\nonce\nfirst\ncustom\n")
+
+    def test_joined_loop_fields(self):
+        self.compare(r"""
+dir='a *'; file=old
+for i in 1 2 3 4 5 6; do
+    printf '<%s>' "$dir/$i:$file" "$i" "$i" "$i" "$i" "$i" "$i" "$i" "$file"
+    case $i in
+        3) unset file ;;
+        4) file='?' ;;
+        5) file=(new other) ;;
+    esac
+done""", 0, b"".join(f"<a */{i}:{v}>".encode() + f"<{i}>".encode() * 7 + f"<{v}>".encode()
+                     for i, v in enumerate(("old", "old", "old", "", "?", "new"), 1)))
+
+    def test_repetition_before_wildcards(self):
+        self.compare(r"""
+for v in abcd3 ab3 cd4 abcd 3; do
+    [[ $v == +(ab|cd)[0-9] ]] && echo "+$v"
+    [[ $v == *(ab|cd)? ]] && echo "*$v"
+done
+for v in a aaa aaaz xaaz z azzz; do
+    [[ $v == +(??*z|a) ]] && echo "$v"
+done
+shopt -s extglob
+v=abcdabcdabcdab9tail
+echo "${v#+(ab|cd)[0-9]}"
+""", 0, b"+abcd3\n*abcd3\n+ab3\n*ab3\n+cd4\n*cd4\n*3\na\naaa\naaaz\nxaaz\nazzz\ntail\n", minimum=5)
+
     def test_isolated_builtin_lists(self):
         self.compare(r"""
 v=outer

@@ -741,6 +741,28 @@ fn safe_capture_word(
     })
 }
 
+fn capture_directory(
+    session: &mut Session,
+    operands: &[parser::Word],
+    output: &mut Vec<u8>,
+) -> Option<()> {
+    // POSIX logical pwd can repair the shell's directory cache after a rename.
+    if session.posix {
+        return None;
+    }
+    let physical = match operands {
+        [] => session.physical,
+        [opt] => match opt.as_literal()? {
+            "-P" => true,
+            "-L" => false,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    session.capture_pwd(physical, output).ok()?;
+    Some(())
+}
+
 fn capture_query(
     session: &mut Session,
     cmd: SimpleRef<'_>,
@@ -763,20 +785,7 @@ fn capture_query(
         let args = capture_arguments(operands, session, last)?;
         crate::completion_spec::capture_candidates(session, &args, last, &mut output)?
     } else if name == "pwd" {
-        // POSIX logical pwd can repair the shell's directory cache after a rename.
-        if session.posix {
-            return None;
-        }
-        let physical = match operands {
-            [] => session.physical,
-            [opt] => match opt.as_literal()? {
-                "-P" => true,
-                "-L" => false,
-                _ => return None,
-            },
-            _ => return None,
-        };
-        session.capture_pwd(physical, &mut output).ok()?;
+        capture_directory(session, operands, &mut output)?;
         0
     } else {
         if name == "command"
@@ -860,14 +869,8 @@ impl<'a> LocalWords<'a> {
         }
     }
 
-    // Only accept unary predicates that cannot evaluate shell expressions or
-    // inspect the substitution's pipe, option state or temporary variables.
-    fn test(
-        &self,
-        name: &str,
-        args: &'a [parser::Word],
-        capturing: bool,
-    ) -> Option<(&'a str, &'a str)> {
+    // File predicates need an additional check when stdout is a capture pipe.
+    fn test(&self, name: &str, args: &'a [parser::Word]) -> Option<(&'a str, &'a str)> {
         let (op, arg) = match (name, args) {
             ("test", [op, arg]) => (op, arg),
             ("[", [op, arg, end]) if end.as_literal() == Some("]") => (op, arg),
@@ -876,14 +879,35 @@ impl<'a> LocalWords<'a> {
         let (op, arg) = (op.as_literal()?, self.value(arg)?);
         match op {
             "-n" | "-z" => Some((op, arg)),
-            // A relative path or symlink can name the child's capture pipe.
             "-d" | "-f" | "-s" | "-e" | "-L" | "-h" | "-r" | "-w" | "-x"
-                if !capturing && !arg.starts_with("/dev/") && !arg.starts_with("/proc/") =>
+                if !arg.starts_with("/dev/") && !arg.starts_with("/proc/") =>
             {
                 Some((op, arg))
             }
             _ => None,
         }
+    }
+}
+
+// A symlink or virtual directory can expose the child's stdout instead
+// of the parent's. Inspect one direct entry without following links, and
+// use that same snapshot for the predicate.
+fn captured_file_test(op: &str, arg: &str) -> Option<bool> {
+    if arg.contains('/')
+        || matches!(op, "-r" | "-w" | "-x")
+        || !regular_storage(|info| unsafe { libc::statfs(c".".as_ptr(), info) })
+    {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(arg).ok()?;
+    match op {
+        "-L" | "-h" => Some(meta.is_symlink()),
+        _ if meta.is_symlink() => None,
+        "-e" => Some(true),
+        "-d" => Some(meta.is_dir()),
+        "-f" => Some(meta.is_file()),
+        "-s" => Some(meta.len() != 0),
+        _ => None,
     }
 }
 
@@ -1217,14 +1241,23 @@ fn isolated_list(
             // With errexit an earlier failure may skip the remaining list.
             "false" if last || !session.errexit => 1,
             "test" | "[" if last || !session.errexit => {
-                let (op, arg) = locals.test(name, operands, capture.is_some())?;
-                u8::from(!crate::builtins::unary(op, arg, session).ok()?)
+                let (op, arg) = locals.test(name, operands)?;
+                let yes = if capture.is_some() && !matches!(op, "-n" | "-z") {
+                    captured_file_test(op, arg)?
+                } else {
+                    crate::builtins::unary(op, arg, session).ok()?
+                };
+                u8::from(!yes)
             }
             "exit" if last => match operands {
                 [] => status,
                 [n] => n.as_literal()?.parse::<u8>().ok()?,
                 _ => return None,
             },
+            "pwd" if !status_only && can_elide_child(session) => {
+                capture_directory(session, operands, capture.as_deref_mut()?)?;
+                0
+            }
             "echo" | "printf" if (last || capture.is_some()) && !status_only => {
                 if name == "printf"
                     && !matches!(operands.first()?.as_literal()?, "%s" | "%s\n" | "%s\\n")
