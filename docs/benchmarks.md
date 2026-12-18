@@ -1,5 +1,33 @@
 # Startup and execution / 起動と実行性能
 
+<a id="linux-arm-outlining"></a>
+## 2026-12-18 · Linux arm64 package / Linux arm64 配布サイズ
+
+PR #113 at cce070c, nightly-2026-11-20, aarch64-unknown-linux-musl,
+generic CPU, fat LTO, opt-level 2. A cross-build on Linux x64 using
+the distribution script's rustc and rust-lld arguments reproduced the
+native package failure byte count. The trials added
+`-C llvm-args=--enable-machine-outliner=always` and
+`-C llvm-args=--outliner-benefit-threshold=N` to the final rustc
+invocation. Measure after stripping .comment with `wc -c` and
+`size -A`. Cross-builds are for size only.
+
+| Threshold / 閾値 | File B | .text B |
+|---|---:|---:|
+| Previous | 3,006,664 | 2,781,376 |
+| 48 | 2,780,504 | 2,555,344 |
+| 512 | 2,926,504 | 2,701,216 |
+
+Use 512 to limit outlining to larger savings while leaving 73,496 B
+of headroom. Verify timing separately on native Linux arm64 against
+cce070c under the same source with the history and functions suites.
+See the PR for native results.
+
+実機と同じ超過を x64 からのクロスビルドで再現した。大きな削減が見込める
+箇所に限定するため閾値512を選択し、上限まで73,496 B を確保した。
+クロスビルドはサイズのみ測定。速度は PR の Linux arm64 実機で同一ソースの
+変更前と比較する。
+
 <a id="x64-audit"></a>
 ## 2026-12-18 · x86-64 follow-up / 全項目の再調査
 

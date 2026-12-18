@@ -1,5 +1,18 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Linux arm64 distribution / Linux arm64 配布
+
+The generic arm64 musl release exceeded the packaging limit on PR #113.
+Use the LLVM machine outliner at final link-time optimization to share
+repeated instruction sequences. Keep opt-level 2, the generic CPU and
+the byte limit. Run `tools/build-release.sh` on Linux arm64 and
+`python3 tools/ci/release-size.py check Linux "$binary"`.
+[Measurements](benchmarks.md#linux-arm-outlining)
+
+Linux arm64 の静的 musl 版が配布上限を超えたため、最終 LTO の際に LLVM で
+重複する命令列を共通化した。最適化レベル2、汎用 CPU、配布上限は維持する。
+上記コマンドで検証する。
+
 ## 2026-12-18 · Release review / リリース前の確認
 
 On Linux x86-64, delaying journal import until a key needs older rows
