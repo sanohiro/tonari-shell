@@ -61,6 +61,25 @@ DEVELOPMENT = {
 }
 
 
+def portable():
+    """Common syntax for dash, ksh93, zsh, Bash and Tonari."""
+    for key in ("startup", "pwd", "git", "pipe", "glob", "capture"):
+        yield key, CASES[key]
+    for key in ("lock", "list", "functions"):
+        yield key, DEVELOPMENT[key]
+    for key, body, count in [
+        ("math", "n=$((n+i))", 10000),
+        ("function", 'f "$i"', 10000),
+        ("trim", 'v=${x##*/}', 10000),
+        ("printf", r'printf "%04d:%s\n" "$i" "$x"', 10000),
+        ("subshell", "(true)", 30),
+        ("external", "/usr/bin/true", 15),
+    ]:
+        yield key, ('f() { v=$1; }; n=0; i=0; x=src/editor/picker.rs; v=; '
+                    f'while [ "$i" -lt {count} ]; do {body} || exit 1; '
+                    'i=$((i+1)); done; echo "$n:$i:$v"')
+
+
 def records(home):
     for name, command, body in [
         ("short", "read -r k v", "ab "),
@@ -79,6 +98,8 @@ def main():
     parser.add_argument("--runs", type=int, default=12)
     parser.add_argument("shells", nargs="+")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--portable", action="store_true",
+                       help="compare common scripts across POSIX-style shells")
     group.add_argument("--loops", action="store_true",
                        help="exercise counters, signal traps and repeated substitutions")
     group.add_argument("--development", action="store_true",
@@ -92,6 +113,8 @@ def main():
         env = dict(PATH=os.environ["PATH"], HOME=home, LC_ALL="en_US.UTF-8")
         if args.development:
             cases = DEVELOPMENT.items()
+        elif args.portable:
+            cases = portable()
         elif args.loops:
             cases = LOOPS.items()
         else:

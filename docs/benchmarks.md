@@ -1,5 +1,48 @@
 # Startup and execution / 起動と実行性能
 
+<a id="portable-rivals"></a>
+## 2026-12-18 · Fastest peer per workload / 処理別の最速候補
+
+[All 15 cases, medians and ranges in ms](noninteractive-20261218/portable.csv).
+M1, macOS 27.2.1 arm64, APFS. Native Tonari 2f93523, checkout e836ff4,
+system dash, Apple ksh 93u+ (2012-08-01), Homebrew ksh93u+m 1.0.10
+(arm64 bottle relocated in a temporary directory), zsh 5.9, Bash 5.3.20.
+Run the new driver from that checkout, with the six paths in this order.
+
+```sh
+python3.14 tools/bench_noninteractive.py --portable --runs 18 "$tonari" /bin/dash /bin/ksh "$ksh93" /bin/zsh /opt/homebrew/bin/bash
+```
+
+Two warmups, rotating launch order, temporary HOME, en_US.UTF-8,
+inherited PATH. Check equal stdout, empty stderr and zero exit. This
+includes process launch and output capture. The four 10k loops share
+`[ "$i" -lt 10000 ]` and a counted assignment. They exercise the
+combination of test, increment and body. Tonari led the next shell by
+2.02–2.59× in these four. Repeated true launches also favored Tonari,
+but a single short invocation favored dash. The Git list and 30 inert
+groups were within 5% of the closest peer.
+
+起動から出力回収までを各 2 回予熱後、順序を変えて 18 回計測。出力・終了値を
+照合した。1 万回の 4 例は条件判定と加算を含むループ全体で次点の 2.02～2.59 倍。
+外部コマンドの反復も Tonari が速い。単発の短いコマンドは dash、ファイルの
+走査は macOS 付属の ksh が先行。Git の一覧と括弧の 30 回反復は僅差。
+
+For startup alone, rotate `os.posix_spawn` and `waitpid`, six warmups,
+90 samples, temporary HOME, PATH=/usr/bin:/bin and LC_ALL=C. Median
+`-c :` took 2.801, 1.380, 2.033, 7.427, 3.230 and 7.293 ms respectively.
+For `-c /usr/bin/true` it was 3.968, 2.473, 3.383, 9.106, 4.583 and
+8.813 ms. In a separate 120-sample run with stdout to /dev/null,
+Tonari `--version` took 2.435 ms, `-c :` 2.455, system dash 1.340
+and a local `cc -Os` empty C main 1.603. Adding 200 environment
+entries of 100 bytes each gave 2.616, 2.663, 1.529 and 1.752 ms.
+The copied dash control in /tmp exited by signal 9, so only the
+original system executable is reported. No conclusion on the cause.
+
+起動だけの比較では出力回収を外し、順序を交代して上記の条件で計測した。
+同じ場所の最小 C プログラムでもシステムの dash より時間がかかった。
+一時ディレクトリに複製した dash はシグナル 9 で終了したため除外。原因未確認。
+配布形態・実行環境も含む計測で、Linux への外挿はできない。
+
 <a id="noninteractive-loops"></a>
 ## 2026-12-18 · Noninteractive loops and pipelines / 非対話のループとパイプライン
 

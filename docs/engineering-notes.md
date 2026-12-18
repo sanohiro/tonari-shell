@@ -1,5 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Fastest peer per operation / 処理ごとの比較相手
+
+On this M1, compare short invocations with system dash and file scans
+with Apple's ksh93 as well as ksh93u+m 1.0.10. Keep Bash as the behavior
+reference. Use the [portable controls](benchmarks.md#portable-rivals).
+Measure a single external command separately from repeated launches.
+Tonari wins the latter but trails dash on the former. `main::invoke`
+returns before Session construction for `--version`, yet its latency is
+close to `-c :`. Measure loader and pre-session costs before tuning
+variable setup. Compare the read loop in `eval::run_while` and
+`session::read::run` on equal-sized files and pipes.
+
+この M1 では短い起動を dash、ファイル走査を macOS 付属の ksh93 と保守版
+ksh93u+m でも比較する。互換性は Bash が基準。
+[共通入力での測定](benchmarks.md#portable-rivals)で外部コマンドの単発と
+反復では勝敗が変わる。Session を作らない `--version` と `-c :` の時間が
+近いため、変数の初期化を削る前にロードと初期処理を切り分ける。読み込みは
+同じ量のファイルとパイプを比較する。
+
 ## 2026-12-18 · Noninteractive loops / 非対話の反復処理
 
 ShellBench counts iterations with `__count=$(($__count+1))`. A faster
