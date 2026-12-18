@@ -1014,7 +1014,7 @@ impl Pattern {
         Some((empty || rest.len() < value.len()).then_some(rest.len()))
     }
 
-    fn repeated_prefix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
+    pub(crate) fn repeated_prefix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
         let [atom] = self.atoms.as_slice() else {
             return None;
         };
