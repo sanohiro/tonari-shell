@@ -11637,7 +11637,7 @@ fc -e ed
                 journal.write_text("".join("1\t9\t0\t/\t" + s + "\n" for s in rows))
                 fd = self.terminal_session(editing=True, shell=shell)
                 os.write(fd, b":\r: 0\rhistory >out; echo DON''E\r")
-                self.read_until(fd, b"DONE\r\n")
+                self.read_edit_prompt(fd, b"DONE\r\n")
                 expected = rows[2::2] + [":", ": 0", "history >out; echo DON''E"]
                 self.assertEqual((self.cwd / "out").read_text().splitlines(),
                                  [f"{i:5}  {s}" for i, s in enumerate(expected, 1)])
@@ -11667,7 +11667,7 @@ fc -e ed
                         self.read_until(fd, b"5\r\n" if erase else b"6\r\n")
                         cmd = "echo $HISTCMD >num; history >out; echo DON''E"
                         os.write(fd, cmd.encode() + b"\r")
-                        self.read_until(fd, b"DONE\r\n")
+                        self.read_edit_prompt(fd, b"DONE\r\n")
                         self.assertEqual((self.cwd / "num").read_text(), "7\n")
                         expected = [4, 6, 5] if erase else [4, 5, 6]
                         self.assertEqual((self.cwd / "out").read_text().splitlines(),
@@ -11694,7 +11694,7 @@ fc -e ed
                 os.write(fd, command + b"\r")
                 self.read_until(fd, b"\x1b[?2004h")
                 os.write(fd, b"history >out; echo DON''E\r")
-                self.read_until(fd, b"DONE\r\n")
+                self.read_edit_prompt(fd, b"DONE\r\n")
                 self.assertEqual((self.cwd / "out").read_bytes().splitlines(),
                                  [b"    1  " + command, b"    2  history >out; echo DON''E"])
 
@@ -11717,7 +11717,7 @@ fc -e ed
                             self.read_until(fd, PROMPT)
                         cmd = op + " >result; echo DON''E"
                         os.write(fd, cmd.encode() + b"\r")
-                        self.read_until(fd, b"DONE\r\n")
+                        self.read_edit_prompt(fd, b"DONE\r\n")
                         expected = {"history": f"    4  echo 3\n    5  echo 4\n    6  {cmd}\n",
                                     "history -d 4; history": f"    4  echo 4\n    5  {cmd}\n",
                                     "echo $HISTCMD": "6\n"}

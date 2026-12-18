@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-19 · History fixture lifetime / 履歴テストの書き込み完了
+
+[macOS arm64 CI](https://github.com/sanohiro/tonari-shell/actions/runs/50323766821)
+saw four rows instead of two in the startup snapshot test. On Linux x86-64
+v0.2.9, append `while [[ ! -e gate ]]; do :; done` after the first PTY's
+`echo DON''E` (separated by a semicolon). Reset the journal after seeing
+`DONE`, then create `gate`. The first shell appends its command into the
+next fixture, so the last entry no longer suppresses a repeated `echo hi`.
+Wait for the next prompt with `read_edit_prompt` before resetting the journal.
+Verify with `python3 tests/shell.py ./tonari -k test_startup_history_duplicate -k test_startup_event_numbers_beyond_retained_window`.
+
+macOS arm64 の起動時履歴テストで、期待した2行が4行になった。Linux x86-64
+の v0.2.9 でも、前の端末の `echo DON''E` に
+`; while [[ ! -e gate ]]; do :; done` を続け、`DONE` を見て履歴を初期化してから
+`gate` を作ると再現する。前のコマンドが次のケースの履歴末尾に追記され、
+`echo hi` が連続した重複として扱われなくなる。初期化前に `read_edit_prompt`
+で次のプロンプトまで待つ。上記のコマンドで起動時の重複と番号を検証する。
+
 ## 2026-12-18 · Release environment / 配布時の環境変数
 
 The v0.2.8 tag did not publish. The amd64 job exported
