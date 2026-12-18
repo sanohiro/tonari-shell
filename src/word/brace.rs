@@ -182,12 +182,20 @@ const MAX_WORDS: u64 = 1 << 20;
 const MAX_BYTES: usize = 64 << 20;
 const MAX_HELD_PARTS: usize = 1 << 22;
 
-// The text a copy of the word duplicates, beyond the parts themselves.
+// The text a copy of the word duplicates, beyond the parts themselves:
+// literals, names and range spellings.
 fn text_bytes(parts: &[Part]) -> usize {
     parts
         .iter()
         .map(|part| match part {
-            Part::Text(text) | Part::Pattern(text) => text.len(),
+            Part::Text(text)
+            | Part::Pattern(text)
+            | Part::Tilde(text)
+            | Part::Unquoted(text)
+            | Part::BadSubstitution(text)
+            | Part::PrefixNames { prefix: text, .. } => text.len(),
+            Part::Parameter { name, .. } | Part::BraceParameter(name) => name.len(),
+            Part::Range(range) => range.spelling.len(),
             Part::Elements { values, .. } | Part::ModifiedElements { values, .. } => {
                 values.iter().map(String::len).sum()
             }

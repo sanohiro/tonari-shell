@@ -151,10 +151,11 @@ pub(crate) fn current_substitution(
     let restore_errexit =
         (!session.shopt.inherit_errexit).then(|| std::mem::take(&mut session.errexit));
     let verbose = std::mem::take(&mut session.verbose);
-    // The body starts outside the condition that holds the substitution, as
-    // the body of $(...) does, whether errexit is inherited or set there. It
-    // runs in this shell, so a failure there ends the shell.
-    let tested = std::mem::take(&mut session.tested_depth);
+    // With inherit_errexit the body starts outside the condition that holds
+    // the substitution, as the body of $(...) does. It runs in this shell,
+    // so a failure there ends the shell.
+    let tested = (session.shopt.inherit_errexit && session.errexit)
+        .then(|| std::mem::take(&mut session.tested_depth));
     session.enter_function(&mut Default::default());
     session.substitution_scopes += 1;
     if reply {
@@ -174,7 +175,9 @@ pub(crate) fn current_substitution(
     session.substitution_scopes -= 1;
     session.leave_function();
     session.verbose = verbose;
-    session.tested_depth = tested;
+    if let Some(saved) = tested {
+        session.tested_depth = saved;
+    }
     if let Some(saved) = restore_errexit {
         session.errexit = saved;
     }

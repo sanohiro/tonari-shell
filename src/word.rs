@@ -754,21 +754,13 @@ impl Word {
                         }
                         // A declared variable without a value, or an unset element
                         // of one, has no value. The operator applies to that, as in Bash.
-                        None if (!env.session.nounset || plain_quote.is_none())
+                        None if !env.session.nounset
                             && env.session.declared(
                                 crate::session::array::subscript(reference)
                                     .map_or(reference, |(base, _)| base),
                             ) =>
                         {
                             indirect_shown = Some(std::mem::take(name));
-                        }
-                        None if env.session.nounset
-                            && env.session.declared(
-                                crate::session::array::subscript(reference)
-                                    .map_or(reference, |(base, _)| base),
-                            ) =>
-                        {
-                            return Err(env.missing(&format!("!{reference}"), "unbound variable"));
                         }
                         None => {
                             let message = format!("{reference}: invalid indirect expansion");

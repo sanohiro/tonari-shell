@@ -989,7 +989,7 @@ fn read_trap(
 ) -> io::Result<Option<Input>> {
     // A trapped interrupt also cut a paste short. Drop its remainder before
     // the handler or the resumed edit can read it.
-    if crate::traps::terminal_flush_pending() && !keys.pasting() {
+    if crate::traps::terminal_flush_pending() && !keys.pasting() && keys.discard_end.is_none() {
         let queued = std::mem::take(&mut keys.queued).into();
         keys.queued = input::drop_interrupted_paste(session, queued).into();
     }

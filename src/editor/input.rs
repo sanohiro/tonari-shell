@@ -165,10 +165,20 @@ pub(super) fn drop_interrupted_paste(session: &Session, queued: Vec<u8>) -> Vec<
     let mut seen = queued;
     let mut chunk = [0u8; 4096];
     // The writer can still be queuing the rest of the packet when the signal
-    // arrives on another CPU. Input that arrives after a pause was typed or
-    // sent after the interrupt: leave it in the terminal.
+    // arrives on another CPU, so wait briefly for it, within any read -t
+    // deadline. Input that arrives later was typed or sent after the
+    // interrupt: leave it in the terminal. Where nothing read can go back,
+    // take only what is already queued.
+    let window = if can_give_back() { 10 } else { 0 };
+    let window =
+        crate::remaining_input_time().map_or(window, |left| window.min(left.as_millis() as i32));
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(window as u64);
+    let left = || {
+        end.saturating_duration_since(std::time::Instant::now())
+            .as_millis() as i32
+    };
     if decide(&mut seen, 0).is_none() {
-        while seen.len() < LIMIT && poll_readable(0, 10) {
+        while seen.len() < LIMIT && poll_readable(0, left()) {
             let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
             if n <= 0 {
                 break;
@@ -183,6 +193,23 @@ pub(super) fn drop_interrupted_paste(session: &Session, queued: Vec<u8>) -> Vec<
     // Returning bytes read before others still in the terminal would
     // reorder them. Those stay with the editor.
     if read_ahead { seen } else { give_back(seen) }
+}
+
+// Linux can refuse TIOCSTI to everyone without CAP_SYS_ADMIN.
+fn can_give_back() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static ALLOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ALLOWED.get_or_init(|| {
+            let root = unsafe { libc::geteuid() } == 0;
+            root || !matches!(
+                std::fs::read("/proc/sys/dev/tty/legacy_tiocsti").as_deref(),
+                Ok([b'0', ..])
+            )
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    true
 }
 
 // TIOCSTI queues each byte as terminal input again. A byte that would raise

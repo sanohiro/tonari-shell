@@ -269,7 +269,8 @@ pub(crate) fn finish_interactive(session: &mut Session) {
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const HELD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
 thread_local! {
-    static LOCK_HELD: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+    // A few files at most: HISTFILE, the journal and explicit history -w FILE.
+    static LOCK_HELD: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 // A writer can open the old inode before waiting on the replacing writer.
@@ -281,7 +282,8 @@ fn lock_if_current(
     // Writers hold it for one append or rewrite, so wait for a bounded time
     // and then skip this write instead of stalling the prompt.
     let id = file.metadata().map(|m| (m.dev(), m.ino())).ok();
-    let limit = if id.is_some() && LOCK_HELD.get() == id {
+    let held = |id: (u64, u64)| LOCK_HELD.with_borrow(|files| files.contains(&id));
+    let limit = if id.is_some_and(held) {
         HELD_LOCK_WAIT
     } else {
         LOCK_WAIT
@@ -290,8 +292,8 @@ fn lock_if_current(
     let mut pause = std::time::Duration::from_micros(500);
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            if LOCK_HELD.get() == id {
-                LOCK_HELD.set(None);
+            if let Some(id) = id {
+                LOCK_HELD.with_borrow_mut(|files| files.retain(|&file| file != id));
             }
             break;
         }
@@ -303,7 +305,14 @@ fn lock_if_current(
                 pause = (pause * 2).min(std::time::Duration::from_millis(16));
             }
             std::io::ErrorKind::WouldBlock => {
-                LOCK_HELD.set(id);
+                if let Some(id) = id.filter(|&id| !held(id)) {
+                    LOCK_HELD.with_borrow_mut(|files| {
+                        if files.len() == 16 {
+                            files.remove(0);
+                        }
+                        files.push(id);
+                    });
+                }
                 return Err(error);
             }
             _ => return Err(error),
