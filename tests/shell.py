@@ -415,6 +415,21 @@ echo "${v/%+(日本|あ)/Z}" "${v%%+(本|日本|あ)}"
          + b"0" * 300 + b"c00X Y00\n" + b"0" * 300 + b"Z " + b"0" * 300 + b"\n",
                      minimum=(5, 3))
 
+    def test_long_prepared_last_argument_is_refreshed(self):
+        self.compare(r"""
+printf -v v '%08192d' 0
+a=("${v}A" "${v}B" '' 'a *')
+for ((i=0;i<4;i++)); do
+    : unused "${a[i]}"
+    printf '%s:%s\n' "${#_}" "${_: -1}"
+done
+for ((i=0;i<2;i++)); do
+    : "$v"
+    echo "${#_}"
+    v=small
+done
+""", 0, b"8193:A\n8193:B\n0:\n3:*\n8192\n5\n", minimum=5)
+
     def test_long_indexed_array_values_keep_independent_storage(self):
         self.compare(r"""
 printf -v x '%04096d' 0

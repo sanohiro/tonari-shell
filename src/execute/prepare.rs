@@ -258,6 +258,7 @@ impl PreparedCommand {
         if session.noclobber && self.redirects.iter().any(|r| r.target == Target::Write) {
             return None;
         }
+        let mut transfer_last = false;
         if !self.refresh.is_empty() {
             let name = &self.words[0];
             if session.functions.contains_key(name)
@@ -303,6 +304,11 @@ impl PreparedCommand {
                     }
                 }
             }
+            // A large unquoted field can skip splitting on its next
+            // visit only if we keep the previously validated bytes.
+            transfer_last = self.refresh.end == self.words.len()
+                && self.words.last().is_some_and(|s| s.len() >= 8192)
+                && raw.last().is_some_and(Word::quoted_parameter);
         }
         let selected = builtin(self, status, session);
         if selected.is_none() && self.words[0].starts_with('/') && self.redirects.is_empty() {
@@ -365,7 +371,14 @@ impl PreparedCommand {
             Flow::Continue(1)
         });
         session.substitutions.finish(scope, &mut session.traps);
-        session.remember_literal_argument(&self.words);
+        if transfer_last && let Some(slot) = self.words.last_mut() {
+            // This argument is rebuilt on every visit. Transfer it to $_
+            // and clear the recycled slot so it cannot pass a reuse check.
+            std::mem::swap(slot, session.last_argument.get_or_insert_with(String::new));
+            slot.clear();
+        } else {
+            session.remember_literal_argument(&self.words);
+        }
         Some(flow)
     }
 
