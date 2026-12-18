@@ -862,7 +862,12 @@ impl<'a> LocalWords<'a> {
 
     // Only accept unary predicates that cannot evaluate shell expressions or
     // inspect the substitution's pipe, option state or temporary variables.
-    fn test(&self, name: &str, args: &'a [parser::Word]) -> Option<(&'a str, &'a str)> {
+    fn test(
+        &self,
+        name: &str,
+        args: &'a [parser::Word],
+        capturing: bool,
+    ) -> Option<(&'a str, &'a str)> {
         let (op, arg) = match (name, args) {
             ("test", [op, arg]) => (op, arg),
             ("[", [op, arg, end]) if end.as_literal() == Some("]") => (op, arg),
@@ -871,8 +876,9 @@ impl<'a> LocalWords<'a> {
         let (op, arg) = (op.as_literal()?, self.value(arg)?);
         match op {
             "-n" | "-z" => Some((op, arg)),
+            // A relative path or symlink can name the child's capture pipe.
             "-d" | "-f" | "-s" | "-e" | "-L" | "-h" | "-r" | "-w" | "-x"
-                if !arg.starts_with("/dev/") && !arg.starts_with("/proc/") =>
+                if !capturing && !arg.starts_with("/dev/") && !arg.starts_with("/proc/") =>
             {
                 Some((op, arg))
             }
@@ -1211,7 +1217,7 @@ fn isolated_list(
             // With errexit an earlier failure may skip the remaining list.
             "false" if last || !session.errexit => 1,
             "test" | "[" if last || !session.errexit => {
-                let (op, arg) = locals.test(name, operands)?;
+                let (op, arg) = locals.test(name, operands, capture.is_some())?;
                 u8::from(!crate::builtins::unary(op, arg, session).ok()?)
             }
             "exit" if last => match operands {

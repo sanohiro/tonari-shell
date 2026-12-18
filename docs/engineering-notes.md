@@ -1,5 +1,22 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Descriptor aliases in captures / コマンド置換と記述子の別名
+
+At c4bd011, `target/debug/tonari` (0.2.7, M1 macOS) reproducibly prints
+`file` for the following input. Bash 5.3.20 and 82d14c5 print `other`.
+The optimized predicate saw the parent's regular stdout through a symlink.
+The substitution should see a pipe. Checking the path spelling misses aliases.
+
+c4bd011 の `target/debug/tonari` で下記は毎回 `file` になった。Bash と
+82d14c5 は `other`。置換内のパイプの代わりに親の通常ファイルを参照した。
+パスの文字列だけでは記述子への別名を除外できない。
+
+```sh
+ln -s /dev/fd/1 alias
+echo "$(test -f alias && echo file || echo other)" > out
+cat out
+```
+
 ## 2026-12-18 · Fastest peer per operation / 処理ごとの比較相手
 
 On this M1, compare short invocations with system dash and file scans

@@ -339,6 +339,17 @@ done < rows
 echo "$k$IFS$v"
 """, 0, b"1,a\n2,b\n3+c\n4+d\n5+e\n")
 
+    def test_capture_predicates_see_the_pipe(self):
+        (self.cwd / "alias").symlink_to("/dev/fd/1")
+        self.compare(r"""
+echo "$(test -f alias && echo file || echo other)" > out
+cat out
+cd /dev
+exec 3>&1 1>&-
+v=$([ -e fd/1 ] && echo yes || echo no)
+echo "$v" >&3
+""", 0, b"other\nyes\n")
+
     def test_isolated_builtin_lists(self):
         self.compare(r"""
 v=outer
