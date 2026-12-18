@@ -3425,6 +3425,20 @@ select ref in 2+4; do echo "$a"; break; done 2>/dev/null <<< 1""",
                 self.assertEqual((result.returncode, result.stdout), (1, b""))
                 self.assertTrue(result.stderr)
 
+    def test_read_named_remainder(self):
+        self.compare(r"""
+read -r first middle tail <<< $'  a\\b\t c  d \te  '
+printf '<%s><%s><%s>\n' "$first" "$middle" "$tail"
+read -r first middle tail <<< ' only '
+printf '<%s><%s><%s>\n' "$first" "$middle" "$tail"
+IFS= read first middle <<< ' a b '
+printf '<%s><%s>\n' "$first" "$middle"
+IFS=: read a b c d e f g h i <<< '1:2:3:4:5:6:7:8:a\q\:b:c::'
+printf '<%s><%s>\n' "$h" "$i"
+IFS=: read -r -a all <<< '1:2:3:4:5:6:7:8:9:10:11'
+printf '<%s><%s>\n' "${#all[@]}" "${all[10]}"
+""", 0, b"<a\\b><c><d \te>\n<only><><>\n< a b ><>\n<8><aq:b:c::>\n<11><11>\n")
+
     def test_read_preserves_quoted_space_and_trims_ifs_whitespace(self):
         for ws in ("\r", "\v", "\f"):
             code = 'IFS="$1"; read -r x <<< "$1' + 'a$1$1' + 'b$1"; printf "%s" "$x"'

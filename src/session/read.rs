@@ -772,21 +772,44 @@ pub(super) fn assign_fields(
     } else {
         session.ifs()
     };
+    let assign = |session: &mut Session, name: &str, value: &str, last: bool| {
+        if !session.valid_output_target(name) {
+            diagnostic!("read: {name}: invalid identifier");
+            return Err(Flow::Continue(1));
+        }
+        session
+            .assign_builtin_target(name, value)
+            .map_err(|e| input_assignment_error(session, name, e, if last { 1 } else { 2 }))
+    };
+    let split = !ifs.is_empty();
     if opts.array.is_none()
-        && let [name] = opts.names
-        && (ifs.is_empty() || escaped.is_empty() && ifs.bytes().all(|b| matches!(b, 9..=13 | b' ')))
+        && (!split
+            || escaped.is_empty()
+                && (ifs == crate::word::DEFAULT_IFS
+                    || opts.names.len() == 1 && ifs.bytes().all(|b| matches!(b, 9..=13 | b' '))))
     {
-        let value = if ifs.is_empty() {
+        // With whitespace separators the last name takes the trimmed remainder.
+        // Stop searching as soon as we have split off the earlier names.
+        let mut rest = if ifs.is_empty() {
             line
         } else {
             line.trim_matches(|c: char| ifs.contains(c))
         };
-        if !session.valid_output_target(name) {
-            diagnostic!("read: {name}: invalid identifier");
-            return Flow::Continue(1);
-        }
-        if let Err(e) = session.assign_builtin_target(name, value) {
-            return input_assignment_error(session, name, e, 1);
+        for (i, name) in opts.names.iter().enumerate() {
+            let last = i + 1 == opts.names.len();
+            let value = if !last
+                && split
+                && let Some(n) = memchr::memchr3(b' ', b'\t', b'\n', rest.as_bytes())
+            {
+                let (field, tail) = rest.split_at(n);
+                rest = tail.trim_start_matches([' ', '\t', '\n']);
+                field
+            } else {
+                std::mem::take(&mut rest)
+            };
+            if let Err(flow) = assign(session, name, value, last) {
+                return flow;
+            }
         }
         return Flow::Continue(status);
     }
@@ -799,7 +822,7 @@ pub(super) fn assign_fields(
             if let Some(slot) = small.get_mut(count) {
                 *slot = range;
             }
-        } else {
+        } else if opts.array.is_some() || count < opts.names.len() {
             large.push(range);
         }
         count += 1;
@@ -845,12 +868,8 @@ pub(super) fn assign_fields(
             };
             &line[start..finish]
         });
-        if !session.valid_output_target(name) {
-            diagnostic!("read: {name}: invalid identifier");
-            return Flow::Continue(1);
-        }
-        if let Err(e) = session.assign_builtin_target(name, value) {
-            return input_assignment_error(session, name, e, if i + 1 < count { 2 } else { 1 });
+        if let Err(flow) = assign(session, name, value, i + 1 == count) {
+            return flow;
         }
     }
     Flow::Continue(status)
@@ -881,8 +900,11 @@ fn scan_fields(
     let mut start = 0;
     let mut end = 0;
     let mut after_space = false;
+    // Both lists are in byte order. Skip escapes on non-separators, too.
+    let mut escaped = escaped.iter().copied().peekable();
     crate::word::separators(line, ifs, |offset, sep| {
-        if escaped.binary_search(&offset).is_ok() {
+        while escaped.next_if(|&pos| pos < offset).is_some() {}
+        if escaped.next_if_eq(&offset).is_some() {
             return;
         }
         let space = crate::word::is_ifs_whitespace(sep);
