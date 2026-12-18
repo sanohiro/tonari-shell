@@ -22,7 +22,7 @@ pub(crate) struct PreparedCommand {
     pub(super) read_redirect_word: bool,
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
-    refresh_from: usize,
+    refresh: std::ops::Range<usize>,
     line_sizes: Option<Box<crate::session::LineSizes>>,
 }
 
@@ -149,7 +149,7 @@ impl PreparedCommand {
         }
         let mut words = Vec::with_capacity(raw_words.len());
         let mut literal_has_braces = false;
-        let mut refresh_from = 0;
+        let mut refresh = 0..0;
         let simple_output =
             matches!(name, "printf" | "echo" | ":" | "[" | "test") && assignments.is_empty();
         for word in raw_words {
@@ -160,9 +160,10 @@ impl PreparedCommand {
                     || joined_argument(word, session, None).is_some())
             {
                 // Read these together just before each invocation, including the first.
-                if refresh_from == 0 {
-                    refresh_from = words.len();
+                if refresh.is_empty() {
+                    refresh.start = words.len();
                 }
+                refresh.end = words.len() + 1;
                 words.push(String::new());
             } else if session.shopt.braceexpand
                 && statement.location.text().len() <= 1024
@@ -178,7 +179,7 @@ impl PreparedCommand {
             }
         }
         // A brace product can change the argv index of subsequent words.
-        if refresh_from != 0 && literal_has_braces {
+        if !refresh.is_empty() && literal_has_braces {
             return None;
         }
         let redirects = if raw_redirects.is_empty() {
@@ -206,7 +207,7 @@ impl PreparedCommand {
             read_redirect_word: expands_read_redirect(raw_redirects),
             literal_has_keywords: has_keywords,
             literal_has_braces,
-            refresh_from,
+            refresh,
             words,
             redirects,
             assignments,
@@ -258,7 +259,7 @@ impl PreparedCommand {
         if session.noclobber && self.redirects.iter().any(|r| r.target == Target::Write) {
             return None;
         }
-        if self.refresh_from != 0 {
+        if !self.refresh.is_empty() {
             let name = &self.words[0];
             if session.functions.contains_key(name)
                 || session.disabled_builtins.contains(name)
@@ -270,8 +271,8 @@ impl PreparedCommand {
                 crate::parser::Command::Simple(words) => words,
                 _ => &statement.single_stage()?.words,
             };
-            let raw = &all_words[self.refresh_from..];
-            let slots = &mut self.words[self.refresh_from..];
+            let raw = &all_words[self.refresh.clone()];
+            let slots = &mut self.words[self.refresh.clone()];
             // Resolve each field once in bounded batches. A failed refresh
             // never dispatches partial argv. Joined words rebuild their slot
             // from scratch on the next visit.
@@ -958,7 +959,7 @@ pub(super) fn prepare_expanded(
         read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
         literal_has_keywords: false,
         literal_has_braces: false,
-        refresh_from: 0,
+        refresh: 0..0,
         deferred_redirects: Vec::new(),
         enclosing_redirect_depth: false,
         resolved: None,
