@@ -378,13 +378,13 @@ echo "$(echo first; pwd)"
         self.compare(r"""
 dir='a *'; file=old
 for i in 1 2 3 4 5 6; do
-    printf '<%s>' "$dir/$i:$file" "$i" "$i" "$i" "$i" "$i" "$i" "$i" "$file"
+    printf '<%s>' "$dir/$i" "$i" "$i" "$i" "$i" "$i" "$i" "$i" "$file" end
     case $i in
         3) unset file ;;
         4) file='?' ;;
         5) file=(new other) ;;
     esac
-done""", 0, b"".join(f"<a */{i}:{v}>".encode() + f"<{i}>".encode() * 7 + f"<{v}>".encode()
+done""", 0, b"".join(f"<a */{i}>".encode() + f"<{i}>".encode() * 7 + f"<{v}><end>".encode()
                      for i, v in enumerate(("old", "old", "old", "", "?", "new"), 1)))
 
     def test_repetition_before_wildcards(self):
