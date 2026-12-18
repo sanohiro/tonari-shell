@@ -2317,13 +2317,14 @@ pub fn line(
                     if screen.had_hint {
                         edit.undo.insert(&mut text, &mut cursor, &suffix.accept());
                     }
-                } else if screen.had_hint && read.is_none() && search.is_none() {
-                    if let Some(suffix) = history
+                } else if screen.had_hint
+                    && read.is_none()
+                    && search.is_none()
+                    && let Some(suffix) = history
                         .displayed(session.history_lines())
                         .and_then(|line| line.strip_prefix(&text))
-                    {
-                        edit.undo.insert(&mut text, &mut cursor, suffix);
-                    }
+                {
+                    edit.undo.insert(&mut text, &mut cursor, suffix);
                 }
             }
             Action::Forward => cursor = next(&text, cursor),

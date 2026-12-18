@@ -84,7 +84,9 @@ impl Window {
             let start = self.unicode_pages.len() * PAGE;
             self.unicode_pages.extend(
                 self.bytes[start..]
-                    .chunks_exact(PAGE)
+                    .as_chunks::<PAGE>()
+                    .0
+                    .iter()
                     .map(|page| !page.is_ascii()),
             );
         }

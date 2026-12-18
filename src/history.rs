@@ -609,7 +609,7 @@ fn complete_journal_end(
     }
     let mut last = [0];
     file.read_exact_at(&mut last, end - 1)?;
-    if last == [b'\n'] {
+    if last == *b"\n" {
         return Ok(end);
     }
     // Only a torn tail needs a backwards scan. Batch long partial writes
@@ -1766,9 +1766,9 @@ impl History {
         self.window.prepare(session, waiting);
     }
 
-    fn append<'a>(
+    fn append(
         session: &Session,
-        rows: &mut dyn Iterator<Item = (&'a str, i64)>,
+        rows: &mut dyn Iterator<Item = (&str, i64)>,
         cwd: Option<&str>,
         status: u8,
         window: Option<&mut window::Window>,

@@ -1,5 +1,7 @@
 name: Native benchmarks
 on:
+  schedule:
+    - cron: '23 4 * * 1'
   workflow_dispatch:
     inputs:
       previous:
@@ -12,7 +14,7 @@ on:
       matrix:
         description: Native runners (macos-15 only on main or tags) and suites to measure
         type: string
-        default: '{"runner":["ubuntu-24.04","ubuntu-24.04-arm"],"suite":["editing","completion","execution","rcfiles","profiles","inventory"],"include":[{"runner":"ubuntu-24.04","suite":"inventory-ubuntu"},{"runner":"ubuntu-24.04-arm","suite":"inventory-ubuntu"}]}'
+        default: '{"runner":["ubuntu-24.04","ubuntu-24.04-arm"],"suite":["editing","completion","execution","pnut","rcfiles","profiles","inventory"],"include":[{"runner":"ubuntu-24.04","suite":"inventory-ubuntu"},{"runner":"ubuntu-24.04-arm","suite":"inventory-ubuntu"}]}'
 
 permissions:
   contents: read
@@ -23,7 +25,9 @@ jobs:
     name: ${{ matrix.runner }} / ${{ matrix.suite }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.matrix) }}
+      matrix: >-
+        ${{ fromJSON(github.event_name == 'schedule' &&
+            '{"runner":["ubuntu-24.04"],"suite":["pnut"]}' || inputs.matrix) }}
     # Only main and tags can select a non-Linux host. native-build.sh
     # rejects mismatched requests before collecting any measurements.
     runs-on: >-
@@ -72,6 +76,11 @@ jobs:
         run: |
           [[ $TIMING_RUN =~ ^[0-9]+$ && $SUITE =~ ^external-yash-budget-([0-7])$ ]]
           gh run download "$TIMING_RUN" -n "$NATIVE_RUNNER-external-yash-${BASH_REMATCH[1]}" -D "$RUNNER_TEMP/reuse"
+      - name: Install reference shells for Pnut
+        if: matrix.suite == 'pnut' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ksh93u+m zsh
       - name: Measure on the native host
         run: bash tools/ci/native-bench.sh
       - name: Preserve measurements and host details

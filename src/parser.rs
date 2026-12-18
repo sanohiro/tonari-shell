@@ -859,8 +859,11 @@ fn duplicate_stdout(line: usize) -> Redirect<Word> {
 }
 
 fn is_assignment_word(word: &LexWord) -> bool {
-    word.assignment
-        .is_some_and(|len| word.word.assignment_name(len).is_some_and(|n| !n.starts_with('[')))
+    word.assignment.is_some_and(|len| {
+        word.word
+            .assignment_name(len)
+            .is_some_and(|n| !n.starts_with('['))
+    })
 }
 
 fn exact_box<T>(v: Vec<T>) -> Box<[T]> {
@@ -1588,9 +1591,26 @@ impl Reader {
                             || !matches!(
                                 w.word.as_literal(),
                                 Some(
-                                    "[[" | "]]" | "{" | "}" | "!" | "if" | "then" | "elif" | "else"
-                                        | "fi" | "case" | "esac" | "for" | "select" | "while"
-                                        | "until" | "do" | "done" | "in" | "function" | "coproc"
+                                    "[[" | "]]"
+                                        | "{"
+                                        | "}"
+                                        | "!"
+                                        | "if"
+                                        | "then"
+                                        | "elif"
+                                        | "else"
+                                        | "fi"
+                                        | "case"
+                                        | "esac"
+                                        | "for"
+                                        | "select"
+                                        | "while"
+                                        | "until"
+                                        | "do"
+                                        | "done"
+                                        | "in"
+                                        | "function"
+                                        | "coproc"
                                 )
                             )) =>
                 {

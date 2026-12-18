@@ -23,20 +23,27 @@ pub(super) fn data_key_at(
     vars: &mut dyn Variables,
     depth: u16,
 ) -> Evaluation<String> {
-    if plain_key(source) {
-        return Ok(source.to_owned());
-    }
-    let key = if let Some(name) = single_data_parameter(source) {
-        data_parameter(vars, name, depth + 1)?
-    } else {
-        let word = crate::parser::subscript_word(source, true).map_err(|e| e.message())?;
-        data_text(word, vars, depth + 1)?
-    };
+    let key = expand_key(source, vars, depth)?;
     if key.is_empty() {
         Err("bad array subscript".into())
     } else {
         Ok(key)
     }
+}
+
+pub(crate) fn expanded_data_key(source: &str, vars: &mut dyn Variables) -> Result<String> {
+    expand_key(source, vars, 0).map_err(Failure::message)
+}
+
+fn expand_key(source: &str, vars: &mut dyn Variables, depth: u16) -> Evaluation<String> {
+    if plain_key(source) {
+        return Ok(source.to_owned());
+    }
+    if let Some(name) = single_data_parameter(source) {
+        return data_parameter(vars, name, depth + 1);
+    }
+    let word = crate::parser::subscript_word(source, true).map_err(|e| e.message())?;
+    data_text(word, vars, depth + 1)
 }
 
 pub(super) fn data_index_at(source: &str, vars: &mut dyn Variables, depth: u16) -> Evaluation<i64> {

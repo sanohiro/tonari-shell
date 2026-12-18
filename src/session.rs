@@ -15,6 +15,7 @@ mod positional;
 pub(crate) use positional::Positional;
 pub(crate) mod printf;
 mod read;
+pub(crate) use read::LineSizes;
 
 pub(crate) const CHILD_ENVIRONMENT_CACHE_BYTES: usize = 256 * 1024;
 
@@ -1239,6 +1240,8 @@ struct PosixSettings {
 }
 
 enum DirectoryError {
+    Assignment(io::Error),
+    Binding(io::Error),
     NoPath(io::Error),
     Other(io::Error),
 }
@@ -1668,7 +1671,16 @@ impl Session {
         status: u8,
         redirect_word: bool,
     ) -> crate::Flow {
-        read::run(self, args, here, status, redirect_word)
+        read::run(self, args, here, status, redirect_word, None)
+    }
+
+    pub(crate) fn read_line(
+        &mut self,
+        args: &[String],
+        status: u8,
+        sizes: &mut LineSizes,
+    ) -> crate::Flow {
+        read::run(self, args, None, status, false, Some(sizes))
     }
 
     pub fn shift(&mut self, args: &[String]) -> crate::Flow {
@@ -2330,7 +2342,7 @@ impl Session {
         Self::plain_decimal(index).is_some_and(|n| n >= 0) && self.capture_local(name)
     }
 
-    fn plain_read_target(&self, name: &str) -> bool {
+    pub(crate) fn plain_read_target(&self, name: &str) -> bool {
         is_identifier(name)
             && Self::ordinary_assignment(name)
             && !Self::builtin_readonly(name)
@@ -2627,6 +2639,26 @@ impl Session {
         name: &str,
         value: i64,
     ) -> Option<Result<(), &'static str>> {
+        self.update_decimal(name, |_| Some((value, ())))
+    }
+
+    pub(crate) fn step_decimal(&mut self, name: &str, delta: i64, postfix: bool) -> Option<i64> {
+        if name == "_" {
+            return None;
+        }
+        self.update_decimal(name, |text| {
+            let old = Self::plain_decimal(text)?;
+            let next = old.wrapping_add(delta);
+            Some((next, if postfix { old } else { next }))
+        })?
+        .ok()
+    }
+
+    fn update_decimal<T>(
+        &mut self,
+        name: &str,
+        update: impl FnOnce(&str) -> Option<(i64, T)>,
+    ) -> Option<Result<T, &'static str>> {
         if !Self::ordinary_assignment(name) || Self::builtin_readonly(name) {
             return None;
         }
@@ -2638,10 +2670,22 @@ impl Session {
             return Some(Err(crate::session::READONLY));
         }
         let text = var.scalar_mut().as_mut()?;
+        let (value, result) = update(text)?;
         copy_text(text, itoa::Buffer::new().format(value));
         var.mark_assigned();
         var.exported |= self.allexport;
-        Some(Ok(()))
+        Some(Ok(result))
+    }
+
+    // An integer variable need not parse and reformat the same decimal.
+    // Appending still depends on whether the target is an integer or text.
+    pub(crate) fn assign_existing_number(&mut self, key: &str, n: i64) -> bool {
+        if !key.ends_with('+')
+            && let Some(result) = self.write_scalar_decimal(key, n)
+        {
+            return result.is_ok();
+        }
+        self.assign_existing_literal(key, itoa::Buffer::new().format(n))
     }
 
     // Only an existing scalar with ordinary assignment semantics can be
@@ -3036,27 +3080,15 @@ impl Session {
     }
 
     pub(crate) fn scalar_decimal(&self, name: &str) -> Option<i64> {
-        if name == "_" {
-            return Self::plain_decimal(self.last_argument.as_deref()?);
-        }
-        let var = self.variables.get(name)?;
-        if var.dynamic || var.nameref || var.elements.is_some() {
-            return None;
-        }
-        Self::plain_decimal(var.value.as_deref()?)
+        Self::plain_decimal(self.stored_scalar(name)?)
     }
 
     pub(crate) fn plain_decimal(value: &str) -> Option<i64> {
-        if value == "0" {
-            return Some(0);
+        match value.as_bytes() {
+            [b'0'] => Some(0),
+            [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..] => value.parse().ok(),
+            _ => None,
         }
-        if !matches!(
-            value.trim_start_matches('-').as_bytes().first(),
-            Some(b'1'..=b'9')
-        ) {
-            return None;
-        }
-        value.parse().ok()
     }
 
     pub(crate) fn assignment_attributes(&self, name: &str) -> (bool, bool) {
@@ -3235,6 +3267,31 @@ impl Session {
         saved
     }
 
+    fn command_variable(value: &str) -> Variable {
+        Variable {
+            origin: BindingOrigin::CommandPrefix,
+            declared: true,
+            value: Some(value.to_owned()),
+            exported: true,
+            ..Variable::default()
+        }
+    }
+
+    // A single IFS prefix on read has no declaration scope or post-restore
+    // hooks. Keep the previous binding directly, including for nested reads.
+    pub(crate) fn bind_read_ifs(&mut self, value: &str) -> impl FnOnce(&mut Self) + use<> {
+        let prefix = self.prefix_ifs.take();
+        let prior = self
+            .variables
+            .replace_or_insert("IFS", Self::command_variable(value));
+        move |session| {
+            if prefix.is_some() {
+                session.prefix_ifs = prefix;
+            }
+            session.restore_binding("IFS", prior);
+        }
+    }
+
     fn bind_variables(
         &mut self,
         assignments: &[(String, String)],
@@ -3282,13 +3339,7 @@ impl Session {
                 }
                 saved.note_locale_variable(name);
             }
-            let replacement = Variable {
-                origin: BindingOrigin::CommandPrefix,
-                declared: true,
-                value: Some(value.clone()),
-                exported: true,
-                ..Variable::default()
-            };
+            let replacement = Self::command_variable(value);
             let original = self.variables.replace_or_insert(name.as_str(), replacement);
             if !saved.variables.contains_key(name.as_str()) {
                 saved.variables.insert(name.clone(), original);
@@ -3338,7 +3389,7 @@ impl Session {
             self.effective_time_locale = Some(locale);
         }
         for (name, previous) in saved.variables {
-            self.restore_binding(name, previous);
+            self.restore_binding(&name, previous);
         }
     }
 
@@ -3439,7 +3490,7 @@ impl Session {
             .get(path.name.as_str())
             .is_none_or(|v| !v.declared || v.substitution_path_binding)
         {
-            self.restore_binding(path.name, path.previous);
+            self.restore_binding(&path.name, path.previous);
         }
     }
 
@@ -3482,10 +3533,14 @@ impl Session {
         // target can be another local in this same frame.
         let mut changed = Vec::new();
         for (name, original) in bindings.variables.drain() {
-            if !Self::ordinary_assignment(&name) {
-                changed.push(name.clone());
+            self.restore_binding(&name, original);
+            // Only queue names with a post-restore hook. In particular,
+            // IFS and locale variables are already handled separately.
+            if BindingSetting::named(&name).is_some()
+                || matches!(name.as_str(), "HISTSIZE" | "HISTFILESIZE" | "PATH")
+            {
+                changed.push(name);
             }
-            self.restore_binding(name, original);
         }
         if bindings.variables.capacity() <= 16 && self.spare_bindings.capacity() == 0 {
             self.spare_bindings = std::mem::take(&mut bindings.variables);
@@ -3538,16 +3593,16 @@ impl Session {
         if !bindings.variables.is_empty() {
             let base = array::subscript(name).map_or(name, |(base, _)| base);
             if let Some((name, previous)) = bindings.variables.remove_entry(base) {
-                self.restore_binding(name, previous);
+                self.restore_binding(&name, previous);
             }
         }
     }
 
-    fn restore_binding(&mut self, name: String, original: Option<Variable>) {
+    fn restore_binding(&mut self, name: &str, original: Option<Variable>) {
         if let Some(var) = original {
-            self.variables.replace_or_insert(name.as_str(), var);
+            self.variables.replace_or_insert(name, var);
         } else {
-            self.variables.remove(name.as_str());
+            self.variables.remove(name);
         }
     }
 
@@ -3766,12 +3821,24 @@ mod tests {
         let mut shell = Session::default();
         shell.assign("src", &"0".repeat(1024 * 1024));
         shell.assign("dst", "");
-        assert!(shell.assign_existing_replace("dst", "src", "0", "", crate::word::ReplaceMode::All));
+        assert!(shell.assign_existing_replace(
+            "dst",
+            "src",
+            "0",
+            "",
+            crate::word::ReplaceMode::All
+        ));
         let dst = shell.variables.get("dst").unwrap().value.as_ref().unwrap();
         assert!(dst.is_empty());
         assert!(dst.capacity() < 8192);
         shell.assign("src", &("a".repeat(65536) + "0"));
-        assert!(shell.assign_existing_replace("dst", "src", "0", "", crate::word::ReplaceMode::All));
+        assert!(shell.assign_existing_replace(
+            "dst",
+            "src",
+            "0",
+            "",
+            crate::word::ReplaceMode::All
+        ));
         assert_eq!(shell.stored_scalar("dst").unwrap(), "a".repeat(65536));
     }
 

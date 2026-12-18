@@ -1,5 +1,663 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Indirect IFS in command substitution / コマンド置換中の IFS 参照
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/merge111/tonari` (998bb661,
+`5.2.0(1)-tonari`) reproduces the following difference from Bash 5.3.20.
+The parent should print `17772:abc` but prints `26794:abc`. The unquoted expansion reads
+IFS while running in the parent. Use a child for a nameref IFS.
+
+macOS arm64 の上記実行ファイルで再現。親シェルでは Bash 5.3.20 と同じ
+`17772:abc` を期待したが、実際は `26794:abc`。親で引用なしの展開が IFS を
+読むため、IFS が名前参照なら子で実行する。
+
+```sh
+declare -n IFS=RANDOM; x=abc; RANDOM=42; v=$(true && echo $x); echo "$RANDOM:$v"
+```
+
+Run `tests/shell.py` with `-k capture_keeps_indirect_ifs`. Check the parent's
+next draw against a freshly seeded control. Bash 5.3.20 varied the child’s
+split fields across runs, so the witness checks isolation only.
+
+`tests/shell.py` の `-k capture_keeps_indirect_ifs` で、親の次の乱数を同じ
+種から得た値と比較する。Bash 5.3.20 では子の分割結果に揺れがあったため、
+親の状態が保たれることを検証する。
+
+<a id="pnut-upstream"></a>
+## 2026-12-18 · Pnut upstream checks / Pnut 公式試験
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/pn/step` (a737b60a,
+`5.2.0(1)-tonari`) reproduces `LC_ALL=C; v=💣; echo "${v#?}"` retaining
+the whole value instead of consuming one scalar. Pnut's generated
+`read-unicode.sh` repeats the same nonempty buffer and times out.
+`read-all-chars.c` also differs from its binary golden file. Causes
+unconfirmed at discovery.
+
+macOS arm64 の上記実行ファイルで再現。先頭の 1 文字が消えず、Pnut の
+Unicode 読み込みが同じ文字列を処理し続けて時間切れになる。全バイト入力の
+出力にも差があった。発見時点ではいずれも原因未確認。
+
+**Confirmed on 2026-12-18.** The native C-locale matcher can consume a
+single byte, but `trim_boundary` only offers complete UTF-8 slices.
+Handle a lone `?` directly at either edge. GNU Bash's `subst.c` uses
+`remove_upattern` for the byte path. Exercise both short and long forms
+with `test_question_mark_trim_advances_one_character`. Pnut now terminates.
+Its byte loop still assumes that removing one unit consumes the same unit
+returned by `printf %d` for a quoted character. Tonari's
+`src/session/printf.rs` returns the first byte in C. Separately,
+`src/session/read.rs` rejects invalid UTF-8. The
+[upstream inventory](compatibility.md#pnut) distinguishes those two
+outcomes from regressions. [Timing and reproduction](benchmarks.md#pnut-ci).
+
+**2026-12-18 に確認。** C ロケールの照合は 1 バイトで一致するが、Tonari は
+UTF-8 の境界でのみ切り出すため、多バイト文字を削除できなかった。単独の
+`?` は両端とも直接 1 文字削除し、ループの停止を確認した。C ロケールの
+`printf` が文字の先頭バイトを返す点と、`read` が不正な UTF-8 を拒否する点は
+維持する。[公式試験の内訳](compatibility.md#pnut)と[再現手順](benchmarks.md#pnut-ci)を参照。
+
+<a id="pnut-ifs"></a>
+## 2026-12-18 · Arithmetic assignment to IFS / 算術展開での IFS 代入
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/idx17` (075776b2) and
+`target/debug/tonari` both reproduce this on every call. Bash 5.3.20
+prints `<>` twice. Tonari (`5.2.0(1)-tonari`) prints `<2>` twice.
+The unquoted result must split using the new IFS. Cause initially unconfirmed.
+
+macOS arm64 の変更前と試作版の両方で毎回再現。展開後の IFS で分割され、
+Bash と同じく空の引数が残るはずだが、Tonari は 2 を返す。発見時は原因未確認。
+
+```sh
+f(){ unset IFS; : $((IFS=2)); printf '<%s>\n' "$_"; }; f; f
+```
+
+**Confirmed and fixed on 2026-12-18.** `run_simple_words` assumed that
+the IFS observed before expanding a colon argument still applied after
+the assignment. Check the compiled target before using that shortcut.
+`Expansion::append_resolved_fields` evaluates once, then reads IFS for an
+unquoted number. Check the direct write in `tests/review_r3_language.py`.
+GNU Bash 5.3 `expr.c:expr_bind_variable` calls the special-variable hook
+with the original spelling. A nameref write misses `variables.c:sv_ifs`.
+Tonari uses the live separator in both cases. See the
+[reference witness](compatibility.md) and `test_arithmetic_write_through_ifs_reference`.
+
+**2026-12-18 に原因を確認し修正。** 関数内の `:` の高速経路は、算術代入前の
+IFS が代入後も同じと仮定していた。代入先が IFS や名前参照なら分割を省略せず、
+式を一度だけ評価してから区切り文字を読む。Bash は名前参照で代入すると元の名前で
+特殊変数の更新処理を呼び、分割用の IFS を更新しない。Tonari は現在の値を使う。
+
+<a id="pnut-expansion"></a>
+## 2026-12-18 · Repeated arithmetic expansions / 算術展開の反復
+
+[Trials, controls and native results / 試作・対照・実測](benchmarks.md#pnut-expansion)
+
+On macOS arm64, sampling the Pnut bootstrap (`sample PID 5 1`, unstripped
+release) showed repeated subscript lexing, word resolution and allocations.
+Keep either immutable tokens or scalar parts on the parsed expression.
+Learn the parts during normal expansion to avoid reading syntax twice.
+Only a final nested operation with literal suffix can write during direct
+rendering. Otherwise fallback could apply an increment twice. Recheck
+`tests/review_r3_language.py` with Bash 5.3.20. The remaining costs include
+argument preparation, dispatch and live lookups. Skipping these for `:`
+requires preserving splitting, command resolution, tracing and `$_`.
+
+macOS arm64 で Pnut の自己コンパイルをサンプリングすると、同じ式の字句解析と
+単語展開で繰り返しメモリを確保していた。固定式はトークン、動的な式は初回の
+通常展開で得た単語の構造だけを保持する。後続が文字列だけと確定した場合に限り、
+内側の代入を直接実行する。途中で通常経路に戻って増分を二重に適用するのを防ぐ。
+残る引数準備や変数探索を `:` で省く場合にも、分割・コマンド解決・トレース・
+`$_` を保つ必要がある。Bash 5.3.20 と上記テストで確認する。
+
+<a id="pnut-shell"></a>
+## 2026-12-18 · Shell startup and Pnut / 起動と Pnut
+
+[Measurements and reproduction / 計測と再現手順](benchmarks.md#pnut-shell)
+
+On M1, `otool -L /bin/dash /path/to/tonari` lists only libSystem for both.
+Direct library count cannot explain the launch gap. Upstream
+[dash](https://kernel.googlesource.com/pub/scm/utils/dash/dash/+/0a896bfccbefdd5e79ae8ef6061f7e17e20c03f4/src/)
+imports borrowed environment entries in `initvar` and reclaims temporary
+storage at stack marks in `memalloc.c`. Tonari already filters keys in
+`startup::Environment::read`, defers the environment snapshot in
+`session.rs` and dispatches builtins with static matches. Measure redundant
+work before changing lifetimes. Keep signal and credential handling intact.
+
+M1 で両者の直接リンク先は libSystem のみ。ライブラリ数だけでは起動差を説明できない。
+上流 dash は環境変数の文字列を借用し、一時領域をまとめて解放する。
+Tonari も起動時に読むキーを絞り、環境全体の取得を遅延し、組み込みを静的に判定する。
+シグナルや権限の処理を維持し、メモリ管理を変える前に重複処理のコストを測る。
+
+Inspect `build/fib.sh` after the linked run. Its recursive `_fib` uses
+script-defined `let` and `endlet` to save and restore locals via computed
+variable names in arithmetic expansions. This stresses function calls,
+positional arguments and variable lookup. The [Pnut paper](https://github.com/udem-dlteam/pnut/blob/1193e7ece69d530383a8bac093b179887488858f/doc/paper-SLE24.pdf)
+also varies variable counts in Tables 1 and 2.
+
+生成した `build/fib.sh` の再帰関数は、スクリプト内の関数で変数名を組み立て、
+算術展開で値を退避・復元する。関数呼び出し、位置引数、変数探索の複合試験になる。
+論文の表 1・2 は変数が増えたときの性能を調べる参考になる。
+
+<a id="array-recheck"></a>
+## 2026-12-18 · Array operands and repeated literals / 配列の添字とリテラルの反復
+
+[Native comparisons, scripts and rejected trials](benchmarks.md#recheck-arrays).
+On macOS arm64, compare 5429a351 and 075776b2 with Bash 5.3.20.
+
+- The assignment reader and writer recognized the same constant or
+  variable subscript separately. Both fell back to full expansion for
+  ordinary offsets and strides. `arithmetic::simple_index` shares that
+  check and applies an existing arithmetic operator to stored decimal
+  operands. A failed fast assignment may run again. Leave increments,
+  octal, indirect arithmetic and diagnostics to the normal evaluator.
+  Recheck with `test_repeated_array_operands_fall_back_without_replay`.
+- Inspect the storage type before expanding an associative key. A write
+  needs no prior search for the key. Prepared builtins borrow quoted
+  elements afresh, including after a change of type. See
+  `test_repeated_array_operands_read_the_current_binding`. Stage a short
+  value on the stack across mutable lookup. Move a larger owned value
+  into indexed storage. Check `test_long_indexed_array_values_keep_independent_storage`.
+- `PreparedCommand::run_literal` used to compare or copy the entire final
+  field for `$_`. Recycle the old buffer for quoted parameters of at least
+  8 KiB. Unquoted arguments need the previous bytes to skip field splitting.
+  Check `test_long_prepared_last_argument_is_refreshed`.
+- A literal run can advance by a unique length even if widths differ.
+  Check the edge being consumed. For example, `a|ab` is ambiguous on the
+  left and unambiguous on the right. Check up to eight unequal-width
+  alternatives to bound pairwise work. Preserve the equal-width path
+  for any count. See `test_repetition_distinguishes_ambiguous_edges`.
+- For overlapping words, retrying each cut can rescan the same long
+  prefix. In `spans::repeat_literals`, a backward pass computes the best
+  end including zero copies. A forward pass for `+` requires one branch,
+  reading the later cells before they change. Test
+  `test_long_repeated_literal_trims_and_replacements`. Review caught a
+  regression when the answer lay at the start of a long string. Try a
+  deterministic edge before paying for the table.
+
+Independent reviews covered 5c47eda5, 2f7398fc, e6a9ef5b through a4fb7a2d,
+the 008e1078 correction and 075776b2. No new behavior discrepancy remained in
+the probes. A separate, pre-existing difference involves empty branches.
+For `[[ b == +(a|bb|)*+(a|bb|) ]]`, both Tonari builds return success
+and Bash 5.3.20 returns failure. Empty branches bypass the new literal
+checks. This observation remains outside this optimization.
+
+配列の読み書きで添字の判定を共有し、保存された十進数の加減算などは既存の
+演算で処理する。失敗して通常経路に戻っても二度評価しないよう、インクリメント、
+八進数、間接的な算術評価やエラー処理は通常の評価器に任せる。連想配列の書き込み
+直前のキー検索を省き、引用した要素はループの各回で型と値を確認する。
+短い値はスタックに一時保存し、長い値は所有権を配列に移す。
+末尾の引用した引数が 8 KiB 以上ならバッファを `$_` に渡す。引用なしでは
+次回の分割を省けるよう、検査した内容を保持する。
+
+長さの違う選択肢でも、読む側から一致長が一意なら順に処理できる。
+`a|ab` は先頭からは曖昧だが末尾からは一意。長さが違う場合の組み合わせの
+確認は 8 候補までに抑える。一致が重なる場合は末尾から各位置の結果を求め、
+1 回以上の反復なら先頭からもう一度走査して空の一致を除く。独立レビューで
+長文の先頭一致が遅くなることが分かり、表の作成前に端の一致を試すよう変更した。
+空の選択肢を含む上記の例は変更前から Bash と異なり、今回の高速経路の対象外。
+
+## 2026-12-18 · Directory assignments and implicit IFS / 移動時の代入と暗黙の IFS
+
+[Native measurements](benchmarks.md#directory-bindings) ·
+[Witnesses and retained differences](compatibility.md#directory-bindings)
+
+Update to the integer OLDPWD, indirect IFS and repeated negation observations
+below. On macOS arm64, compare b7d738f0 and dd087f70 with Bash 5.3.20.
+GNU Bash 5.3 `builtins/cd.def` binds OLDPWD then PWD after the directory
+change. Tonari's old scalar assignment lost errors. Use the target assignment
+path and distinguish a rejected binding from failed arithmetic by origin.
+Both can report a readonly variable. Only the latter unwinds the input.
+Never retry a successful chdir to recover from assignment or output errors.
+Check `test_directory_arithmetic_readonly_is_fatal` and the stack tests.
+Independent review closed at dd087f70 after checking assignment,
+`printf -v`, `read`, `wait -n -p`, `cd` and `popd`. Recheck lint cleanup with
+`cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`
+and `cargo +1.88.0 check --locked --all-targets` for the minimum Rust version.
+
+GNU `sv_ifs` and `setifs` prepare separators when a binding changes.
+Tonari used to evaluate a stored subscript during splitting and even read
+IFS for adjacent quoted fragments. Skip both reads and keep explicit
+parameter expansion intact. GNU `sm_loop.c` tests repeated groups through
+prefix matches. Tonari's `repeat_ends` already accepts a single valid
+match with a nullable suffix. Keep the regression witness for this case.
+
+下記の整数 OLDPWD、間接 IFS、否定の反復の調査を更新した。旧版では移動後の
+単純代入でエラーを失っていた。移動後は OLDPWD、PWD の順に代入し、同じ
+読み取り専用エラーでも代入先の拒否と算術評価中の失敗を区別する。後者だけが
+入力を中断する。出力や代入に失敗しても移動をやり直さない。
+dd087f70 の独立レビューでは通常の代入と上記の組み込みも確認した。
+Clippy の修正後も最低対応版の Rust 1.88 で検査する。
+
+Bash は変数の変更時に区切り表を用意する。Tonari では分割時の添字評価と、
+引用済みの文字列をつなぐ際の IFS 参照が乱数列を進めていたため省いた。
+明示的な参照は維持する。空にも一致する接尾辞を持つパターンが 1 回一致すれば
+反復も成立するため、既存の動作を回帰試験で保護した。
+
+## 2026-12-18 · Repetition beside a star / 反復とワイルドカード
+
+[Measurements and controls](benchmarks.md#korn-star).
+The [ksh93 fixed-width study](ksh93.md) also suggests asking whether the
+caller needs all reachable ends. In bcef44b, `Pattern::star_edge` needs
+only the shortest valid repetition on either side for whole-string
+matching. For `+(ab)*+(ab)`, one ab cannot serve both sides. Test
+`test_extglob_star_has_room_for_both_edges`, including empty and
+single-character inputs. Preserve all intermediate ends in trimming,
+and use the existing path logic for dots and slashes.
+Independent review covered 95595e6, the 7502db7 allocation fix, d14acae,
+d171731 and bcef44b including the amended ninth-field witness.
+The last review matched Bash 5.3.20 on 24,674 string comparisons and
+checked pathname expansion, GLOBIGNORE and suffix removal.
+
+一致する終端がすべて必要かを呼び出し側で判断する。文字列全体で
+`+(ab)*+(ab)` を照合するとき、左右に ab が一つずつ必要で、同じ ab は
+共有できない。両端で最短の一致を取れば十分。空文字と一文字の試験も加えた。
+削除位置を選ぶ処理や、ドット・区切りを扱うパス照合は従来の規則を使う。
+独立レビューで一時配列の指摘を直し、最終版の文字列比較 24,674 件は
+Bash 5.3.20 と一致した。パス展開、GLOBIGNORE、末尾削除も確認した。
+
+## 2026-12-18 · Work after the first match / 最初の一致以降の処理
+
+[Timings and controls](benchmarks.md#korn-continuations) ·
+[Source study](ksh93.md)
+
+- `isolated_list` buffers `pwd` via the same cache-preserving query as
+  standalone substitution. A direct file predicate uses one no-follow
+  metadata snapshot on known filesystems. A followed link, slash,
+  missing entry or access check still takes the child path. Run
+  `test_isolated_pwd_list`, `test_capture_direct_entries` and
+  `test_capture_predicates_see_the_pipe`. Restarting after buffered output
+  must produce exactly one copy.
+- `PreparedCommand::run_literal` refreshes joined quoted scalar arguments
+  from live bindings. The first wide version borrowed all results in a
+  temporary vector. Review found an allocation even for one variable
+  plus eight literals. Stack batches of eight bound the temporary space.
+  At 7502db7 this still scanned trailing literals. At d171731 the refresh
+  range ends with the last dynamic word. The 20,000-iteration literal8
+  control fell from 2.827 to 2.496 to 2.136 ms (base 2.313).
+  A late failure abandons dispatch. `test_joined_loop_fields` changes the
+  ninth field from scalar to unset, scalar and array.
+- `repeat_ends` can emit ordered ends directly for a single start and a
+  deterministic unit. Preserve truncated-prefix retries. In non-pathname
+  matches, consuming a fixed number of question marks before a star
+  preserves start order. Repeating the star search from later starts was
+  quadratic. Keep the negated-group exception and variable-width fallback.
+  Check `test_repetition_before_wildcards`. The nullable suffix
+  exception is unchanged. On `[[ az == +(??*!(a)|a) ]]`
+  both Tonari builds return 0 and Bash 5.3.20 returns 1. Both accept the
+  unwrapped `??*!(a)`. This pre-existing difference remains separate.
+- With `PATH=first:second`, put an executable called `probe` only in
+  `second`. Run `p=$(command -v probe)`, copy it into `first` using
+  `/bin/cp "$p" first/probe`, then repeat the query. With absolute PATH
+  entries Bash 5.3.20 and Tonari select the new executable. Apple ksh
+  93u+ returns the old one. Do not seed the parent's command hash from
+  the captured lookup. Testing the old path alone misses the new entry.
+
+- `isolated_list` の `pwd` は単独の置換と同じ方法で親のディレクトリ情報を
+  保つ。既知のファイルシステムで直下の項目を調べるときは、リンクを追わず
+  一度の取得結果で判定する。リンク先の参照、スラッシュを含む名前、存在しない
+  項目、アクセス権の判定は子に任せる。上記の試験で出力の重複とパイプの誤認を防ぐ。
+- 引用した変数をつなぐ引数は毎回現在値から作る。初案では変数一つと固定引数
+  八つでも一時配列をヒープに確保していた。レビュー後はスタック上で八つずつ処理し、
+  末尾の固定引数を毎回調べる処理も省いた。途中で失敗すれば実行前に通常展開へ
+  戻す。九番目の未設定化と配列化も試験する。
+- 開始位置が一つで次の位置が一意なら、反復の終端を順に出せる。短い接頭辞での
+  再試行を保つ。通常の文字列照合で `?` を同数消費しても開始位置の順は変わらない。
+  後続の `*` による同じ範囲の再走査を省き、二次時間を解消した。否定グループの
+  例外と可変長の一般経路を残す。上記の否定を含む式は変更前から Bash と結果が
+  異なる。反復を外すと両者とも一致する。今回は変更していない。
+- PATH の二番目で見つけた実行ファイルを一番目にもコピーすると、Bash と Tonari は
+  次の検索で新しい方を選ぶ。macOS 標準の ksh は古い方を返した。古いパスの
+  存在確認だけでは新規の優先候補を見落とすので、置換の結果を親に保存しない。
+
+## 2026-12-18 · Integer OLDPWD / 整数属性付きの OLDPWD
+
+On macOS arm64 from the repository root, run the following in
+`/Users/hiro/Projects/tonari-shell/target/debug/tonari` 0.2.7 (95595e6).
+
+```sh
+printf '%s\n' "${BASH_VERSION-}"
+declare -i OLDPWD
+v=$(cd src && pwd)
+echo "$?:$v"
+```
+
+Tonari reports `5.2.0(1)-tonari` and prints `0:` followed by the path.
+The pre-change release at 0b3f3b3 reproduces this. Bash 5.3.20 reports
+an arithmetic syntax error on the old absolute path and prints `1:`.
+Cause unconfirmed. Keep directory assignments in the normal child path.
+
+macOS arm64 の上記実行ファイルでリポジトリ直下から実行した。
+Tonari は成功してパスを表示し、変更前の 0b3f3b3 でも再現する。
+Bash 5.3.20 は元の絶対パスを整数に変換できず、算術エラーと
+`1:` を返す。原因未確認。ディレクトリ変更時の代入は子に任せる。
+
+A second probe with `unset OLDPWD; declare -n OLDPWD="a[1/0]"`
+instead of the integer declaration produced a division diagnostic in
+both shells, but the same status difference. Reproduced with
+`/tmp/tonari027.2WyOQCTA/argfour` (0.2.7, 0b3f3b3 runtime).
+A directory descriptor prototype omitted the diagnostic entirely.
+Discarded before release timing. A successful path lookup alone cannot
+establish the effects of `cd`.
+
+整数宣言を上記の名前参照に置き換えても、両者はゼロ除算を報告するが終了値は異なる。
+変更前の実行ファイルで再現した。ディレクトリ記述子で代用した試作は診断自体を
+失ったため、リリース計測前に不採用とした。パスの確認だけでは `cd` の副作用は分からない。
+
+## 2026-12-18 · Mixed arguments and suffixes / 引数の再利用と末尾照合
+
+[Measurements, controls and build sizes](benchmarks.md#korn-arguments) ·
+[ksh93 background](ksh93.md)
+
+At a7de1f9, a prepared builtin can borrow a quoted scalar trim, simple
+slice or literal default from the assignment evaluator. Resolve the
+current binding before deciding to reuse a field. Values at least 256
+bytes long can benefit from comparing against the already validated
+slot. Check the last byte first for changing numeric suffixes. Preserve
+normal expansion when splitting, glob settings or attributes require it.
+See `test_loop_argument_transformations` and
+`test_loop_long_argument_rechecks_field_splitting`.
+
+An equal-width sequence of nonempty literal alternatives reaches only one
+boundary per repetition count. `Run` shares that property between prefix
+and whole-string matching. `repeated_suffix` walks from the other end.
+For a run of a's followed by baa, retrying `+(aa)` from each position
+revisited the long run even though only the final aa could be removed.
+Keep unequal lengths and empty alternatives on the general path. See
+`test_extglob_fixed_literal_runs`.
+
+引用したスカラーの前後の削除、単純な部分文字列、固定の既定値は代入用の
+評価処理から借りられる。参照先は毎回確認し、長い値は検証済みの引数と比べる。
+末尾に連番を持つ場合は最後のバイトから確認する。引数の境界、IFS の変更、
+参照先の変更は上の回帰試験で確認できる。
+
+空でない同一バイト長の固定文字列なら、反復回数ごとに境界は一意になる。
+末尾の `+(aa)` を削る場合、長い a の列の後ろに baa が続くと、従来は手前の
+列を何度も走査した。末尾から直接たどると最後の aa だけを確認して止まれる。
+異なる長さや空の選択肢は従来の処理を使う。
+
+## 2026-12-18 · Indirect IFS in a loop / ループ中の間接 IFS
+
+On macOS arm64, `target/debug/tonari` 0.2.7 at 43dde5f and the prior
+release build at `/tmp/tonari027.2WyOQCTA/isolated` (318d6e4) both print
+an extra `<x>` on the sixth iteration below. GNU Bash 5.3.20 prints only
+`<0><e>` six times. Reproduced with the same seed. The reason is
+unconfirmed. This also happens without the new argument reuse.
+
+macOS arm64 の上記 2 版とも、下記の 6 回目で余分な `<x>` を出す。
+Bash 5.3.20 は毎回 `<0><e>`。同じ乱数シードで再現。原因未確認。
+今回の引数再利用を入れる前からある差。
+
+```bash
+printf -v v '%0300d' 1
+v=$v:x
+a=(' ' ':' ' ')
+declare -n IFS='a[RANDOM%3]'
+RANDOM=12
+for i in 1 2 3 4 5 6; do
+    printf '<%.1s>' $v end
+done
+```
+
+Follow-up on 2026-12-18. A quoted control exposed a separate extra lookup
+at 43dde5f. With `a=(: :); declare -n IFS='a[RANDOM%2]'; v=ok; RANDOM=12`,
+four iterations of `printf '%s' "${v%k}"` followed by `echo " $RANDOM"`
+printed `oooo 20865` at 43dde5f, `oooo 2375` at 318d6e4 and `oooo 5079`
+in Bash 5.3.20. The single-field probe read IFS before checking whether
+the word was a parameter. Check the word first. The quoted control now
+matches Bash. See `test_loop_quoted_trim_does_not_consult_indirect_ifs`.
+The unquoted case above now uses ordinary splitting. The extra field
+appears on iteration three instead of six. The underlying difference in
+ordinary indirect IFS handling remains open.
+
+同日追記。引用した `"${v%k}"` でも引数の種類を判定する前に IFS を参照し、
+RANDOM が進んだ。先に引数を確認するよう修正し、引用した対照例は Bash と一致。
+上の非引用の例は通常の分割経路に戻り、余分なフィールドが 6 回目から 3 回目に
+移った。通常の間接 IFS の扱いには従来からの差が残る。
+
+## 2026-12-18 · ksh93 source follow-up / ksh93 の上流調査
+
+The [source and literature review](ksh93.md) separates the previously
+[timed builds](benchmarks.md#korn-mechanisms) from 1.0 at ef487d3e and
+dev at c7d05538. Both branches reuse a saved directory descriptor where
+openat is available. See `git show 3d7b7e19` in ksh93/ksh for the reason
+to defer descriptor work. The default loop optimizer can invalidate an
+individual argument on a variable write. Trace `sh_macexpand` through
+`nv_optimize` and `put_optimize`. A future Tonari experiment should keep
+one transformed field stable while changing its neighbor, then change
+the source binding or shadow it. No new timings or runtime changes.
+
+[上流ソースと文献の調査](ksh93.md#ja)では[前回計測した版](benchmarks.md#korn-mechanisms)
+と 1.0、dev の先端を区別した。両ブランチの openat 対応経路は保存した
+ディレクトリ記述子を共有する。上流の `git show 3d7b7e19` に理由がある。
+ループで変数の書き込みが引数単位の再利用を取り消す流れは `sh_macexpand`、
+`nv_optimize`、`put_optimize` で確認できる。次に試すなら加工済みの引数を
+固定し、隣の引数だけ変える場合と、元の変数を変更・隠蔽する場合を分ける。
+今回は実装変更と追加計測は行っていない。
+
+The README credits reflect adopted work. See the [picker and search
+decisions](performance-plan.md#trial-credits), [Align string work](#align-string-work)
+and [ksh93 comparison](ksh93.md). README の謝辞には実際に設計や実装に
+取り入れた例を選んだ。調査のみの候補は実験計画に残す。
+
+## 2026-12-18 · What to borrow from ksh93 / ksh93 に学ぶ実行の仕組み
+
+[Measurements and controls](benchmarks.md#korn-mechanisms) on M1 macOS.
+Read the [maintained source](https://github.com/ksh93/ksh/tree/f0999ab76dd2e0d977298348ec5c4535a360710d/src/cmd/ksh93)
+separately from the two timed binaries. These are source observations, not
+a claim that either binary enables every optional optimization.
+
+| Path | Mechanism and implication for Tonari |
+|---|---|
+| `sh/lex.c`, `parse.c`, `args.c`, `macro.c` | `ARG_RAW` and `COMSCAN` let `sh_argbuild` return an argument vector directly. Optional expansion caching depends on build flags. Prefer reusing literal words across commands over more builtin-specific parsers. |
+| `sh/parse.c`, `streval.c`, `name.c`, `array.c` | Compile fixed arithmetic at parse time and use a small evaluation stack. The eight-entry name cache checks scope and flags. Measure repeated lookup against Tonari's prepared loops before adding invalidation rules for shadowing, namerefs and arrays. |
+| `sh/xec.c`, `subshell.c`, `io.c`, `fault.c`, `bltins/cd_pwd.c` | Enter a virtual subshell, save affected names on first write, switch to a process when isolation requires it. Directory restoration needs a usable saved directory. A process-wide chdir would also affect Tonari workers. Keep cd in a child until directory-relative operations can share one safe context. |
+| `sh/init.c`, `path.c`, `xec.c` | Separate environment import, PATH traversal and conditional spawn from interpreter throughput. Compare the portable startup, Git and external cases separately. |
+| `sh/io.c`, `edit/history.c`, `bltins/read.c` | Buffered streams serve several consumers. A shell loop can share its file offset with other processes. Check the live position, including before the loop exits. |
+
+Tonari's `isolated_list` borrows literal assignments in a private map.
+Both entry points use the same evaluator. It can discard buffered output and
+retry in a child before any visible write. This is a bounded set of operations.
+ksh93 can transition to a real child mid-execution. A Tonari fallback
+restarts the list and must have no irreversible prefix. Test with
+`tests/shell.py -k isolated_builtin_lists` and `-k capture_predicates`.
+The independent review's relative `fd/1` with closed stdout and the alias
+below both pass at 318d6e4. Keep file tests in a child for captures.
+
+On Apple ksh and ksh93u+m, the input position reached EOF after the first
+four-byte line in the 64 KiB probe. Tonari keeps Bash's offset, predicting
+only lengths for each prepared read. A shared predictor slowed alternating
+inputs. At 2f12f3d, `IFS=0.04; declare -n TMOUT=IFS` before a loop with
+`IFS= read -r line` caused a delayed fourth line to be missed. The reference
+can observe the temporary binding. Keep normal binding at 82d14c5 and later.
+Replay `tests/shell.py -k test_loop_read` for delayed input and offset reuse.
+
+M1 macOS での[計測と再現方法](benchmarks.md#korn-mechanisms)。
+保守版ソースの調査と配布バイナリ 2 種の計測を区別した。ビルド時に選択する
+最適化が両方で有効とは限らない。
+
+- 字句解析で固定引数を区別し、展開不要なら引数列をそのまま使う。固定の算術式も
+  解析時に準備する。変数名の 8 枠のキャッシュにはスコープや属性の確認がある。
+  Tonari では既存のループ処理と比較し、再探索が支配的な場合に再検討する。
+- ksh93 は変更した変数を初回だけ保存し、必要になった時点でプロセスを分ける。
+  Tonari は括弧とコマンド置換で一時変数表を使う共通処理を採用した。表は実行ごとに
+  独立し、値は構文木から借りる。未対応の操作は先頭から子でやり直すため、外部に
+  書き込む前に限る。親の cd は他スレッドにも影響するため、引き続き子で実行する。
+  置換中のファイル判定も子に残す。標準出力を閉じた相対パスと下の別名は修正済み。
+- 起動時の環境取り込み、PATH 探索、外部コマンドの起動は個別に測る。
+  ksh93 の入出力と履歴はバッファを活用する。両 ksh は先頭 4 バイトを読んだ時点で
+  64 KiB 先まで進んだ。Tonari は Bash と同じ位置を保ち、各 read で長さだけを予測する。
+  2f12f3d で TMOUT が IFS の参照変数だと遅い 4 行目を逃したため、82d14c5 で
+  一時代入を残した。`test_loop_read` で再現と修正を確認できる。
+
+## 2026-12-18 · Descriptor aliases in captures / コマンド置換と記述子の別名
+
+At c4bd011, `target/debug/tonari` (0.2.7, M1 macOS) reproducibly prints
+`file` for the following input. Bash 5.3.20 and 82d14c5 print `other`.
+The optimized predicate saw the parent's regular stdout through a symlink.
+The substitution should see a pipe. Checking the path spelling misses aliases.
+
+c4bd011 の `target/debug/tonari` で下記は毎回 `file` になった。Bash と
+82d14c5 は `other`。置換内のパイプの代わりに親の通常ファイルを参照した。
+パスの文字列だけでは記述子への別名を除外できない。
+
+```sh
+ln -s /dev/fd/1 alias
+echo "$(test -f alias && echo file || echo other)" > out
+cat out
+```
+
+## 2026-12-18 · Fastest peer per operation / 処理ごとの比較相手
+
+On this M1, compare short invocations with system dash and file scans
+with Apple's ksh93 as well as ksh93u+m 1.0.10. Keep Bash as the behavior
+reference. Use the [portable controls](benchmarks.md#portable-rivals).
+Measure a single external command separately from repeated launches.
+Tonari wins the latter but trails dash on the former. `main::invoke`
+returns before Session construction for `--version`, yet its latency is
+close to `-c :`. Measure loader and pre-session costs before tuning
+variable setup. Compare the read loop in `eval::run_while` and
+`session::read::run` on equal-sized files and pipes.
+
+この M1 では短い起動を dash、ファイル走査を macOS 付属の ksh93 と保守版
+ksh93u+m でも比較する。互換性は Bash が基準。
+[共通入力での測定](benchmarks.md#portable-rivals)で外部コマンドの単発と
+反復では勝敗が変わる。Session を作らない `--version` と `-c :` の時間が
+近いため、変数の初期化を削る前にロードと初期処理を切り分ける。読み込みは
+同じ量のファイルとパイプを比較する。
+
+## 2026-12-18 · Noninteractive loops / 非対話の反復処理
+
+ShellBench counts iterations with `__count=$(($__count+1))`. A faster
+decimal load changes nearly every score, including simple assignments.
+Check fixed iteration counts, file scans and complete pipelines separately.
+Only a plain decimal can replace the leading parameter in the selected
+arithmetic forms. In `x=2+3; echo $(($x*2))`, expansion must still yield
+8. A signal trap can change arguments between iterations. Refresh them
+and keep normal dispatch for DEBUG and active trap actions. A caught
+CHLD requires a real child even for `(true)`.
+See [the comparisons](benchmarks.md#noninteractive-loops).
+
+ShellBench は `__count=$(($__count+1))` で回数を数える。十進数の参照を
+速くすると単純な代入を含む多くの点数が上がるため、固定回数、ファイル走査、
+パイプライン全体の時間を別に測る。式の先頭の変数が単純な十進数でない場合は
+展開を省けない。`x=2+3; echo $(($x*2))` の答えは 8 になる。
+シグナル処理後は引数を読み直し、DEBUG やトラップの実行中は通常の経路を使う。
+CHLD を捕捉する場合は `(true)` にも子プロセスが必要。
+[実測結果](benchmarks.md#noninteractive-loops)を参照。
+
+## 2026-12-18 · IFS during a blocked read / 読み取り待ち中の IFS
+
+On macOS arm64, run the following with a pipe on stdin. Send lines
+`1:a`, `2:b`, `3:c`, send USR1 to the waiting shell, then send `4:d`
+and `5:e`. Both `/tmp/tonari027.2WyOQCTA/direct` (1e1dbcf) and
+`/tmp/tonari027.2WyOQCTA/fixed` (2f93523) reproduce `4:d,` then
+`5,e`. Bash 5.3.20 prints `4,d` then `5,e`. This predates argument
+reuse. The cause remains unconfirmed.
+
+macOS arm64 で下記にパイプから `1:a` ～ `3:c` を渡し、読み取り待ち中に
+USR1 を送ってから `4:d`、`5:e` を渡すと、変更前後とも 4 行目が
+Bash 5.3.20 の `4,d` と異なり `4:d,` になる。5 行目は共に `5,e`。
+再現性のある既存の差で原因未確認。
+
+```bash
+IFS=,
+trap 'echo "SIG:$IFS"; IFS=+' USR1
+while IFS=: read -r k v; do echo "$k$IFS$v"; done
+```
+
+## 2026-12-18 · Nested ERR observation / 入れ子の ERR の観察
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/direct` (1e1dbcf)
+repeatedly prints `err:1` then `err:0` for
+`set -E; trap 'echo err:$BASH_SUBSHELL' ERR; ( (exit 3) )`.
+Bash 5.3.20 prints only `err:0`. Inserting `:;` before the inner group
+gives both lines on both shells. This predates the loop changes.
+The cause remains unconfirmed. Check `explicit_body` and inherited ERR
+before changing nested group handling.
+
+macOS arm64 の変更前の 1e1dbcf でも、上記の例で Bash 5.3.20 の
+`err:0` の前に `err:1` が毎回出る。内側の括弧の前に `:;` を入れると
+両方が 2 行出す。今回の高速化とは別件で原因未確認。入れ子の扱いを
+変える前に `explicit_body` と ERR の継承を調べること。
+
+## 2026-12-18 · Live pipeline status / パイプラインの終了値
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/unified` (fbf96dd,
+`5.2.0(1)-tonari`) reproducibly printed 8 and 0 for the input below.
+GNU Bash 5.3.20 and Tonari 1e1dbcf printed 2 and 1. The decimal
+lookup reused the assigned 7 instead of reading the current pipeline.
+
+macOS arm64 の fbf96dd で下記を繰り返すと 8、0。Bash 5.3.20 と変更前は
+2、1。数値の取得時に、直近のパイプラインの終了値よりも代入済みの 7 が
+優先された。
+
+```bash
+unset PIPESTATUS; PIPESTATUS=7; n=0
+false | true; n=$(($PIPESTATUS+1)); echo "$n"
+false; ((--PIPESTATUS)); echo $?
+```
+
+Use the same stored-scalar eligibility check for decimal loads.
+Run `tests/shell.py` with `-k decimal_steps` for all three callers.
+
+十進数の取得にも通常のスカラーと同じ判定を使うように修正した。
+`tests/shell.py` の `-k decimal_steps` で 3 経路を検証できる。
+
+## 2026-12-18 · Temporary separators in file loops / ファイル走査の一時的な区切り文字
+
+In a loop such as `while IFS= read -r line; do …; done < file`, the saved
+variable belongs only to that read. Keep the previous binding directly and
+restore it after scope traps, including on a partial final line. Multiple
+prefixes and array prefixes still go through the general binding table.
+Only names with deferred actions need a second pass after restoration.
+See `test_read_loop_restores_ifs_after_each_record_and_partial_eof` and
+[the measurements](benchmarks.md#developer-commands).
+
+`while IFS= read -r line` のようなループでは、退避した変数を使うのは
+その回の read だけ。元の値を直接保持し、末尾に改行がない場合も含めて
+トラップの後に戻す。複数の代入や配列では通常の変数表を使う。
+復元後に処理が残る変数だけを再走査する。上記の回帰テストと
+[測定結果](benchmarks.md#developer-commands)で確認できる。
+
+## 2026-12-18 · Existing getopts discrepancy / 既存の getopts の差
+
+Separate observation by the independent reviewer with
+`/tmp/tonari027.2WyOQCTA/opt` (macOS arm64, 7ac1b44 source) and
+`/opt/homebrew/bin/bash` 5.3.20. Run each with `-c` and the following input.
+
+```sh
+g() { OPTIND=1 local OPTIND=1; }
+set -- -ab
+getopts ab opt
+g
+getopts ab opt
+echo "$? <$opt> <$OPTIND>"
+```
+
+Bash resumes at `0 <b> <2>`. Tonari repeats `0 <a> <1>`. The reviewer also
+reproduced the difference with declare and typeset. Plain `local OPTIND=1`
+resumes correctly. Cause unconfirmed. This predates the read optimization.
+
+上記の実機と入力で、独立レビュアーが既存の差を確認した。Bash は次の
+オプション b に進み、Tonari は a を繰り返す。declare と typeset でも
+再現し、通常の `local OPTIND=1` では次へ進む。原因未確認。
+今回の read 高速化の対象外。
+
+## 2026-12-18 · Named read fields / read の変数への分割
+
+With default IFS and no escaped bytes, `read -r key value` needs the first
+field and the trimmed remainder. Splitting every word in a long value wastes
+work. With custom separators the final span can depend on later fields, so
+keep scanning but store only the named spans. Array reads still need all
+spans. Escaped positions and separators arrive in increasing byte order and
+can be merged in one pass. Check `test_read_named_remainder` in
+`tests/shell.py` and the [native comparison](benchmarks.md#noninteractive-zsh).
+
+既定の IFS でエスケープがなければ、`read -r key value` は先頭の項目と
+前後の空白を除いた残りを使う。長い値の内部まで分割する必要はない。
+独自の区切り文字では末尾の扱いを決めるために走査を続け、変数の数だけ
+範囲を保存する。配列では全範囲を残す。エスケープと区切り位置はともに
+昇順なので一度の走査で照合できる。`tests/shell.py` の
+`test_read_named_remainder` と[実機比較](benchmarks.md#noninteractive-zsh)で確認する。
+
 ## 2026-12-18 · Reading the shell comparisons / シェル比較結果の読み方
 
 The two M1 summaries use different runs. Compare `ms` for matching `case` values in
@@ -3904,6 +4562,7 @@ In a UTF-8 locale Bash counts `😀`, `👍🏽`, `🇯🇵` and `👩‍💻` a
 
 UTF-8 ロケールの Bash では `😀`・`👍🏽`・`🇯🇵`・`👩‍💻` の文字数は順に 1・2・2・3 になる。長さ、部分文字列、ファイル名の `?`、パターン置換、正規表現のキャプチャを同じ入力で比較した。無効な正規表現では Bash 5.2.37 と 5.3.9 の両方が以前のキャプチャを保持して終了値 2 を返し、5.3.9 ではエラーも表示する。Tonari の診断は 5.2.37 に合わせた。同じ正規表現の反復ではコンパイル済みのものを一つ再利用する。グロブの最後の要素がディレクトリ列挙で見つかった場合は存在を再照会しない。後続の固定パスや末尾のスラッシュには引き続きファイルシステムの判定を使う。
 
+<a id="align-string-work"></a>
 ## 2026-11-22 · Applying Align's launch and string experiments / Align の起動・文字列処理の実験を応用
 
 Align commit `b99015ec` measured Linux launches while varying the parent's resident memory. Its native-process contract requires a private child stack and staging for features such as descriptor-backed executable images. Tonari can use the OS spawn interface for ordinary external commands. In a Linux arm64 trace, a plain two-external-command pipe already used two shared-VM launches. With `|&` the old build used one ordinary fork and one shared-VM launch. The updated build used two shared-VM launches. A simple external command substitution also switched from one ordinary fork to one shared-VM launch. Inspect `../align/docs/impl/49-native-process-contract.md` and `../align/crates/align_runtime/src/process_launch/darwin.rs` at `0984346c`. [Timing and reproduction](benchmarks.md#align-experiments)

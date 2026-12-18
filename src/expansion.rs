@@ -970,6 +970,14 @@ impl<'a> Expansion<'a> {
         &mut self,
         expression: &'s str,
     ) -> Result<std::borrow::Cow<'s, str>, Error> {
+        self.arithmetic_text_with(expression, |_| {})
+    }
+
+    pub(crate) fn arithmetic_text_with<'s>(
+        &mut self,
+        expression: &'s str,
+        parsed: impl FnOnce(&Word),
+    ) -> Result<std::borrow::Cow<'s, str>, Error> {
         if expression.contains(['$', '`', '"', '\\', '\'']) {
             let text = if expression.contains('[') {
                 let (keys, tail) =
@@ -1004,6 +1012,7 @@ impl<'a> Expansion<'a> {
                     crate::parser::arithmetic_word(expression)
                 })
                 .map_err(|e| e.message())?;
+                parsed(&word);
                 self.scalar(word)?
             };
             Ok(text.into())
@@ -1064,6 +1073,27 @@ impl<'a> Expansion<'a> {
         self.append_resolved_fields(word, glob, fields)
     }
 
+    fn field_ifs(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.session
+            .prefix_ifs
+            .as_deref()
+            .or_else(|| self.borrowed_scalar("IFS"))
+            .map(Into::into)
+            .or_else(|| {
+                // Bash's splitter uses a variable binding, not a
+                // subscript expression evaluated once per field.
+                if self.session.is_nameref("IFS")
+                    && self
+                        .session
+                        .scalar_reference_target_if("IFS", |_| true)
+                        .is_none()
+                {
+                    return None;
+                }
+                self.lookup("IFS").map(Into::into)
+            })
+    }
+
     pub(crate) fn append_resolved_fields(
         &mut self,
         mut word: Word,
@@ -1081,6 +1111,31 @@ impl<'a> Expansion<'a> {
                     if glob {
                         self.session.refresh_referenced_globignore();
                     }
+                    return Ok(());
+                }
+                [crate::word::Part::Arithmetic { expression, quoted }] => {
+                    crate::parser::check_expansion_stack()
+                        .map_err(|e| Error::discard(e.message()))?;
+                    let value = expression.expand(self)?.to_string();
+                    if glob {
+                        self.session.refresh_referenced_globignore();
+                    }
+                    // Read IFS after evaluation, which can itself assign IFS.
+                    let ifs = if *quoted { None } else { self.field_ifs() };
+                    if ifs
+                        .as_deref()
+                        .is_some_and(|s| s.bytes().any(|b| b == b'-' || b.is_ascii_digit()))
+                    {
+                        return Word::Expanded(vec![crate::word::Part::Unquoted(value)].into())
+                            .append_fields(
+                                &|name| self.lookup(name),
+                                self.session.positional.as_slice(),
+                                || ifs,
+                                glob.then_some(&self.session.shopt.glob),
+                                fields,
+                            );
+                    }
+                    fields.push(value);
                     return Ok(());
                 }
                 [crate::word::Part::Substitution { body, quoted: true }] => {
@@ -1120,14 +1175,7 @@ impl<'a> Expansion<'a> {
         word.append_fields(
             &|name| self.lookup(name),
             self.session.positional.as_slice(),
-            || {
-                self.session
-                    .prefix_ifs
-                    .as_deref()
-                    .or_else(|| self.borrowed_scalar("IFS"))
-                    .map(Into::into)
-                    .or_else(|| self.lookup("IFS").map(Into::into))
-            },
+            || self.field_ifs(),
             glob.then_some(&self.session.shopt.glob),
             fields,
         )

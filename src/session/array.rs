@@ -1,5 +1,6 @@
 use super::{Session, Variable};
 use crate::parser::Subscript;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -75,6 +76,27 @@ impl PrefixArrays {
 pub(crate) enum Element<'a> {
     Indexed(i64),
     Key(&'a str),
+}
+
+// An arithmetic failure aborts the current command list even if the
+// same diagnostic from assigning the destination would be recoverable.
+pub(super) enum TargetError {
+    Binding(&'static str),
+    Arithmetic(&'static str),
+}
+
+impl From<&'static str> for TargetError {
+    fn from(error: &'static str) -> Self {
+        Self::Binding(error)
+    }
+}
+
+impl TargetError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Binding(message) | Self::Arithmetic(message) => message,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -315,6 +337,10 @@ impl Elements {
     }
 
     pub(super) fn insert(&mut self, index: i64, value: String) {
+        self.insert_text(index, Cow::Owned(value));
+    }
+
+    fn insert_text(&mut self, index: i64, value: Cow<'_, str>) {
         if let Self::Records(rows) = self
             && let Ok(i) = usize::try_from(index)
         {
@@ -328,22 +354,25 @@ impl Elements {
         }
         self.make_writable();
         if let Self::Associative(map) = self {
-            map.insert(index.to_string(), value);
+            map.insert(index.to_string(), value.into_owned());
             return;
         }
         if let Self::Dense(values) = self
             && let Ok(i) = usize::try_from(index)
         {
             if let Some(slot) = values.get_mut(i) {
-                *slot = value;
+                match value {
+                    Cow::Borrowed(text) => super::copy_text(slot, text),
+                    Cow::Owned(text) => *slot = text,
+                }
                 return;
             }
             if i == values.len() {
-                values.push(value);
+                values.push(value.into_owned());
                 return;
             }
         }
-        self.sparse().insert(index, value);
+        self.sparse().insert(index, value.into_owned());
     }
 
     fn remove(&mut self, index: i64) {
@@ -499,6 +528,15 @@ impl Session {
     }
 
     pub fn assign_target(&mut self, target: &str, value: &str) -> Result<(), &'static str> {
+        self.assign_shell_target(target, value)
+            .map_err(TargetError::message)
+    }
+
+    pub(super) fn assign_shell_target(
+        &mut self,
+        target: &str,
+        value: &str,
+    ) -> Result<(), TargetError> {
         self.assign_target_value(target, value, TargetUse::Shell)
     }
 
@@ -507,6 +545,7 @@ impl Session {
             return Ok(());
         }
         self.assign_target_value(target, value, TargetUse::Builtin)
+            .map_err(TargetError::message)
     }
 
     pub(crate) fn assign_wait_pid(
@@ -515,6 +554,16 @@ impl Session {
         pid: libc::pid_t,
     ) -> Result<(), &'static str> {
         self.assign_target_value(target, &pid.to_string(), TargetUse::Wait)
+            .map_err(TargetError::message)
+    }
+
+    pub(super) fn stored_target_key(&mut self, expr: &str) -> Result<String, TargetError> {
+        let key =
+            crate::arithmetic::expanded_data_key(expr, self).map_err(TargetError::Arithmetic)?;
+        if key.is_empty() {
+            return Err(TargetError::Binding("bad array subscript"));
+        }
+        Ok(key)
     }
 
     fn assign_target_value(
@@ -522,7 +571,7 @@ impl Session {
         target: &str,
         value: &str,
         kind: TargetUse,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), TargetError> {
         let literal_key =
             kind != TargetUse::Shell && self.shopt.array_expand_once && target.ends_with(']');
         let resolved = self.reference_name(target)?;
@@ -531,42 +580,47 @@ impl Session {
         let element = subscript(target);
         let base = element.map_or(target, |(base, _)| base);
         if self.readonly(base) {
-            return Err(crate::session::READONLY);
+            return Err(TargetError::Binding(crate::session::READONLY));
         }
         if kind == TargetUse::Wait && element.is_some() && self.protected_array(base) {
-            return Err("variable may not be assigned a value");
+            return Err(TargetError::Binding("variable may not be assigned a value"));
         }
         if self.is_nameref(base) && (element.is_some() || !Self::valid_reference_target(value)) {
-            return Err("invalid name reference");
+            return Err(TargetError::Binding("invalid name reference"));
         }
         let number;
         let value = if self.integer(base) && (element.is_some() || !self.live_text_setter(base)) {
-            number = crate::arithmetic::run(value, self)?.to_string();
+            number = crate::arithmetic::run(value, self)
+                .map_err(TargetError::Arithmetic)?
+                .to_string();
             number.as_str()
         } else {
             value
         };
         if let Some((base, expr)) = element {
             if !super::is_identifier(base) {
-                return Err("invalid variable name");
+                return Err(TargetError::Binding("invalid variable name"));
             }
             if self.is_associative(base) {
                 let key = if literal_key {
                     if expr.is_empty() {
-                        return Err("bad array subscript");
+                        return Err(TargetError::Binding("bad array subscript"));
                     }
                     expr.to_owned()
                 } else if stored {
-                    crate::arithmetic::data_key(expr, self)?
+                    self.stored_target_key(expr)?
                 } else if kind == TargetUse::Wait {
                     self.wait_key(expr)?
                 } else {
                     self.subscript_key(expr)?
                 };
-                return self.assign_key(base, key, value.into());
+                return self
+                    .assign_key(base, key, value.into())
+                    .map_err(TargetError::Binding);
             }
             let index = if stored || kind != TargetUse::Shell {
-                let index = crate::arithmetic::data_index(expr, self)?;
+                let index =
+                    crate::arithmetic::data_index(expr, self).map_err(TargetError::Arithmetic)?;
                 self.relative_index(base, index)?
             } else {
                 self.resolve_index(base, expr)?
@@ -574,7 +628,7 @@ impl Session {
             self.assign_element(base, index, value.into());
         } else {
             if !super::is_identifier(target) {
-                return Err("invalid variable name");
+                return Err(TargetError::Binding("invalid variable name"));
             }
             self.assign(target, value);
         }
@@ -913,9 +967,10 @@ impl Session {
         if !dest_ok {
             return false;
         }
-        let source_ok = self.variables.get(source).is_some_and(|v| {
-            !v.dynamic && !v.nameref && v.elements.is_some()
-        });
+        let source_ok = self
+            .variables
+            .get(source)
+            .is_some_and(|v| !v.dynamic && !v.nameref && v.elements.is_some());
         if !source_ok {
             return false;
         }
@@ -1944,11 +1999,16 @@ impl Session {
         true
     }
 
-    pub(crate) fn assign_existing_indexed(&mut self, name: &str, index: i64, value: &str) -> bool {
+    pub(crate) fn assign_existing_indexed(
+        &mut self,
+        name: &str,
+        index: i64,
+        value: Cow<'_, str>,
+    ) -> bool {
         if self.allexport
             || self.protected_array(name)
             || self.live_dirstack(name)
-            || self.readonly(name)
+            || Self::builtin_readonly(name)
         {
             return false;
         }
@@ -1966,7 +2026,9 @@ impl Session {
         {
             return false;
         }
-        self.assign_element(name, index, value.to_owned());
+        if !self.store_expanding_prefix(name, Some(index), &value) {
+            self.store_element(name, index, value);
+        }
         true
     }
 
@@ -2005,10 +2067,14 @@ impl Session {
             }
             _ => {}
         }
+        self.store_element(name, index, Cow::Owned(value));
+    }
+
+    fn store_element(&mut self, name: &str, index: i64, value: Cow<'_, str>) {
         let var = self.variables.value_mut(name, false).unwrap();
         var.mark_declared();
         var.array_assigned = true;
-        var.make_array().insert(index, value);
+        var.make_array().insert_text(index, value);
         if index == 0 {
             self.array_assignment_effects(name);
         } else {

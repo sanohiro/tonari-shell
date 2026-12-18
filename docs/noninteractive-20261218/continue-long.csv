@@ -1,0 +1,4 @@
+case,base_median_ms,base_min_ms,base_max_ms,join_median_ms,join_min_ms,join_max_ms,vector_median_ms,vector_min_ms,vector_max_ms,batch_median_ms,batch_min_ms,batch_max_ms,final_median_ms,final_min_ms,final_max_ms
+args7,1.555,1.54,1.62,1.549,1.53,1.62,1.545,1.53,1.56,1.555,1.54,1.62,1.555,1.53,1.59
+args8,2.698,2.68,2.73,2.692,2.68,2.74,1.746,1.72,1.78,1.728,1.71,1.78,1.717,1.71,1.75
+args16,4.934,4.89,5.14,4.926,4.90,5.05,2.975,2.95,3.02,2.991,2.95,3.10,2.975,2.95,3.00

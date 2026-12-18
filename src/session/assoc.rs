@@ -126,7 +126,7 @@ impl Associative {
         self.entries.len()
     }
 
-    pub(super) fn get(&self, key: &str) -> Option<&str> {
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
         self.entries.get(key).map(|&i| self.values[i].0.as_str())
     }
 
@@ -443,7 +443,7 @@ impl Session {
         self.assign_key(name, key, value)
     }
 
-    pub(crate) fn stored_assoc_element(&self, name: &str, key: &str) -> Option<Option<&str>> {
+    pub(crate) fn stored_assoc(&self, name: &str) -> Option<&Associative> {
         if self.live_table(name) {
             return None;
         }
@@ -454,14 +454,14 @@ impl Session {
         let Some(Elements::Associative(map)) = var.elements.as_deref() else {
             return None;
         };
-        Some(map.get(key))
+        Some(map)
     }
 
     pub(crate) fn assign_existing_assoc(&mut self, name: &str, key: &str, value: &str) -> bool {
         if self.allexport
             || self.live_table(name)
             || !Self::ordinary_assignment(name)
-            || self.readonly(name)
+            || Self::builtin_readonly(name)
         {
             return false;
         }

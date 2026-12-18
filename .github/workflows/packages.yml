@@ -34,6 +34,17 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/build-package
 
+      - name: Check Pnut before publishing a tag
+        if: github.ref_type == 'tag' && github.event_name != 'pull_request'
+        run: |
+          set -o pipefail
+          python3 tools/bench_pnut.py full "$BINARY" /bin/bash --runs 3 | tee pnut.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && github.ref_type == 'tag' && github.event_name != 'pull_request'
+        with:
+          name: pnut-release
+          path: pnut.txt
+
   package-arm64:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04-arm

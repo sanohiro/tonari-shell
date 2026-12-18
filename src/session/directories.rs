@@ -1,7 +1,29 @@
-use super::Session;
-use super::{Component, DirectoryError, MetadataExt, OsStrExt, PathBuf, Rc};
+use super::array::TargetError;
+use super::{Component, DirectoryError, MetadataExt, OsStrExt, PathBuf, Rc, Session};
+use crate::Flow;
 use std::io::{self, Write};
 use std::path::Path;
+
+impl DirectoryError {
+    fn into_io(self) -> io::Error {
+        match self {
+            Self::Assignment(e) | Self::Binding(e) | Self::NoPath(e) | Self::Other(e) => e,
+        }
+    }
+
+    fn report(self, command: &str, status: u8) -> Flow {
+        let flow = match &self {
+            Self::Assignment(_) => Flow::Unwind(1),
+            Self::Binding(_) => Flow::Continue(1),
+            _ => Flow::Continue(status),
+        };
+        diagnostic!(
+            "{command}: {}",
+            crate::builtins::os_message(&self.into_io())
+        );
+        flow
+    }
+}
 
 pub(super) fn physical_path() -> io::Result<std::path::PathBuf> {
     with_physical_path(|path| Ok(path.to_owned()))
@@ -254,7 +276,7 @@ impl Session {
         u8::from(out.flush().is_err())
     }
 
-    pub fn directory_stack(&mut self, command: &str, args: &[String], out: &mut dyn Write) -> u8 {
+    pub fn directory_stack(&mut self, command: &str, args: &[String], out: &mut dyn Write) -> Flow {
         #[derive(Clone, Copy, PartialEq)]
         enum StackOp {
             List,
@@ -297,7 +319,7 @@ impl Session {
                     {
                         diagnostic!("{command}: {word}: invalid number");
                         stderr_line!("{command}: usage: {usage}");
-                        return 2;
+                        return Flow::Continue(2);
                     }
                     index_word = Some(word);
                 }
@@ -313,14 +335,14 @@ impl Session {
                     };
                     diagnostic!("{command}: {word}: {reason}");
                     stderr_line!("{command}: usage: {usage}");
-                    return 2;
+                    return Flow::Continue(2);
                 }
             }
         }
         if clear {
             self.dir_stack.clear();
             crate::session::trim_vec(&mut self.dir_stack);
-            return 0;
+            return Flow::Continue(0);
         }
         let len = 1 + self.dir_stack.len();
         let slot = match index_word {
@@ -339,23 +361,23 @@ impl Session {
                             }
                         );
                     }
-                    return 1;
+                    return Flow::Continue(1);
                 }
             },
             None => None,
         };
         if op == StackOp::Push && !no_cd && slot.is_none() && args.next().is_some() {
             diagnostic!("{command}: too many arguments");
-            return 1;
+            return Flow::Continue(1);
         }
         if op == StackOp::List {
-            return self.show_stack(out, slot, long, vertical, numbered);
+            return Flow::Continue(self.show_stack(out, slot, long, vertical, numbered));
         }
-        let result = (|| -> io::Result<()> {
+        let result = (|| -> Result<(), DirectoryError> {
             if op == StackOp::Pop {
                 let i = slot.unwrap_or(0);
                 if self.dir_stack.is_empty() {
-                    return Err(io::Error::other("directory stack empty"));
+                    return Err(io::Error::other("directory stack empty").into());
                 }
                 if i == 0 {
                     if !no_cd {
@@ -372,21 +394,29 @@ impl Session {
                     let cwd = self
                         .stack_entry(0)
                         .ok_or_else(|| io::Error::other("cannot read current directory"))?;
-                    if !no_cd {
-                        if i == 0 {
-                            self.change_directory(Path::new(&cwd), self.physical, false, true)?;
+                    let result = if no_cd {
+                        Ok(())
+                    } else {
+                        let target = if i == 0 {
+                            std::borrow::Cow::Borrowed(cwd.as_str())
                         } else {
-                            let target = self.dir_stack[len - 1 - i].clone();
-                            self.change_directory(Path::new(&target), self.physical, false, true)?;
-                        }
-                    }
-                    if i != 0 {
-                        // The cwd is the last element in bottom-to-top order.
-                        // Commit only after chdir succeeds so every entry survives a failure.
+                            std::borrow::Cow::Owned(self.dir_stack[len - 1 - i].clone())
+                        };
+                        self.change_directory(
+                            Path::new(target.as_ref()),
+                            self.physical,
+                            false,
+                            true,
+                        )
+                    };
+                    // A binding can fail after chdir. The former cwd
+                    // still belongs in the stack, unlike a failed chdir.
+                    if i != 0 && matches!(result, Ok(()) | Err(DirectoryError::Binding(_))) {
                         self.dir_stack.push(cwd);
                         self.dir_stack.rotate_right(i);
                         self.dir_stack.pop();
                     }
+                    result?;
                 }
             } else if let Some(dir) = operand {
                 if no_cd {
@@ -414,19 +444,21 @@ impl Session {
                     .last()
                     .ok_or_else(|| io::Error::other("no other directory"))?
                     .clone();
-                self.change_directory(Path::new(&next), self.physical, false, true)?;
-                *self.dir_stack.last_mut().unwrap() = cwd;
+                let result = self.change_directory(Path::new(&next), self.physical, false, true);
+                if matches!(result, Ok(()) | Err(DirectoryError::Binding(_))) {
+                    *self.dir_stack.last_mut().unwrap() = cwd;
+                }
+                result?;
             }
             Ok(())
         })();
         if let Err(e) = result {
-            diagnostic!("{command}: {}", crate::builtins::os_message(&e));
-            return 1;
+            return e.report(command, 1);
         }
         if op == StackOp::Push && no_cd && (operand.is_none() || slot.is_some()) {
-            return 0;
+            return Flow::Continue(0);
         }
-        self.show_stack(out, None, false, false, false)
+        Flow::Continue(self.show_stack(out, None, false, false, false))
     }
 }
 
@@ -542,7 +574,7 @@ impl Session {
         write_path(&path, out)
     }
 
-    pub fn directory_builtin(&mut self, name: &str, args: &[String]) -> u8 {
+    pub fn directory_builtin(&mut self, name: &str, args: &[String]) -> Flow {
         let mut physical = self.physical;
         let mut require_pwd = false;
         let mut args = args;
@@ -554,7 +586,7 @@ impl Session {
                     'e' if name == "cd" => require_pwd = true,
                     _ => {
                         diagnostic!("{name}: unsupported option {opt}");
-                        return 2;
+                        return Flow::Continue(2);
                     }
                 }
             }
@@ -564,7 +596,7 @@ impl Session {
         } else {
             if args.len() > 1 {
                 diagnostic!("cd: too many arguments");
-                return 2;
+                return Flow::Continue(2);
             }
             // POSIX reserves status 1 for a successful physical chdir whose
             // new pathname could not be obtained. GNU mode uses its usual 1.
@@ -581,14 +613,14 @@ impl Session {
             };
             let Some(target) = target else {
                 diagnostic!("cd: {} not set", if previous { "OLDPWD" } else { "HOME" });
-                return change_failed;
+                return Flow::Continue(change_failed);
             };
             if target.is_empty() && arg == Some("") {
                 diagnostic!("cd: null directory");
-                return change_failed;
+                return Flow::Continue(change_failed);
             }
-            match self.try_change_directory(Path::new(&target), physical, previous, arg.is_some()) {
-                Ok(()) => return 0,
+            match self.change_directory(Path::new(&target), physical, previous, arg.is_some()) {
+                Ok(()) => return Flow::Continue(0),
                 Err(DirectoryError::NoPath(e)) => {
                     if require_pwd || !self.posix {
                         diagnostic!(
@@ -596,21 +628,18 @@ impl Session {
                             crate::builtins::os_message(&e)
                         );
                     }
-                    return u8::from(physical && require_pwd);
+                    return Flow::Continue(u8::from(physical && require_pwd));
                 }
-                Err(DirectoryError::Other(e)) => {
-                    diagnostic!("cd: {}", crate::builtins::os_message(&e));
-                    return change_failed;
-                }
+                Err(e) => return e.report("cd", change_failed),
             }
         };
-        result.map_or_else(
+        Flow::Continue(result.map_or_else(
             |e| {
                 diagnostic!("{name}: {}", crate::builtins::os_message(&e));
                 1
             },
             |()| 0,
-        )
+        ))
     }
 
     pub(crate) fn revisit_directory(&mut self, forward: bool) -> io::Result<bool> {
@@ -629,7 +658,8 @@ impl Session {
                     Rc::make_mut(visits).current = next;
                     let old_pwd = self.get("PWD");
                     self.hashes.directory_changed();
-                    self.finish_directory_change(cwd, old_pwd, false)?;
+                    self.finish_directory_change(cwd, old_pwd)
+                        .map_err(DirectoryError::into_io)?;
                     return Ok(true);
                 }
                 Err(e)
@@ -651,20 +681,7 @@ impl Session {
         Ok(false)
     }
 
-    pub(super) fn change_directory(
-        &mut self,
-        target: &Path,
-        physical: bool,
-        previous: bool,
-        explicit: bool,
-    ) -> io::Result<()> {
-        self.try_change_directory(target, physical, previous, explicit)
-            .map_err(|e| match e {
-                DirectoryError::NoPath(e) | DirectoryError::Other(e) => e,
-            })
-    }
-
-    fn try_change_directory(
+    fn change_directory(
         &mut self,
         target: &Path,
         physical: bool,
@@ -801,13 +818,25 @@ impl Session {
             if self.interactive && base.as_deref().ok() != Some(cwd.as_path()) {
                 Rc::make_mut(self.visits.get_or_insert_with(Rc::default)).record(base.ok(), &cwd);
             }
-            let result = self.finish_directory_change(cwd, old_pwd, print && !previous);
-            if previous {
-                print_path(requested)?;
+            // Output and variable assignments both follow a successful
+            // chdir. A write failure must not mask an arithmetic failure.
+            let written = if previous {
+                print_path(requested)
+            } else if print {
+                print_path(&cwd)
             } else if via_variable {
-                print_path(&candidate)?;
+                print_path(&candidate)
+            } else {
+                Ok(())
+            };
+            let result = self.finish_directory_change(cwd, old_pwd);
+            if let Err(e) = written {
+                if result.is_ok() {
+                    return Err(DirectoryError::Binding(e));
+                }
+                diagnostic!("cd: {}", crate::builtins::os_message(&e));
             }
-            return result.map_err(DirectoryError::Other);
+            return result;
         }
         Err(DirectoryError::Other(io::Error::new(
             error.kind(),
@@ -823,34 +852,82 @@ impl Session {
         &mut self,
         cwd: PathBuf,
         old_pwd: Option<String>,
-        print: bool,
-    ) -> io::Result<()> {
+    ) -> Result<(), DirectoryError> {
         self.logical_cwd = std::cell::OnceCell::from(cwd.clone());
-        let old_readonly = self.readonly("OLDPWD");
-        if !old_readonly {
-            if let Some(old) = old_pwd {
-                self.assign("OLDPWD", &old);
-            } else {
-                let old = self.variables.entry("OLDPWD".into()).or_default();
-                old.mark_assigned();
-                *old.scalar_mut() = None;
+        let path = cwd
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 directory"))?;
+        let old = self.bind_directory("OLDPWD", old_pwd.as_deref());
+        if matches!(old, Err(DirectoryError::Assignment(_))) {
+            return old;
+        }
+        let current = self.bind_directory("PWD", Some(path));
+        if current.is_err() {
+            if let Err(e) = old {
+                diagnostic!("{}", e.into_io());
             }
+            return current;
         }
-        let pwd_readonly = self.readonly("PWD");
-        self.assign(
-            "PWD",
-            cwd.to_str()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 directory"))?,
-        );
-        if print {
-            print_path(&cwd)?;
+        old
+    }
+
+    fn bind_directory(&mut self, name: &str, value: Option<&str>) -> Result<(), DirectoryError> {
+        if self.readonly(name) {
+            let target = self
+                .reference_name(name)
+                .unwrap_or(std::borrow::Cow::Borrowed(name));
+            return Err(DirectoryError::Binding(io::Error::other(format!(
+                "{target}: readonly variable"
+            ))));
         }
-        if old_readonly || pwd_readonly {
-            return Err(io::Error::other(if old_readonly {
-                "OLDPWD: readonly variable"
-            } else {
-                "PWD: readonly variable"
-            }));
+        if let Some(value) = value
+            && !self.is_nameref(name)
+            && !self.integer(name)
+        {
+            self.assign(name, value);
+            return Ok(());
+        }
+        let result = match value {
+            Some(value) => self.assign_shell_target(name, value),
+            None => self.clear_oldpwd(),
+        };
+        result.map_err(|error| {
+            let message = |reason| io::Error::other(format!("{name}: {reason}"));
+            match error {
+                TargetError::Binding(reason) => DirectoryError::Binding(message(reason)),
+                TargetError::Arithmetic(reason) => DirectoryError::Assignment(message(reason)),
+            }
+        })
+    }
+
+    // Bash binds a missing PWD as a null value. Preserve the destination's
+    // attributes, including an existing name reference and other elements.
+    fn clear_oldpwd(&mut self) -> Result<(), TargetError> {
+        let target = self.reference_name("OLDPWD")?;
+        let (base, index) = super::array::subscript(&target)
+            .map_or((target.as_ref(), None), |(base, expr)| (base, Some(expr)));
+        if self.integer(base) {
+            return self.assign_shell_target("OLDPWD", "0");
+        }
+        if self.is_associative(base) {
+            let key = self.stored_target_key(index.unwrap_or("0"))?;
+            self.remove_key(base, &key);
+        } else if let Some(expr) = index {
+            let n = crate::arithmetic::data_index(expr, self).map_err(TargetError::Arithmetic)?;
+            self.unset_element(base, self.relative_index(base, n)?);
+        } else if self
+            .variables
+            .get(base)
+            .is_some_and(|v| v.elements.is_some())
+        {
+            self.unset_element(base, 0);
+        } else {
+            let exported = self.is_exported(base);
+            let old = self.variables.entry(base.into()).or_default();
+            old.exported = exported;
+            old.mark_assigned();
+            *old.scalar_mut() = None;
+            self.refresh_binding_setting(base);
         }
         Ok(())
     }

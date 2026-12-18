@@ -38,6 +38,7 @@ Bash の構文と動作を Rust で一から実装しました。[CI](.github/wo
 | yash | POSIX シェル（`sh`） | 11,034 / 11,079 件合格（99.6%） |
 | Oils | 拡張パターン照合（`extglob-match`） | 全 29 件合格 |
 | bensch | 対話操作（`posix_core`） | 全 119 件合格 |
+| [Pnut](docs/compatibility.md#pnut) | シェルで動く C コンパイラ | 自己コンパイルの出力がバイト単位で一致 |
 | brainbash | Bash 製の Brainfuck 処理系 | 無改変で `A` を出力 |
 
 [テスト全体の結果](docs/compatibility.md#external-results) · [Bash との違い](docs/compatibility.md#intentional-differences)
@@ -61,6 +62,12 @@ Apple M1 での再測定では、[25 項目中 22 項目](docs/benchmarks.md#sca
 | 履歴なし | 1,184 KiB | 2,736 KiB |
 | 保存した履歴 5 万件 | 2,400 KiB | 7,024 KiB |
 | 補完候補 2 万件の一覧を 3 回開閉した後 | 2,528 KiB | 4,240 KiB |
+
+## 謝辞
+
+スクリプトの動作は [GNU Bash](https://www.gnu.org/software/bash/) をお手本に、対話補完は [fish](https://fishshell.com/) に学びました。[ksh93](https://github.com/ksh93/ksh) からは、[サブシェルで不要なプロセス生成を省く設計](docs/ksh93.md#ja)を学びました。
+
+候補の絞り込みには [fzf](https://github.com/junegunn/fzf)、差分描画には [Neovim](https://neovim.io/)、文字列の検索や分割には [ripgrep](https://github.com/BurntSushi/ripgrep) と [Align](https://github.com/sanohiro/align) を参考にしました。各プロジェクトを支える皆さんに感謝します。
 
 ## ライセンス
 

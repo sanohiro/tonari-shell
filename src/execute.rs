@@ -391,12 +391,17 @@ fn at_enclosing_depth<T>(
 
 // Expansions that can read stdin or observe the stage PID must run after pipe
 // installation. In particular, `printf x | echo "$(cat)"` consumes that pipe.
-fn start_raw(
-    mut raw: SimpleCommand<Word>,
+#[derive(Default)]
+struct StagePipes<'a> {
     input: Option<OwnedFd>,
     output: Option<OwnedFd>,
-    next_reader: Option<&OwnedFd>,
+    next_reader: Option<&'a OwnedFd>,
     live_writer: bool,
+}
+
+fn start_raw(
+    mut raw: SimpleCommand<Word>,
+    pipes: StagePipes<'_>,
     last_status: u8,
     session: &mut Session,
     launch: crate::jobs::Launch,
@@ -429,22 +434,19 @@ fn start_raw(
         || raw.words.iter().any(|w| stage_expansion(w, session));
     if !observable {
         return match prepare(raw, session, last_status, CommandContext::Pipeline) {
-            Ok(mut cmd) => start(
-                &mut cmd,
-                input,
-                output,
-                next_reader,
-                live_writer,
-                last_status,
-                session,
-                launch,
-            ),
+            Ok(mut cmd) => start(&mut cmd, pipes, last_status, session, launch),
             Err(e) => {
                 diagnostic!("{e}");
                 Ok(Stage::Status(e.status))
             }
         };
     }
+    let StagePipes {
+        input,
+        output,
+        next_reader,
+        ..
+    } = pipes;
     let setup = connect_pipe(input.as_ref(), output.as_ref(), next_reader);
     if !launch.background {
         session.jobs.refresh_snapshot(&mut session.traps);
@@ -526,10 +528,12 @@ fn parent_reports_exec_error(session: &Session) -> bool {
 
 fn start(
     cmd: &mut PreparedCommand,
-    input: Option<OwnedFd>,
-    output: Option<OwnedFd>,
-    next_reader: Option<&OwnedFd>,
-    live_writer: bool,
+    StagePipes {
+        input,
+        output,
+        next_reader,
+        live_writer,
+    }: StagePipes<'_>,
     last_status: u8,
     session: &mut Session,
     launch: crate::jobs::Launch,
@@ -882,10 +886,11 @@ pub(super) fn capture_external(
     session.subshell_depth += 1;
     let stage = start(
         &mut cmd,
-        input,
-        Some(writer),
-        None,
-        false,
+        StagePipes {
+            input,
+            output: Some(writer),
+            ..Default::default()
+        },
         last,
         session,
         Default::default(),
@@ -1357,10 +1362,7 @@ fn run_external(
                             return Ok(Flow::Continue(code));
                         }
                         let writes_null = |r: &Redirect| {
-                            matches!(
-                                r.target,
-                                Target::Write | Target::Clobber | Target::Append
-                            )
+                            matches!(r.target, Target::Write | Target::Clobber | Target::Append)
                         };
                         let null_discard = matches!(
                             cmd.redirects.as_slice(),
@@ -1426,7 +1428,7 @@ fn run_external(
             },
         ));
     }
-    let stage = start(cmd, None, None, None, false, last_status, session, launch)?;
+    let stage = start(cmd, StagePipes::default(), last_status, session, launch)?;
     let status = match stage {
         Stage::Child(pid) | Stage::GroupedChild(pid) if launch.group.is_some() => {
             stage.join_group(&mut launch);
@@ -1593,10 +1595,7 @@ pub(crate) fn run_array_assignment(
                 if value.len() <= bytes.len() {
                     let len = value.len();
                     bytes[..len].copy_from_slice(value.as_bytes());
-                    session.push_existing_indexed(
-                        base,
-                        std::str::from_utf8(&bytes[..len]).unwrap(),
-                    )
+                    session.push_existing_indexed(base, std::str::from_utf8(&bytes[..len]).unwrap())
                 } else {
                     let owned = value.to_owned();
                     session.push_existing_indexed(base, &owned)
@@ -1675,7 +1674,8 @@ fn expand_simple_key<'a>(
     if raw.is_empty() || raw.contains(['\\', '`', '[', ']']) {
         return None;
     }
-    if allow_quotes && let Some(quoted) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+    if allow_quotes && let Some(quoted) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
+    {
         return (!quoted.contains('\'') && !quoted.is_empty()).then_some(quoted);
     }
     let body = if allow_quotes
@@ -1841,26 +1841,15 @@ fn resolve_simple_rhs<'s>(
             if sub.is_empty() || matches!(sub, "@" | "*") || !crate::word::is_identifier(base) {
                 return None;
             }
-            if let Some(k) = expand_simple_key(session, sub, key_buf, false)
-                && let Some(found) = session.stored_assoc_element(base, k)
-            {
-                return match found {
+            if let Some(map) = session.stored_assoc(base) {
+                let key = expand_simple_key(session, sub, key_buf, false)?;
+                return match map.get(key) {
                     Some(v) => Some(v),
                     None if !session.nounset => Some(""),
                     None => None,
                 };
             }
-            let index = crate::Session::plain_decimal(sub).or_else(|| {
-                let var = sub
-                    .strip_prefix("${")
-                    .and_then(|s| s.strip_suffix('}'))
-                    .or_else(|| sub.strip_prefix('$'))
-                    .unwrap_or(sub);
-                crate::word::is_identifier(var)
-                    .then(|| session.referenced_scalar(var))
-                    .flatten()
-                    .and_then(crate::Session::plain_decimal)
-            })?;
+            let index = crate::arithmetic::simple_index(session, sub)?;
             match session.stored_indexed_element(base, index)? {
                 Some(v) => Some(v),
                 None if !session.nounset => Some(""),
@@ -1940,8 +1929,8 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
     {
         let mut lhs_buf = [0u8; 128];
         let mut rhs_key_buf = [0u8; 128];
-        if let Some(assoc_key) = expand_simple_key(session, sub, &mut lhs_buf, true)
-            && session.stored_assoc_element(base, assoc_key).is_some()
+        if session.stored_assoc(base).is_some()
+            && let Some(assoc_key) = expand_simple_key(session, sub, &mut lhs_buf, true)
             && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)
         {
             let mut val_buf = [0u8; 128];
@@ -1957,33 +1946,20 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
             let owned = value.to_owned();
             return session.assign_existing_assoc(base, assoc_key, &owned);
         }
-        let index = crate::Session::plain_decimal(sub).or_else(|| {
-            let name = sub
-                .strip_prefix("${")
-                .and_then(|s| s.strip_suffix('}'))
-                .or_else(|| sub.strip_prefix('$'))
-                .unwrap_or(sub);
-            crate::word::is_identifier(name)
-                .then(|| session.referenced_scalar(name))
-                .flatten()
-                .and_then(crate::Session::plain_decimal)
-        });
+        let index = crate::arithmetic::simple_index(session, sub);
         if let Some(index) = index
             && index >= 0
             && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)
         {
             let mut bytes = [0; 128];
-            if value.len() <= bytes.len() {
+            let staged = if value.len() <= bytes.len() {
                 let len = value.len();
                 bytes[..len].copy_from_slice(value.as_bytes());
-                return session.assign_existing_indexed(
-                    base,
-                    index,
-                    std::str::from_utf8(&bytes[..len]).unwrap(),
-                );
-            }
-            let owned = value.to_owned();
-            return session.assign_existing_indexed(base, index, &owned);
+                std::borrow::Cow::Borrowed(std::str::from_utf8(&bytes[..len]).unwrap())
+            } else {
+                std::borrow::Cow::Owned(value.to_owned())
+            };
+            return session.assign_existing_indexed(base, index, staged);
         }
         return false;
     }
@@ -1999,7 +1975,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
         match parts {
             [Part::Arithmetic { expression, .. }] => {
                 if let Some(Ok(n)) = expression.compiled(session, false) {
-                    return session.assign_existing_literal(key, itoa::Buffer::new().format(n));
+                    return session.assign_existing_number(key, n);
                 }
             }
             [Part::Parameter { name, .. } | Part::BraceParameter(name)]
@@ -2012,7 +1988,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
                 if name.starts_with('#') =>
             {
                 if let Some(n) = session.stored_char_count(&name[1..], true) {
-                    return session.assign_existing_literal(key, itoa::Buffer::new().format(n));
+                    return session.assign_existing_number(key, n as i64);
                 }
             }
             [
@@ -2050,7 +2026,13 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
                             && !needle.is_empty()
                             && let Some(rep) = plain_word_text(replacement)
                             && !rep.contains(['&', '\\'])
-                            && session.assign_existing_replace(key, &modify.name, needle, rep, *mode)
+                            && session.assign_existing_replace(
+                                key,
+                                &modify.name,
+                                needle,
+                                rep,
+                                *mode,
+                            )
                         {
                             return true;
                         }
@@ -2095,8 +2077,7 @@ pub(crate) fn run_simple_words(
             && (!session.functions.contains_key(":") || session.posix)
             && let Word::Expanded(parts) = arg
             && let [crate::word::Part::Arithmetic { expression, quoted }] = parts.as_slice()
-            && (*quoted || session.ifs().as_ref() == crate::word::DEFAULT_IFS)
-            && let Some(Ok(n)) = expression.compiled(session, true)
+            && let Some(n) = expression.colon_argument(session, *quoted)
         {
             crate::session::copy_text(
                 session.last_argument.get_or_insert_with(String::new),
@@ -2270,10 +2251,12 @@ pub fn run_pipeline(
             };
             start_raw(
                 raw,
-                incoming,
-                output,
-                input.as_ref(),
-                stages.last().is_some_and(|stage| stage.pid().is_some()),
+                StagePipes {
+                    input: incoming,
+                    output,
+                    next_reader: input.as_ref(),
+                    live_writer: stages.last().is_some_and(|stage| stage.pid().is_some()),
+                },
                 last_status,
                 session,
                 launch,

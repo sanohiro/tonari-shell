@@ -255,7 +255,12 @@ fn match_text(search: &mut Search, value: &str, pos: usize, text: &str) -> Optio
     }
 }
 
-fn subsumed_by_earliest_start(atoms: &[Atom]) -> bool {
+fn subsumed_by_earliest_start(mut atoms: &[Atom]) -> bool {
+    // Outside pathname matching, consuming the same number of '?' units
+    // preserves the order of starts. The following star spans every later one.
+    while let [Atom::Any, rest @ ..] = atoms {
+        atoms = rest;
+    }
     match atoms {
         [Atom::Star, rest @ ..] => !matches!(rest.first(), Some(Atom::Group(b'!', _))),
         [Atom::Group(b'@', alternatives), ..] => {
@@ -279,6 +284,34 @@ fn repeat_ends(
     empty: bool,
     out: &mut Vec<usize>,
 ) {
+    // A deterministic run reaches each boundary once, already in order.
+    if let [start] = starts
+        && let Some(run) = deterministic_run(options, true)
+    {
+        let mut pos = *start;
+        if empty {
+            out.push(pos);
+        }
+        let cache_ascii = !super::glob_locale::collated_ranges();
+        loop {
+            let next = match run {
+                Run::Character(_) if period && pos == 0 => None,
+                Run::Character(_) => {
+                    search.truncated |= pos == value.len();
+                    run.advance(value, pos, cache_ascii, search.pathname)
+                }
+                Run::Literals(branches) => branches.iter().find_map(|seq| {
+                    let Atom::Text(text) = &seq[0] else {
+                        unreachable!()
+                    };
+                    match_text(search, value, pos, text)
+                }),
+            };
+            let Some(end) = next else { return };
+            out.push(end);
+            pos = end;
+        }
+    }
     let mut visited = vec![0u8; value.len() - starts[0] + 1];
     let mut frontier = starts.to_vec();
     let mut next_frontier = Vec::new();
@@ -297,11 +330,7 @@ fn repeat_ends(
             *entry = 3;
         };
         for branch in options {
-            if !first_wave
-                && !search.pathname
-                && !period
-                && subsumed_by_earliest_start(branch)
-            {
+            if !first_wave && !search.pathname && !period && subsumed_by_earliest_start(branch) {
                 continue;
             }
             match branch.as_slice() {
@@ -337,13 +366,8 @@ fn repeat_ends(
                         if i == value.len() {
                             search.truncated = true;
                         } else if (!period || i != 0)
-                            && let Some(end) = one_character_in_range(
-                                a,
-                                value,
-                                i,
-                                cache_ascii,
-                                search.pathname,
-                            )
+                            && let Some(end) =
+                                one_character_in_range(a, value, i, cache_ascii, search.pathname)
                         {
                             reach(end);
                         }
@@ -482,33 +506,6 @@ fn endings_from(
                     break;
                 }
                 Atom::Group(op, alternatives) => {
-                    if let [sequence] = alternatives.as_slice()
-                        && let [unit @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))] =
-                            sequence.as_slice()
-                        && points.len() == 1
-                        && matches!(op, b'+' | b'*')
-                    {
-                        if *op == b'*' {
-                            next.push(pos);
-                        }
-                        if !period || pos != 0 {
-                            let mut previous = pos;
-                            while let Some(end) = one_character_in_range(
-                                unit,
-                                value,
-                                previous,
-                                !super::glob_locale::collated_ranges(),
-                                search.pathname,
-                            ) {
-                                next.push(end);
-                                previous = end;
-                            }
-                            if previous == value.len() {
-                                search.truncated = true;
-                            }
-                        }
-                        continue;
-                    }
                     if *op == b'!' {
                         search.truncated = true;
                         // The first start reaches every boundary except its
@@ -629,19 +626,83 @@ fn endings_from(
     points
 }
 
-// If there is only one variable-width run, the literals on either side can
-// determine its boundaries without constructing a list of alternatives.
-fn unit_run(atom: &Atom) -> Option<(&Atom, bool)> {
+// With a single possible end per step, matching needs only a cursor.
+// Equal-width literals can share the same loop as single-character units.
+enum Run<'a> {
+    Character(&'a Atom),
+    Literals(&'a [Vec<Atom>]),
+}
+
+impl Run<'_> {
+    fn advance(&self, value: &str, pos: usize, cache_ascii: bool, pathname: bool) -> Option<usize> {
+        match self {
+            Self::Character(unit) => {
+                one_character_in_range(unit, value, pos, cache_ascii, pathname)
+            }
+            Self::Literals(options) => options.iter().find_map(|seq| match &seq[0] {
+                Atom::Text(s) if value[pos..].starts_with(&**s) => Some(pos + s.len()),
+                _ => None,
+            }),
+        }
+    }
+}
+
+fn strip_last_literal<'v>(options: &[Vec<Atom>], value: &'v str) -> Option<&'v str> {
+    options.iter().find_map(|seq| match &seq[0] {
+        Atom::Text(s) => value.strip_suffix(&**s),
+        _ => None,
+    })
+}
+
+fn unit_run(atom: &Atom, prefix: bool) -> Option<(Run<'_>, bool)> {
     let Atom::Group(op @ (b'+' | b'*'), alternatives) = atom else {
         return None;
     };
-    let [sequence] = alternatives.as_slice() else {
-        return None;
-    };
-    let [unit @ (Atom::Any | Atom::Class(..))] = sequence.as_slice() else {
-        return None;
-    };
-    Some((unit, *op == b'*'))
+    Some((deterministic_run(alternatives, prefix)?, *op == b'*'))
+}
+
+// Different lengths are safe when the edge being consumed determines
+// a unique length. Bound pairwise work for large mixed-width unions.
+fn unambiguous_literals(options: &[Vec<Atom>], prefix: bool) -> bool {
+    if options.len() > 8 {
+        return false;
+    }
+    options.iter().all(|seq| {
+        let [Atom::Text(text)] = seq.as_slice() else {
+            return false;
+        };
+        !text.is_empty()
+            && options.iter().all(|other| {
+                let [Atom::Text(s)] = other.as_slice() else {
+                    return false;
+                };
+                s.len() <= text.len()
+                    || if prefix {
+                        !s.starts_with(&**text)
+                    } else {
+                        !s.ends_with(&**text)
+                    }
+            })
+    })
+}
+
+fn deterministic_run(alternatives: &[Vec<Atom>], prefix: bool) -> Option<Run<'_>> {
+    Some(match alternatives.first()?.as_slice() {
+        [unit @ (Atom::Any | Atom::Class(..) | Atom::CharacterClass(_))]
+            if alternatives.len() == 1 =>
+        {
+            Run::Character(unit)
+        }
+        [Atom::Text(text)]
+            if !text.is_empty()
+                && (alternatives.iter().skip(1).all(
+                    |seq| matches!(seq.as_slice(), [Atom::Text(s)] if s.len() == text.len()),
+                ) || unambiguous_literals(alternatives, prefix)) =>
+        {
+            Run::Literals(alternatives)
+        }
+        _ => return None,
+    })
 }
 
 fn literal_edge<'v>(atom: &Atom, value: &'v str, prefix: bool) -> Result<Option<&'v str>, ()> {
@@ -783,7 +844,9 @@ impl Pattern {
             let op = &text.as_bytes()[..2];
             let wrappers = text
                 .as_bytes()
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .take_while(|s| *s == op)
                 .count();
             let closing = text
@@ -810,7 +873,7 @@ impl Pattern {
             .filter(|(_, atom)| !matches!(atom, Atom::Text(_) | Atom::Choice(_)));
         let single_run = variable
             .next()
-            .and_then(|(i, atom)| unit_run(atom).map(|_| i))
+            .and_then(|(i, atom)| unit_run(atom, true).map(|_| i))
             .filter(|_| variable.next().is_none());
         fn independent(atoms: &[Atom]) -> bool {
             atoms.iter().enumerate().all(|(i, atom)| match atom {
@@ -850,17 +913,17 @@ impl Pattern {
             };
             rest = next;
         }
-        let (unit, empty) = unit_run(&self.atoms[i])?;
+        let (unit, empty) = unit_run(&self.atoms[i], true)?;
         if rest.is_empty() {
             return Some(empty);
         }
-        if at_start && period {
+        if at_start && period && matches!(unit, Run::Character(_)) {
             return Some(false);
         }
         let mut pos = 0;
         let cache_ascii = !super::glob_locale::collated_ranges();
         while pos < rest.len() {
-            let Some(end) = one_character_in_range(unit, rest, pos, cache_ascii, PATHNAME) else {
+            let Some(end) = unit.advance(rest, pos, cache_ascii, PATHNAME) else {
                 return Some(false);
             };
             pos = end;
@@ -930,47 +993,39 @@ impl Pattern {
         })
     }
 
-    fn repeated_prefix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
+    // Walk unambiguous literal alternatives backwards. Every step has
+    // one possible start, even if more than one branch matches.
+    pub(crate) fn repeated_suffix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
         let [atom] = self.atoms.as_slice() else {
             return None;
         };
-        let Atom::Group(op @ (b'+' | b'*'), alternatives) = atom else {
+        let (Run::Literals(options), empty) = unit_run(atom, false)? else {
             return None;
         };
-        let empty = *op == b'*';
-        let unit = unit_run(atom).map(|(unit, _)| unit);
-        // Equal-width literal alternatives cannot overlap at different end
-        // offsets. A greedy run is therefore also the longest possible one.
-        let literal_width = |seq: &Vec<Atom>| match seq.as_slice() {
-            [Atom::Text(s)] if !s.is_empty() => Some(s.len()),
-            _ => None,
-        };
-        if unit.is_none() {
-            let width = literal_width(alternatives.first()?)?;
-            if !alternatives
-                .iter()
-                .all(|seq| literal_width(seq) == Some(width))
-            {
-                return None;
+        let mut rest = value;
+        if longest || !empty {
+            while let Some(before) = strip_last_literal(options, rest) {
+                rest = before;
+                if !longest {
+                    break;
+                }
             }
         }
-        let cache_ascii = !super::glob_locale::collated_ranges();
-        let advance = |pos| {
-            if let Some(unit) = unit {
-                one_character_in_range(unit, value, pos, cache_ascii, false)
-            } else {
-                alternatives.iter().find_map(|seq| match &seq[0] {
-                    Atom::Text(s) if value[pos..].starts_with(&**s) => Some(pos + s.len()),
-                    _ => None,
-                })
-            }
+        Some((empty || rest.len() < value.len()).then_some(rest.len()))
+    }
+
+    pub(crate) fn repeated_prefix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
+        let [atom] = self.atoms.as_slice() else {
+            return None;
         };
+        let (unit, empty) = unit_run(atom, true)?;
+        let cache_ascii = !super::glob_locale::collated_ranges();
         Some(super::localized(|| {
             if !longest && empty {
                 return Some(0);
             }
             let mut end = 0;
-            while let Some(next) = advance(end) {
+            while let Some(next) = unit.advance(value, end, cache_ascii, false) {
                 end = next;
                 if !longest {
                     break;
@@ -982,6 +1037,36 @@ impl Pattern {
 
     pub(crate) fn accepts(&self, value: &str, period: bool) -> bool {
         super::localized(|| self.matches_in_locale::<false>(value, period))
+    }
+
+    // In a string match the star absorbs any remaining repetitions.
+    // Taking the shortest edge leaves the most room for the opposite edge.
+    fn star_edge<'v, const PATHNAME: bool>(
+        atom: &Atom,
+        value: &'v str,
+        prefix: bool,
+        period: bool,
+    ) -> Result<Option<&'v str>, ()> {
+        if !PATHNAME
+            && !period
+            && let Some((unit, empty)) = unit_run(atom, prefix)
+        {
+            if empty {
+                return Ok(Some(value));
+            }
+            if prefix {
+                return Ok(unit
+                    .advance(value, 0, false, false)
+                    .map(|end| &value[end..]));
+            }
+            return Ok(match unit {
+                Run::Character(a) => value.char_indices().next_back().and_then(|(pos, _)| {
+                    one_character_in_range(a, value, pos, false, false).map(|_| &value[..pos])
+                }),
+                Run::Literals(options) => strip_last_literal(options, value),
+            });
+        }
+        literal_edge(atom, value, prefix)
     }
 
     // The star consumes the gap between literal edges. Bash also lets a final
@@ -997,7 +1082,7 @@ impl Pattern {
         };
         let mut gap = value;
         if let Some(head) = head {
-            let Some(rest) = literal_edge(head, gap, true).ok()? else {
+            let Some(rest) = Self::star_edge::<PATHNAME>(head, gap, true, period).ok()? else {
                 return Some(false);
             };
             gap = rest;
@@ -1006,7 +1091,7 @@ impl Pattern {
             return Some(false);
         }
         if let Some(tail) = tail {
-            let Some(rest) = literal_edge(tail, gap, false).ok()? else {
+            let Some(rest) = Self::star_edge::<PATHNAME>(tail, gap, false, period).ok()? else {
                 return Some(false);
             };
             return Some(!PATHNAME || !rest.contains('/'));

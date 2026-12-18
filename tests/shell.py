@@ -304,6 +304,284 @@ v=; f yes
             result = self.command(sh, "PATH=bin:.; exec p")
             self.assertEqual((result.returncode, result.stdout), (0, b"from-local\n"))
 
+    def test_repeated_decimal_assignments_and_steps(self):
+        self.compare("""declare -i n=1; v=abc
+for i in 1 2 3; do n=$((n+2)); n+=${#v}; done
+echo "$n"; declare +i n; n+=$((4)); echo "$n"
+for n in 0 -1 010 '1+2' 9223372036854775807; do
+    ((++n)); echo "$?:$n"; ((n--)); echo "$?:$n"
+done""", 0, b"16\n164\n0:1\n0:0\n1:0\n1:-1\n0:9\n0:8\n0:4\n0:3\n"
+              b"0:-9223372036854775808\n0:9223372036854775807\n")
+        self.compare("""for x in 2 -4 010 '2+3' '2*3'; do
+    n=$(($x+1)); echo "$n:$(( $x * 2 )):$(($x*2))"
+done
+for ((i=010;i<12;i++)); do echo "$i"; done
+for ((i=3;i>0;--i)); do echo "$i"; done""",
+                     0, b"3:4:4\n-3:-8:-8\n9:16:16\n6:8:8\n7:12:12\n8\n9\n10\n11\n3\n2\n1\n")
+
+    def test_decimal_steps_observe_live_pipeline_status(self):
+        self.compare("""unset PIPESTATUS; PIPESTATUS=7; n=0
+for i in 1 2 3 4; do
+    false | true; n=$(($PIPESTATUS+1)); echo "$n"
+    false; ((--PIPESTATUS)); echo $?
+    false; : $(($PIPESTATUS+1)); echo "$_"
+done""", 0, b"2\n1\n2\n" * 4)
+
+    def test_prepared_read_keeps_signal_and_temporary_ifs(self):
+        (self.cwd / "rows").write_text("1:a\n2:b\n3:c\n4:d\n5:e")
+        self.compare(r"""
+IFS=,
+trap 'IFS=+' USR1
+while IFS=: read -r k v; do
+    if [[ $k == 3 ]]; then kill -USR1 "$$"; fi
+    echo "$k$IFS$v"
+done < rows
+echo "$k$IFS$v"
+""", 0, b"1,a\n2,b\n3+c\n4+d\n5+e\n")
+
+    def test_capture_predicates_see_the_pipe(self):
+        (self.cwd / "alias").symlink_to("/dev/fd/1")
+        self.compare(r"""
+echo "$(test -f alias && echo file || echo other)" > out
+cat out
+cd /dev
+exec 3>&1 1>&-
+v=$([ -e fd/1 ] && echo yes || echo no)
+echo "$v" >&3
+""", 0, b"other\nyes\n")
+
+    def test_capture_direct_entries(self):
+        (self.cwd / "data").write_bytes(b"x")
+        (self.cwd / "symlink").symlink_to("data")
+        self.compare(r"""
+echo "$(test -d . && [ -f data ] && test -s data && echo ok)"
+echo "$(test -L symlink && test -f symlink && echo linked)"
+echo "$(test -e missing && echo bad || echo absent)"
+""", 0, b"ok\nlinked\nabsent\n")
+
+    def test_isolated_pwd_list(self):
+        self.compare(r"""
+a=outer
+dir=$(pwd -P)
+out=$(a=inner; echo "$a"; pwd -P && pwd -L)
+test "$out" = "inner
+$dir
+$PWD" && echo "$a"
+out=$(pwd; echo "$BASH_SUBSHELL")
+test "$out" = "$PWD
+1" && echo once
+pwd() { echo custom; }
+echo "$(echo first; pwd)"
+""", 0, b"outer\nonce\nfirst\ncustom\n")
+
+    def test_joined_loop_fields(self):
+        self.compare(r"""
+dir='a *'; file=old
+for i in 1 2 3 4 5 6; do
+    printf '<%s>' "$dir/$i" "$i" "$i" "$i" "$i" "$i" "$i" "$i" "$file" end
+    case $i in
+        3) unset file ;;
+        4) file='?' ;;
+        5) file=(new other) ;;
+    esac
+done""", 0, b"".join(f"<a */{i}>".encode() + f"<{i}>".encode() * 7 + f"<{v}><end>".encode()
+                     for i, v in enumerate(("old", "old", "old", "", "?", "new"), 1)))
+
+    def test_repetition_distinguishes_ambiguous_edges(self):
+        self.compare(r"""
+shopt -s extglob
+v=abcabc
+echo "${v#+(ab|c)}:${v##+(ab|c)}:${v%+(ab|c)}:${v%%+(ab|c)}"
+v=ab
+echo "${v#+(a|ab)}:${v##+(a|ab)}:${v%+(b|ab)}:${v%%+(b|ab)}"
+[[ ab == +(a|ab) && ab == +(b|ab) ]] && echo overlap
+[[ a == +(ab|c) ]] || echo partial
+[[ abcdab == +(ab|c)*+(ab|c) ]] && echo gap
+[[ ab == +(ab|c)*+(ab|c) ]] || echo short
+[[ 日本a日本 == +(日本|a) ]] && echo wide
+[[ '' == +(|x) ]] && echo nullable
+""", 0, b"cabc::abcab:\nb::a:\noverlap\npartial\ngap\nshort\nwide\nnullable\n", minimum=5)
+
+    def test_long_repeated_literal_trims_and_replacements(self):
+        self.compare(r"""
+shopt -s extglob
+printf -v x '%0300d' 0
+v=${x}c00
+echo "${v/%+(00|11)/<&>}" "${v%%+(0|10)}" "${v/%+(0|10)/X}"
+echo "${v/%*(11|22)/X}" "${v//+(00|11)c/Y}"
+v=${x}あ日本あ
+echo "${v/%+(日本|あ)/Z}" "${v%%+(本|日本|あ)}"
+""", 0, b"0" * 300 + b"c<00> " + b"0" * 300 + b"c " + b"0" * 300 + b"cX\n"
+         + b"0" * 300 + b"c00X Y00\n" + b"0" * 300 + b"Z " + b"0" * 300 + b"\n",
+                     minimum=(5, 3))
+
+    def test_long_prepared_last_argument_is_refreshed(self):
+        self.compare(r"""
+printf -v v '%08192d' 0
+a=("${v}A" "${v}B" '' 'a *')
+for ((i=0;i<4;i++)); do
+    : unused "${a[i]}"
+    printf '%s:%s\n' "${#_}" "${_: -1}"
+done
+for ((i=0;i<2;i++)); do
+    : "$v"
+    echo "${#_}"
+    v=small
+done
+""", 0, b"8193:A\n8193:B\n0:\n3:*\n8192\n5\n", minimum=5)
+
+    def test_long_indexed_array_values_keep_independent_storage(self):
+        self.compare(r"""
+printf -v x '%04096d' 0
+b=("$x" "${x}b")
+a=(one two)
+for ((i=0;i<4;i++)); do a[i%2]=${b[i%2]}; done
+a[90000]=${a[1]}
+a[1]=new
+echo "${#a[0]}:${a[1]}:${#a[90000]}:${a[90000]: -1}"
+""", 0, b"4096:new:4097:b\n", minimum=5)
+
+    def test_extglob_star_has_room_for_both_edges(self):
+        self.compare(r"""
+for v in ab abcd abZZcd cdab a abcdx; do
+    [[ $v == +(ab|cd)*+(ab|cd) ]] && echo "both:$v"
+    [[ $v == +(ab|cd)*ab ]] && echo "end:$v"
+    [[ $v == ab*+(cd) ]] && echo "tail:$v"
+done
+[[ '' == *(ab)**(cd) ]] && echo empty
+[[ 3 == +([0-9])*+([0-9]) ]] || echo short
+[[ 3xx5 == +([0-9])*+([0-9]) ]] && echo digits
+""", 0, b"both:abcd\ntail:abcd\nboth:abZZcd\ntail:abZZcd\nboth:cdab\nend:cdab\n"
+              b"empty\nshort\ndigits\n", minimum=5)
+
+    def test_repetition_before_wildcards(self):
+        self.compare(r"""
+for v in abcd3 ab3 cd4 abcd 3; do
+    [[ $v == +(ab|cd)[0-9] ]] && echo "+$v"
+    [[ $v == *(ab|cd)? ]] && echo "*$v"
+done
+for v in a aaa aaaz xaaz z azzz; do
+    [[ $v == +(??*z|a) ]] && echo "$v"
+done
+shopt -s extglob
+v=abcdabcdabcdab9tail
+echo "${v#+(ab|cd)[0-9]}"
+""", 0, b"+abcd3\n*abcd3\n+ab3\n*ab3\n+cd4\n*cd4\n*3\na\naaa\naaaz\nxaaz\nazzz\ntail\n", minimum=5)
+
+    def test_isolated_builtin_lists(self):
+        self.compare(r"""
+v=outer
+(v=ok; test -n "$v" && [ -d . ]) && echo "$v"
+out=$(v=one; b=two; v=three; printf '%s/' "$v" "$b"; false && echo bad || echo ok)
+echo "$out:$v:${b-unset}"
+(test -f missing && echo bad || exit 7)
+echo "$?"
+echo "$(false && echo skipped || true && echo yes)"
+echo "$(test -d . && echo present || echo missing)"
+echo "$(v=child; echo "$v"; echo "$BASH_SUBSHELL"):$v"
+test() { echo override; }
+(test -f missing)
+""", 0, b"outer\nthree/two/ok:outer:unset\n7\nyes\npresent\nchild\n1:outer\noverride\n")
+        self.compare("set -e; (test -f missing; echo bad); echo bad", 1, b"")
+        self.compare("set -e; (false && echo bad; true); echo ok", 0, b"ok\n")
+
+    def test_status_subshell_observes_errexit_and_traps(self):
+        self.compare("set -e; trap ':' TERM; v=old; (v=new; true); echo \"$v\"; "
+                     "(false; true); echo bad", 1, b"old\n")
+        self.compare("set -e; trap ':' TERM; if (false; true); then echo ok; fi; "
+                     "(false) || echo $?", 0, b"ok\n1\n")
+        for shell in self.shells_for(5):
+            for script, expected in [
+                ("n=0; trap '((++n))' CHLD; (true); echo \"$n\"", b"1\n"),
+                ("set -ET; trap 'echo caught:$?:$BASH_SUBSHELL' ERR; (false); echo after",
+                 b"caught:1:1\ncaught:1:0\nafter\n"),
+            ]:
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+
+    def test_loop_argument_transformations(self):
+        self.compare(r"""
+root='dir name/'
+mode=
+for i in 1 2 3 4 5; do
+    file="dir/x$i"
+    printf '<%s|%s|%s|%s>' "${root%/}" "${file##*/}" "${file:4:1}" "${mode:-auto}"
+    if (( i == 3 )); then root=/; mode='*'; fi
+    if (( i == 4 )); then unset root mode; fi
+done""", 0, b"<dir name|x1|x|auto><dir name|x2|x|auto><dir name|x3|x|auto>"
+              b"<|x4|x|*><|x5|x|auto>")
+        self.compare(r"""
+a=first/; b=second/; declare -n ref=a
+for i in 1 2 3 4 5; do
+    printf '<%s>' "${ref%/}"
+    if ((i==3)); then declare -n ref=b; fi
+    if ((i==4)); then printf() { echo "fn:$1:$2"; }; fi
+done""", 0, b"<first><first><first><second>fn:<%s>:second\n", minimum=5)
+        self.compare(r"""
+printf -v v '%0300d' 1
+for i in 1 2 3 4 5; do
+    : "$i" $v end
+    echo "$_"
+    if ((i==3)); then v="$v x"; fi
+    if ((i==4)); then v=''; fi
+done""", 0, b"end\n" * 5)
+
+    def test_loop_quoted_trim_does_not_consult_indirect_ifs(self):
+        self.compare(r"""
+a=(: :)
+declare -n IFS='a[RANDOM%2]'
+v=ok
+RANDOM=12
+expected=$RANDOM
+RANDOM=12
+for i in 1 2 3 4; do printf '%s' "${v%k}"; done
+[[ $RANDOM == "$expected" ]] && echo ok
+""", 0, b"oooook\n", minimum=5)
+
+    def test_loop_long_argument_rechecks_field_splitting(self):
+        self.compare(r"""
+printf -v v '%0300d' 1
+v=$v:x
+for i in 1 2 3 4 5 6; do
+    printf '<%s>' $v end
+    if ((i == 3)); then IFS=:; fi
+    if ((i == 4)); then unset IFS; fi
+    if ((i == 5)); then v="${v%:x} y"; fi
+done
+""", 0, (b"<" + b"0" * 299 + b"1:x><end>") * 3
+        + b"<" + b"0" * 299 + b"1><x><end>"
+        + b"<" + b"0" * 299 + b"1:x><end>"
+        + b"<" + b"0" * 299 + b"1><y><end>")
+
+    def test_extglob_fixed_literal_runs(self):
+        self.compare(r"""
+shopt -s extglob
+for v in '' ab cdabcd abcda; do
+    [[ $v == +(ab|cd) ]] && echo "+$v"
+    [[ $v == *(ab|cd)ab ]] && echo "tail:$v"
+    echo "${v%+(ab|cd)}:${v%%+(ab|cd)}:${v%%*(ab|cd)}"
+done
+v=xx雪花雪
+echo "${v%+(雪|花)}:${v%%+(雪|花)}"
+[[ ababc == +(a|ab)c ]] && echo overlap
+touch .aa abab cdab other
+echo +(.aa|abc) +(ab|cd)
+""", 0, ("::\n+ab\ntail:ab\n::\n+cdabcd\ncdab::\nabcda:abcda:abcda\n"
+         "xx雪花:xx\noverlap\n.aa abab cdab\n").encode(), minimum=5)
+
+    def test_signal_changes_prepared_loop_arguments(self):
+        for action in ["kill -USR1 \"$$\"", "trap 'x=new' DEBUG"]:
+            self.compare("""trap 'x=new' USR1; x=old
+for i in 1 2 3 4 5; do
+    printf '<%s>' "$x"
+    if ((i==3)); then """ + action + """; fi
+done""", 0, b"<old><old><old><new><new>")
+        self.compare(r"""trap : TERM
+for i in 1 2 3 4 5; do
+    echo "$i"
+    if ((i==3)); then echo(){ printf 'f%s\n' "$1"; }; fi
+done""", 0, b"1\n2\n3\nf4\nf5\n")
+
     def test_background_parentheses_and_replaced_pid(self):
         for sh in self.shells_for(5):
             for depth, intervenes, command in [
@@ -951,6 +1229,67 @@ echo "${!TNR_F*}" """
                   'IFS=, v=$(f <<< row; echo "$IFS/$*") /usr/bin/printenv v; echo "$*"')
         run = self.command(TONARI, source)
         self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'@/L@R\nL:R\n', b''))
+
+    def test_loop_read_timeout_reference_sees_temporary_ifs(self):
+        self.compare(r"""
+IFS=0.04
+declare -n TMOUT=IFS
+while IFS= read -r line; do printf '<%s>' "$line"; done < <(
+    printf '1\n2\n3\n'; sleep 0.2; printf '4\n'
+)
+echo done
+""", 0, b"<1><2><3><4>done\n", minimum=5)
+
+    def test_loop_read_follows_shared_offsets_and_changed_lengths(self):
+        # The third iteration can see the old sizes of both following rows.
+        self.compare(r"""
+printf 'a\nb\nc\nx\nlonger\nlast\n' > rows
+while IFS= read -r line; do
+    printf '<%s>' "$line"
+    if [[ $line == c ]]; then
+        printf 'updated\nz\n' | dd of=rows bs=1 seek=6 conv=notrunc 2>/dev/null
+    fi
+done < rows""", 0, b"<a><b><c><updated><z><ast>")
+
+        (self.cwd / "rows").write_bytes(b"a\nb\nc\nx\nlonger\nlast\npartial")
+        self.compare(r"""
+while IFS= read -r line; do
+    printf '<%s>' "$line"
+    if [[ $line == c ]]; then
+        (IFS= read -r child; printf '[%s]' "$child")
+    fi
+done < rows
+printf ':%s' "$line"
+""", 0, b"<a><b><c>[x]<longer><last>:partial")
+
+    def test_loop_read_switches_to_pipe_and_rechecks_target(self):
+        (self.cwd / "rows").write_bytes(b"a\nb\nc\nx\nlonger\n")
+        self.compare(r"""
+while IFS= read -r line; do
+    printf '<%s>' "$line"
+    if [[ $line == c ]]; then
+        exec 0< <(printf '  value  \\z\n5+3\n')
+    elif [[ $line == *value* ]]; then
+        unset line; declare -i line
+    fi
+done < rows""", 0, b"<a><b><c><  value  \\z><8>")
+
+    def test_read_loop_restores_ifs_after_each_record_and_partial_eof(self):
+        (self.cwd / "record").write_bytes(b"abc:def:g\na:b\n1:2\n3:4\npartial:line")
+        self.compare(r"""
+IFS=,
+run() {
+    while IFS=: read -r k v; do
+        printf '<%s><%s><%s>\n' "$k" "$v" "$IFS"
+    done
+    printf 'end:<%s><%s><%s>\n' "$k" "$v" "$IFS"
+}
+run < record
+unset IFS
+IFS=: read -r k v < record
+printf 'unset:<%s><%s><%s>\n' "${IFS-unset}" "$k" "$v"
+""", 0, b"<abc><def:g><,>\n<a><b><,>\n<1><2><,>\n<3><4><,>\n"
+         b"end:<partial><line><,>\nunset:<unset><abc><def:g>\n")
 
     def test_post64_prefix_ifs_in_redirected_read_and_local_scope(self):
         (self.cwd / 'record').write_text('a,b:c\n')
@@ -3425,6 +3764,20 @@ select ref in 2+4; do echo "$a"; break; done 2>/dev/null <<< 1""",
                 self.assertEqual((result.returncode, result.stdout), (1, b""))
                 self.assertTrue(result.stderr)
 
+    def test_read_named_remainder(self):
+        self.compare(r"""
+read -r first middle tail <<< $'  a\\b\t c  d \te  '
+printf '<%s><%s><%s>\n' "$first" "$middle" "$tail"
+read -r first middle tail <<< ' only '
+printf '<%s><%s><%s>\n' "$first" "$middle" "$tail"
+IFS= read first middle <<< ' a b '
+printf '<%s><%s>\n' "$first" "$middle"
+IFS=: read a b c d e f g h i <<< '1:2:3:4:5:6:7:8:a\q\:b:c::'
+printf '<%s><%s>\n' "$h" "$i"
+IFS=: read -r -a all <<< '1:2:3:4:5:6:7:8:9:10:11'
+printf '<%s><%s>\n' "${#all[@]}" "${all[10]}"
+""", 0, b"<a\\b><c><d \te>\n<only><><>\n< a b ><>\n<8><aq:b:c::>\n<11><11>\n")
+
     def test_read_preserves_quoted_space_and_trims_ifs_whitespace(self):
         for ws in ("\r", "\v", "\f"):
             code = 'IFS="$1"; read -r x <<< "$1' + 'a$1$1' + 'b$1"; printf "%s" "$x"'
@@ -5480,6 +5833,40 @@ echo glob: @(*|x)""",
                      b".a:0:0:1\n.hidden:0:0:0\nb:0:1:0\ncd:0:1:0\ncxxd:0:1:0\n"
                      b"glob: file1\n",
                      minimum=5)
+
+    def test_repeated_array_operands_read_the_current_binding(self):
+        self.compare(r"""
+a=("a b" '*' '' 日本)
+step=1
+for ((i=0;i<4;i++)); do
+    v=${a[i%4]}
+    printf '<%s>' "$v" "${a[i*step]}"
+    a[i + 1]=${a[i]}
+done
+echo
+for ((i=0;i<3;i++)); do
+    printf '<%s>' "${a[i+1]}"
+    if ((i==0)); then unset a; declare -A a; a[i+1]=literal; fi
+    if ((i==1)); then unset a; a=([3]=sparse); fi
+done
+echo
+""", 0, b"<a b>" * 8 + b"\n<a b><literal><sparse>\n", minimum=5)
+
+    def test_repeated_array_operands_fall_back_without_replay(self):
+        self.compare(r"""
+a=(zero one two three four five six seven eight)
+i=0; k=010; j=1
+for ((n=0;n<3;n++)); do
+    printf '<%s>' "${a[i++]}" "${a[k-n]}" "${a[j-2]}"
+done
+echo "$i"
+i=0
+for ((n=0;n<3;n++)); do a[i++]=${a[n+1]}; done
+echo "$i:${a[0]}:${a[1]}:${a[2]}"
+declare -A m=([a]='a b' [b]='*')
+for key in a b c; do printf '<%s>' "${m[$key]}"; done
+""", 0, b"<zero><eight><eight><one><seven><eight><two><six><eight>3\n"
+         b"3:one:two:three\n<a b><*><>", minimum=5)
 
     def test_indexed_array_fast_assign_handles_octal_negative_assoc_and_aliasing(self):
         self.compare("""a=()
@@ -9323,6 +9710,195 @@ for v in '' a b x aa; do [[ $v == $p ]] && printf 1 || printf 0; done; echo; don
             self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"yes\n", b""))
             self.assertEqual(self.command(shell, 'shopt -s extglob; case b in @(b)) :;; esac').returncode, 2)
             self.assertEqual(self.command(shell, 'shopt -s extglob\n( case b in @(a|b)) :;; esac )').returncode, 0)
+
+    def test_directory_binding_error_after_successful_chdir(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for((5, 3)):
+            for setup in ('unset OLDPWD; declare -n OLDPWD="a[-1]"',
+                          'unset OLDPWD; declare -n OLDPWD',
+                          'unset OLDPWD; declare -A a; declare -n OLDPWD=\'a[$empty]\''):
+                for cmd in ('cd child', 'pushd child', 'pushd -n child >/dev/null; popd',
+                            'pushd -n child >/dev/null; pushd +1'):
+                    p = self.command(shell, setup + '; ' + cmd + '; echo "$?:${PWD##*/}"')
+                    self.assertEqual((p.returncode, p.stdout), (0, b"1:child\n"), (shell, setup, cmd, p.stderr))
+                    self.assertTrue(p.stderr)
+            p = self.command(shell, 'set -o posix; readonly OLDPWD; cd -Pe child; echo "$?"')
+            self.assertEqual((p.returncode, p.stdout), (0, b"1\n"))
+            self.assertIn(b"readonly", p.stderr)
+        p = self.command(TONARI, 'unset PWD; declare -n PWD="x[-1]"; cd child; echo "$?"')
+        self.assertEqual((p.returncode, p.stdout), (0, b"1\n"))
+        self.assertTrue(p.stderr)
+
+    def test_directory_arithmetic_readonly_is_fatal(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for((5, 3)):
+            for setup in ('unset OLDPWD; declare -n OLDPWD="a[x++]"',
+                          """unset OLDPWD; declare -A a; declare -n OLDPWD='a[$((x++))]'""",
+                          'declare -i OLDPWD; PWD="x++"'):
+                p = self.command(shell, "readonly x=0; " + setup + "; cd child; echo survived")
+                self.assertEqual((p.returncode, p.stdout), (1, b""), (shell, setup, p.stderr))
+                self.assertIn(b"readonly", p.stderr)
+
+    def test_directory_output_and_assignment_errors(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for((5, 3)):
+            p = self.command(shell, 'declare -i PWD; OLDPWD=child; cd - >&-; echo survived')
+            self.assertEqual((p.returncode, p.stdout), (1, b""))
+            self.assertIn(b"write error", p.stderr)
+            self.assertIn(b"arithmetic", p.stderr)
+            p = self.command(shell, 'declare -i PWD; CDPATH=.:; cd child; echo survived')
+            self.assertEqual((p.returncode, p.stdout), (1, str(self.cwd.resolve() / "child").encode() + b"\n"))
+            self.assertIn(b"arithmetic", p.stderr)
+
+    def test_missing_pwd_leaves_no_null_array_entry(self):
+        # Bash 5.3.20 can crash while expanding the resulting array.
+        (self.cwd / "child").mkdir()
+        p = self.command(TONARI, r"""
+unset PWD
+OLDPWD=(old other)
+cd child
+echo "${#OLDPWD[@]}:${!OLDPWD[@]}"
+printf '<%s>' "${OLDPWD[@]}"
+""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"1:1\n<other>", b""))
+
+    def test_directory_assignments_propagate_arithmetic_failure(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for(5):
+            for setup in ("declare -i OLDPWD", "declare -i PWD",
+                          'unset OLDPWD; declare -n OLDPWD="a[1/0]"'):
+                with self.subTest(shell=shell, setup=setup):
+                    p = self.command(shell, setup + '; v=$(cd child && pwd); echo "$?:$v"')
+                    self.assertEqual((p.returncode, p.stdout), (0, b"1:\n"))
+                    self.assertTrue(p.stderr)
+                    for cmd in ("cd child", "pushd child", "pushd -n child >/dev/null; popd"):
+                        p = self.command(shell, setup + "; " + cmd + "; echo bad\necho later")
+                        self.assertEqual((p.returncode, p.stdout), (1, b""), (cmd, p.stderr))
+                        self.assertTrue(p.stderr)
+        self.compare('declare -i OLDPWD; PWD=1+2; cd child; echo "$OLDPWD"', 0, b"3\n", minimum=5)
+
+    def test_missing_pwd_preserves_oldpwd_binding(self):
+        (self.cwd / "child").mkdir()
+        self.compare(r"""
+unset PWD OLDPWD
+declare -n OLDPWD=dest
+dest=x
+cd child
+echo "${dest-unset}"
+cd ..
+echo "${dest##*/}"
+""", 0, b"unset\nchild\n", minimum=5)
+        self.compare('unset PWD; OLDPWD=(old other); cd child; echo "${OLDPWD-unset}:${OLDPWD[1]}"',
+                     0, b"unset:other\n", minimum=5)
+        self.compare('unset PWD; cd child; cd ..; /usr/bin/printenv OLDPWD',
+                     0, str(self.cwd.resolve() / "child").encode() + b"\n", minimum=5)
+
+    def test_directory_rotation_after_readonly_error(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for(5):
+            for cmd in ("pushd", "pushd +1"):
+                p = self.command(shell, 'old=$PWD; pushd -n child >/dev/null; readonly OLDPWD PWD; '
+                                 + cmd + '; echo "$?"; [[ $(dirs -l) == "$old/child $old" ]] && echo ok')
+                self.assertEqual((p.returncode, p.stdout), (0, b"1\nok\n"), (shell, cmd, p.stderr))
+                self.assertIn(b"OLDPWD: readonly", p.stderr)
+                self.assertIn(b"PWD: readonly", p.stderr)
+
+    def test_split_ifs_does_not_evaluate_array_subscripts(self):
+        self.compare(r"""
+printf -v v '%0300d' 1
+v=$v:x
+a=(' ' ':' ' ')
+declare -n IFS='a[RANDOM%3]'
+RANDOM=12
+for i in 1 2 3 4 5 6; do printf '<%.1s>' $v end; done
+echo " $RANDOM"
+""", 0, b"<0><e>" * 6 + b" 5079\n", minimum=(5, 3))
+        self.compare(r"""
+a=(' ' ':')
+declare -n IFS='a[1]'
+v='a:b c'
+printf '<%s>' "$IFS" $v
+""", 0, b"<:><a:b><c>", minimum=5)
+
+    def test_repeated_arithmetic_fields_and_effects(self):
+        expressions = (
+            "$x+1", "$1 + $x", "a$((i+=1)) = $x", "$1+$((i+=1))+$i", "($x)*2",
+            "$((i+=1)) + $((i+=1))", "i++", "++i", "i+=1, x+1", "x?i++:42",
+            "x && (i+=1)", "x*2+5", "(i+=1)-1", "v[$x%3]+1", "${2-3} + 2",
+            "$(printf 13) + $x", "x + $((i+=1))", "ref + 2", "x + 2#101", "x + 010",
+        )
+        script = ["set -u; i=0; v=(5 6 7); declare -n ref=x"]
+        for expr in expressions:
+            for quote in ('', '"'):
+                # Reuse the same parsed word with different bindings and split rules.
+                arg = f"{quote}$(({expr})){quote}"
+                script.append(f"""f(){{ printf '[%s]' {arg}; printf ' %s\\n' "$i"; }}
+for IFS in '' ' ' '2' '-' '31' '0' '2:4' 'あ' '1 2'; do
+    for x in 3 010 10 42; do f 3 8; done
+done""")
+        source = "\n".join(script)
+        reference = self.command(BASH, source)
+        actual = self.command(TONARI, source)
+        for result in (reference, actual):
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(len(result.stdout.splitlines()), 1440)
+        self.assertEqual(actual.stdout.splitlines(), reference.stdout.splitlines())
+
+    def test_question_mark_trim_advances_one_character(self):
+        # Pnut consumes its input by repeating this expansion. A C-locale
+        # byte match can land inside a character and leave the input intact.
+        source = r"""v=雪abc💣
+printf '<%s>' "${v#?}" "${v##?}" "${v%?}" "${v%%?}" "${v#\?}"
+v=éôèà
+for i in 1 2 3 4; do v=${v#?}; done
+printf '<%s>' "$v"
+"""
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertEqual(result.stdout, "<abc💣><abc💣><雪abc><雪abc><雪abc💣><>".encode())
+        self.compare('v=abc; echo "${v#?}:${v%?}"', 0, b"bc:ab\n")
+
+    def test_arithmetic_write_through_ifs_reference(self):
+        p = self.command(TONARI, r"""declare -n ref=IFS
+g(){ unset IFS; : $((ref=3)); printf '<%s>' "$_" "$IFS"; x=132; printf '<%s>' $x; }
+g; g""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<><3><1><2>" * 2, b""))
+
+    def test_split_ifs_tracks_local_scalar(self):
+        p = self.command(TONARI, """sep=:; declare -n IFS=sep; x='a:b,c d'
+f(){ local sep=,; printf '<%s>' "$IFS" $x; }; f""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<,><a:b><c d>", b""))
+        p = self.command(TONARI, 'x=abc; declare -n IFS=RANDOM; RANDOM=42; : $x $x; echo "$RANDOM"')
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"1435\n", b""))
+        p = self.command(TONARI, """a=(: :); declare -n IFS=a; v='a:b c'; printf '<%s>' "$IFS" $v""")
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<:><a><b c>", b""))
+
+    def test_capture_keeps_indirect_ifs_reads_in_child(self):
+        self.compare(r"""
+x=abc; RANDOM=42; first=$RANDOM
+declare -n IFS=RANDOM
+RANDOM=42
+a=$(true && echo $x)
+b=$(false || printf %s $x)
+c=$(true && : $((7)))
+d=$(echo $x)
+[[ $RANDOM == "$first" ]] && echo ok
+""", 0, b"ok\n", minimum=5)
+
+    def test_quoted_fragments_do_not_draw_random_separator(self):
+        self.compare(r"""
+x='a *'
+RANDOM=42; first=$RANDOM
+declare -n IFS=RANDOM
+RANDOM=42
+printf '<%s>' "$x$x" "$x-$x"
+[[ $RANDOM == "$first" ]] && echo ok
+""", 0, b"<a *a *><a *-a *>ok\n", minimum=5)
+
+    def test_repeated_nullable_negation_accepts_one_match(self):
+        p = self.command(TONARI, '''[[ az == ??*!(a) ]] && [[ az == +(??*!(a)|a) ]] &&
+[[ "" == +(*!(a)) ]] && [[ z != +(??*!(a)|a) ]] && echo ok''')
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ok\n", b""))
 
     def test_directory_stack_rotation_and_no_cd(self):
         self.compare("""HOME=$PWD; mkdir -p a b; pushd a; pushd ../b; dirs -v

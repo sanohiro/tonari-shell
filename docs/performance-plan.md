@@ -107,7 +107,7 @@ editing, history, completion and script cases. Compare whole-file and machine-co
 | [zsh](https://zsh.sourceforge.io/Doc/Release/Shell-Builtin-Commands.html) | `zcompile`、関数の読み込み / Precompilation and function loading | 3 |
 | fish | 対話操作、履歴、補完、非同期処理 / Editing, history, completion and asynchronous work | 1, 4a, 6 |
 | dash | 小さなシェルの起動・実行コスト / Startup and execution overhead in a small shell | 3, 5 |
-| ksh93 | 算術、変数、スクリプト実行 / Arithmetic, variables and script execution | 5 |
+| [ksh93](ksh93.md) | 引数展開、変数、仮想サブシェル / Argument expansion, variables and virtual subshells | 5 |
 | [SQLite](https://www.sqlite.org/optoverview.html#using_co_routines_to_defer_work_until_after_the_sorting) | 遅延評価、不要な処理の除外、メモリ管理 / Deferred work, pruning and memory use | 1, 4a |
 | [CPython](https://peps.python.org/pep-0659/) | 適応的特殊化、参照結果の再利用 / Adaptive specialization and lookup caches | 2, 5 |
 | Lua | 小さな処理系の構成、命令表現 / Compact interpreter and instruction representation | 5 |
@@ -157,6 +157,7 @@ languages in the engineering notes.
 - 2 — 解析を再利用する範囲を先頭4か所に広げ、1バイト区切りでの文字列探索を省いた。
   Reuse up to four fixed conversions within a call and skip the search across a single separator.
 
+<a id="trial-credits"></a>
 ### 2026-12-16 · [Targeted source review / 10件の実装調査](benchmarks.md#oss-filter-20261216)
 
 Each link pins the particular routine examined. The first round used fzf and ripgrep. The next used Neovim.

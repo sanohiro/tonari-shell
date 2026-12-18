@@ -42,7 +42,7 @@ pub(super) enum Builtin {
     Alias,
     Trap,
     Completion,
-    BuiltinPrefix,
+    Prefix,
     Unknown,
 }
 
@@ -196,7 +196,7 @@ builtin_registry! { args, last_status;
     "bg" => Builtin::Jobs,
     "bind" => Builtin::Control,
     "break" => Builtin::LoopControl,
-    "builtin" => Builtin::BuiltinPrefix,
+    "builtin" => Builtin::Prefix,
     "caller" => Builtin::Control,
     "cd" => Builtin::Directory,
     "command" => Builtin::Describe,
@@ -306,7 +306,16 @@ pub(super) fn eval_builtin(
         );
         cmd.prefix_arrays.install(session);
     }
-    let has_prefix = !cmd.assignments.is_empty();
+    let restore_ifs = if matches!(builtin, Builtin::Read)
+        && let [(name, value)] = cmd.assignments.as_slice()
+        && name == "IFS"
+        && cmd.prefix_arrays.names().next().is_none()
+    {
+        Some(session.bind_read_ifs(value))
+    } else {
+        None
+    };
+    let has_prefix = restore_ifs.is_none() && !cmd.assignments.is_empty();
     let mut bindings = if has_prefix {
         session.bind_command(&cmd.assignments, &cmd.prefix_arrays, preapplied_trace_fd)
     } else {
@@ -422,7 +431,7 @@ pub(super) fn eval_builtin(
             session,
         )),
         Builtin::Describe => Flow::Continue(lookup::describe(cmd, session)),
-        Builtin::BuiltinPrefix => {
+        Builtin::Prefix => {
             if let Some(opt) = args.first()
                 && opt.starts_with('-')
                 && opt != "-"
@@ -531,19 +540,19 @@ pub(super) fn eval_builtin(
             }
         }
         Builtin::Unset => session.unset(args, &cmd.expanded_subscripts),
-        Builtin::DirectoryStack => Flow::Continue(session.directory_stack(
+        Builtin::DirectoryStack => session.directory_stack(
             &cmd.words[0],
             args,
             &mut crate::builtins::listing_stdout(&cmd.words[0]),
-        )),
+        ),
         Builtin::AutoCd => {
             stderr_line!("cd -- {}", cmd.words.join(" "));
             cmd.words.insert(0, "--".into());
             let status = session.directory_builtin("cd", &cmd.words);
             cmd.words.remove(0);
-            Flow::Continue(status)
+            status
         }
-        Builtin::Directory => Flow::Continue(session.directory_builtin(&cmd.words[0], args)),
+        Builtin::Directory => session.directory_builtin(&cmd.words[0], args),
         Builtin::Source => crate::source_file(
             session,
             &cmd.words,
@@ -621,7 +630,9 @@ pub(super) fn eval_builtin(
     } else {
         result
     };
-    if has_prefix && !scope_prefix {
+    if let Some(restore) = restore_ifs {
+        restore(session);
+    } else if has_prefix && !scope_prefix {
         session.restore(bindings);
     }
     if let Flow::Continue(status @ 1..) = result
@@ -880,9 +891,9 @@ impl<'a> PlainOutput<'a> {
                     }
                 }
             }
-            Self::DirectoryStack(command, args) => {
-                session.directory_stack(command, args, &mut bytes)
-            }
+            Self::DirectoryStack(command, args) => session
+                .directory_stack(command, args, &mut bytes)
+                .child_status(),
             Self::Limits(args) => crate::builtins::limits::run(args, &mut bytes, session.posix),
         };
         (bytes, status)

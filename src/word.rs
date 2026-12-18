@@ -455,13 +455,22 @@ impl Word {
         &self,
         session: &'s crate::Session,
     ) -> Option<&'s str> {
+        // A failed probe of a quoted transformation must not read IFS.
+        // An indirect IFS can itself evaluate a subscript on each lookup.
+        let value = self.stored_parameter(session)?;
         if self.quoted_parameter() {
-            return self.stored_parameter(session);
+            return Some(value);
         }
-        if session.ifs().as_ref() != DEFAULT_IFS {
+        if session.is_nameref("IFS") || session.ifs().as_ref() != DEFAULT_IFS {
             return None;
         }
-        let value = self.stored_parameter(session)?;
+        if value.len() >= 256 {
+            let bytes = value.as_bytes();
+            return (memchr::memchr3(b' ', b'\t', b'\n', bytes).is_none()
+                && memchr::memchr3(b'*', b'?', b'[', bytes).is_none()
+                && memchr::memchr3(b'(', b'\\', 0, bytes).is_none())
+            .then_some(value);
+        }
         (!value.is_empty()
             && value
                 .bytes()
@@ -974,20 +983,7 @@ impl Word {
                         .with_scalar_join(env, true);
                 }
                 Part::Arithmetic { expression, quoted } => {
-                    let value = match expression.compiled(env, true) {
-                        Some(Ok(n)) => n,
-                        Some(Err(e)) => return Err(e.word_error(expression, env.session)),
-                        None => {
-                            let text = env.arithmetic_text(expression)?;
-                            crate::arithmetic::expanded_keys(
-                                &text,
-                                expression.contains('[')
-                                    && matches!(text, std::borrow::Cow::Owned(_)),
-                                env,
-                            )
-                            .map_err(|e| e.word_error(&text, env.session))?
-                        }
-                    };
+                    let value = expression.expand(env)?;
                     *part = literal(value.to_string(), *quoted);
                 }
                 Part::Process { body, input } => {
@@ -1239,11 +1235,19 @@ impl Word {
             words.push(s);
             return Ok(());
         }
-        // A resolved quoted scalar, including the empty string, is exactly one field.
+        // Quoted text forms one field even when empty. Reuse the first
+        // string and avoid reading an implicit IFS with dynamic side effects.
         if let Self::Expanded(parts) | Self::Declaration(parts) = &mut self
-            && let [Part::Text(text)] = parts.as_mut_slice()
+            && let [Part::Text(first), rest @ ..] = parts.as_mut_slice()
+            && rest.iter().all(|part| matches!(part, Part::Text(_)))
         {
-            words.push(std::mem::take(text));
+            let mut text = std::mem::take(first);
+            for part in rest {
+                if let Part::Text(fragment) = part {
+                    text.push_str(fragment);
+                }
+            }
+            words.push(text);
             return Ok(());
         }
         if let Self::Expanded(parts) = &self

@@ -1,0 +1,4 @@
+case,base_median_ms,base_min_ms,base_max_ms,tonari_median_ms,tonari_min_ms,tonari_max_ms,apple_ksh_median_ms,apple_ksh_min_ms,apple_ksh_max_ms,bash_median_ms,bash_min_ms,bash_max_ms
+lock,0.868,0.76,1.05,0.763,0.69,0.95,0.742,0.65,1.01,2.065,1.89,2.24
+functions,7.064,6.61,12.70,5.107,4.72,5.44,4.960,4.63,5.25,23.574,21.80,28.54
+stats,16.807,16.60,23.69,11.866,11.75,12.15,12.947,12.72,13.18,75.002,74.76,82.60

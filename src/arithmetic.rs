@@ -111,6 +111,20 @@ pub(crate) trait Variables {
     fn decimal(&self, name: &str) -> Option<i64> {
         self.scalar_text(name).and_then(Session::plain_decimal)
     }
+    fn step_in_place(&mut self, _name: &str, _delta: i64, _postfix: bool) -> Option<i64> {
+        None
+    }
+    fn step(&mut self, name: &str, delta: i64, postfix: bool) -> Option<Evaluation<i64>> {
+        if let Some(n) = self.step_in_place(name, delta, postfix) {
+            return Some(Ok(n));
+        }
+        let old = self.decimal(name)?;
+        let next = old.wrapping_add(delta);
+        Some(
+            self.write_scalar(name, next)
+                .map(|()| if postfix { old } else { next }),
+        )
+    }
     fn set(&mut self, name: &str, value: i64) -> Result<()>;
     fn write_scalar(&mut self, name: &str, value: i64) -> Evaluation<()> {
         self.set(name, value).map_err(|message| {
@@ -147,6 +161,9 @@ impl Variables for Session {
     }
     fn decimal(&self, name: &str) -> Option<i64> {
         self.scalar_decimal(name)
+    }
+    fn step_in_place(&mut self, name: &str, delta: i64, postfix: bool) -> Option<i64> {
+        self.step_decimal(name, delta, postfix)
     }
     fn get(&self, name: &str) -> Result<Option<String>> {
         self.arithmetic_get(name)
@@ -198,7 +215,7 @@ impl Variables for Session {
 }
 
 mod data;
-pub(crate) use data::{data_index, data_key, single_data_parameter};
+pub(crate) use data::{data_index, data_key, expanded_data_key, single_data_parameter};
 use data::{data_index_at, data_key_at};
 
 pub(crate) struct ReadOnly<'a>(pub(crate) &'a Session);
@@ -480,16 +497,10 @@ impl<'a> Repeated<'a> {
                     _ => expanded_operand(source, session, status),
                 }
             }
-            Self::Step(name, delta, postfix, source) => {
-                let Some(old) = session.scalar_decimal(name) else {
-                    return expanded_operand(source, session, status);
-                };
-                let next = old.wrapping_add(delta);
-                session
-                    .write_scalar(name, next)
-                    .map_err(|e| shell_error(e, source, session))?;
-                Ok(if postfix { old } else { next })
-            }
+            Self::Step(name, delta, postfix, source) => match session.step(name, delta, postfix) {
+                Some(result) => result.map_err(|e| shell_error(e, source, session)),
+                None => expanded_operand(source, session, status),
+            },
         }
     }
 }
@@ -561,7 +572,15 @@ pub(crate) fn traced(
 pub(crate) struct Expression {
     source: String,
     plan: std::cell::OnceCell<Option<plan::Program>>,
-    tokens: std::cell::OnceCell<Option<Box<[Lexeme]>>>,
+    syntax: std::cell::OnceCell<Option<Syntax>>,
+}
+
+// A fixed expression can reuse its tokens. A dynamic one can only reuse
+// the shell word that produces the arithmetic source, never its values.
+#[derive(Debug, Clone)]
+enum Syntax {
+    Tokens(Box<[Lexeme]>),
+    Parts(crate::word::WordParts),
 }
 
 impl From<String> for Expression {
@@ -569,7 +588,7 @@ impl From<String> for Expression {
         Self {
             source,
             plan: Default::default(),
-            tokens: Default::default(),
+            syntax: Default::default(),
         }
     }
 }
@@ -593,15 +612,152 @@ impl std::ops::Deref for Expression {
 }
 
 impl Expression {
+    fn program(&self) -> Option<&plan::Program> {
+        self.plan
+            .get_or_init(|| plan::Program::compile(&self.source))
+            .as_ref()
+    }
+
     pub(crate) fn compiled(
         &self,
         vars: &mut dyn Variables,
         permit_store: bool,
     ) -> Option<Evaluation<i64>> {
-        self.plan
-            .get_or_init(|| plan::Program::compile(&self.source))
-            .as_ref()?
-            .run(vars, permit_store)
+        self.program()?.run(vars, permit_store)
+    }
+
+    // The colon shortcut skips field splitting. An assignment to IFS,
+    // including through a reference, can split its own result.
+    pub(crate) fn colon_argument(&self, session: &mut Session, quoted: bool) -> Option<i64> {
+        let program = self.program()?;
+        if !quoted
+            && (session.is_nameref("IFS")
+                || !program.preserves_ifs(session)
+                || session.ifs().as_ref() != crate::word::DEFAULT_IFS)
+        {
+            return None;
+        }
+        program.run(session, true)?.ok()
+    }
+
+    pub(crate) fn expand(&self, env: &mut crate::expansion::Expansion<'_>) -> ShellResult<i64> {
+        if let Some(result) = self.compiled(env, true) {
+            return result.map_err(|e| e.word_error(self, env.session));
+        }
+        // A scalar step already has a guarded evaluator. Try it before
+        // scanning for shell syntax or allocating a token list.
+        if !crate::stack_budget_exceeded()
+            && let Some(result) = scalar_step(self, env)
+        {
+            return result.map_err(|e| e.word_error(self, env.session));
+        }
+        // Capture syntax from the first normal expansion. Parsing twice can
+        // consume alias or here-document state even when no cache is kept.
+        let text = match self.syntax.get() {
+            None if self.contains('$') => {
+                let text = env.arithmetic_text_with(self, |word| {
+                    let _ = self.syntax.set(self.scalar_syntax(word));
+                })?;
+                self.syntax.get_or_init(|| None);
+                text
+            }
+            _ => match self.syntax.get_or_init(|| {
+                if self.contains('[')
+                    || self.starts_with("++")
+                    || self.starts_with("--")
+                    || self.ends_with("++")
+                    || self.ends_with("--")
+                {
+                    return None;
+                }
+                self.lexemes().map(Syntax::Tokens)
+            }) {
+                Some(Syntax::Tokens(tokens)) => {
+                    return self
+                        .evaluate_tokens(tokens, env)
+                        .map_err(|e| e.word_error(self, env.session));
+                }
+                Some(Syntax::Parts(parts)) => {
+                    let value = if !crate::stack_budget_exceeded()
+                        && let Some(value) = self.render(parts.as_slice(), env)
+                    {
+                        value?
+                    } else {
+                        env.scalar(crate::word::Word::Expanded(parts.clone()))?
+                    };
+                    std::borrow::Cow::Owned(value)
+                }
+                None => env.arithmetic_text(self)?,
+            },
+        };
+        expanded_keys(
+            &text,
+            self.contains('[') && matches!(text, std::borrow::Cow::Owned(_)),
+            env,
+        )
+        .map_err(|e| e.word_error(&text, env.session))
+    }
+
+    fn scalar_syntax(&self, word: &crate::word::Word) -> Option<Syntax> {
+        use crate::word::{Part, Word};
+        // The parser has already separated subscripts. Keep at most one
+        // level of arithmetic and never retain commands or alias state.
+        let Word::Expanded(parts) = word else {
+            return None;
+        };
+        if self.len() > 4096 || self.contains(['`', '{', '"', '\\', '\'']) {
+            return None;
+        }
+        parts
+            .iter()
+            .all(|part| match part {
+                Part::Text(_) | Part::Unquoted(_) | Part::Parameter { .. } => true,
+                Part::Arithmetic { expression, .. } => !expression.contains('$'),
+                _ => false,
+            })
+            .then(|| Syntax::Parts(parts.clone()))
+    }
+
+    fn render(
+        &self,
+        parts: &[crate::word::Part],
+        env: &mut crate::expansion::Expansion<'_>,
+    ) -> Option<ShellResult<String>> {
+        use crate::word::Part;
+        let mut out = String::with_capacity(self.len() + 16);
+        for (i, part) in parts.iter().enumerate() {
+            match part {
+                Part::Text(s) | Part::Unquoted(s) => out.push_str(s),
+                Part::Parameter { name, .. } => out.push_str(
+                    env.session
+                        .positional_value(name)
+                        .or_else(|| env.borrowed_scalar(name))?,
+                ),
+                // A nested assignment may run only after fallback is impossible.
+                Part::Arithmetic { expression, .. }
+                    if parts[i + 1..]
+                        .iter()
+                        .all(|p| matches!(p, Part::Text(_) | Part::Unquoted(_))) =>
+                {
+                    match expression.compiled(env, true)? {
+                        Ok(n) => out.push_str(itoa::Buffer::new().format(n)),
+                        Err(e) => return Some(Err(e.word_error(expression, env.session))),
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(Ok(out))
+    }
+
+    fn evaluate_tokens(&self, tokens: &[Lexeme], vars: &mut dyn Variables) -> Evaluation<i64> {
+        let mut parser = Parser::new(self);
+        parser.tokens = Some(tokens);
+        let opts = &vars.session().shopt;
+        if opts.compat <= 51 && opts.array_expand_once {
+            parser.keys = KeyMode::Literal;
+        }
+        parser.evaluate(vars, 0)
     }
 
     fn lexemes(&self) -> Option<Box<[Lexeme]>> {
@@ -623,6 +779,22 @@ impl Expression {
     }
 }
 
+// A standalone step reads one scalar. Other lvalues and non-decimal
+// operands still need the general parser and its expansion rules.
+fn scalar_step(source: &str, vars: &mut dyn Variables) -> Option<Evaluation<i64>> {
+    let (name, delta, postfix) = match source.as_bytes() {
+        [b'+', b'+', ..] => (&source[2..], 1, false),
+        [b'-', b'-', ..] => (&source[2..], -1, false),
+        [.., b'+', b'+'] => (&source[..source.len() - 2], 1, true),
+        [.., b'-', b'-'] => (&source[..source.len() - 2], -1, true),
+        _ => return None,
+    };
+    if !crate::parser::is_identifier(name) {
+        return None;
+    }
+    vars.step(name, delta, postfix)
+}
+
 pub(crate) fn command(
     expr: &Expression,
     session: &mut Session,
@@ -633,25 +805,18 @@ pub(crate) fn command(
     let source = expr.source.as_str();
     let result = if session.xtrace {
         traced(source, session, status, None)
-    } else if repeated && let Some(result) = expr.compiled(session, true) {
+    } else if repeated
+        && let Some(result) = scalar_step(source, session).or_else(|| expr.compiled(session, true))
+    {
         result.map_err(|e| shell_error(e, source, session))
     } else if repeated
         && !(source.ends_with("++") || source.ends_with("--"))
-        && let Some(tokens) = expr.tokens.get_or_init(|| expr.lexemes())
+        && let Some(Syntax::Tokens(tokens)) = expr
+            .syntax
+            .get_or_init(|| expr.lexemes().map(Syntax::Tokens))
     {
-        Parser {
-            expanded: false,
-            keys: if session.shopt.compat <= 51 && session.shopt.array_expand_once {
-                KeyMode::Literal
-            } else {
-                KeyMode::Data
-            },
-            source,
-            tokens: Some(tokens),
-            token: Token::End,
-        }
-        .evaluate(session, 0)
-        .map_err(|e| shell_error(e, source, session))
+        expr.evaluate_tokens(tokens, session)
+            .map_err(|e| shell_error(e, source, session))
     } else {
         expanded_operand(source, session, status)
     };
@@ -1093,15 +1258,8 @@ fn calculate(source: &str, variables: &mut dyn Variables, depth: u16) -> Evaluat
     {
         return Ok(n);
     }
-    if let Some(name) = source
-        .strip_suffix("++")
-        .or_else(|| source.strip_suffix("--"))
-        && crate::parser::is_identifier(name)
-        && let Some(old) = variables.decimal(name)
-    {
-        let delta = if source.ends_with("++") { 1 } else { -1 };
-        variables.write_scalar(name, old.wrapping_add(delta))?;
-        return Ok(old);
+    if let Some(result) = scalar_step(source, variables) {
+        return result;
     }
     let mut parser = Parser::new(source);
     if variables.session().shopt.compat <= 51 && variables.session().shopt.array_expand_once {
@@ -1236,6 +1394,42 @@ impl Binary {
             }
         })
     }
+}
+
+// A failed fast assignment may be retried. Only read stored decimal
+// operands here, leaving mutation, indirection and diagnostics to the evaluator.
+pub(crate) fn simple_index(session: &crate::Session, sub: &str) -> Option<i64> {
+    if let Some(value) = crate::Session::plain_decimal(sub) {
+        return Some(value);
+    }
+    let name = sub
+        .strip_prefix("${")
+        .and_then(|s| s.strip_suffix('}'))
+        .or_else(|| sub.strip_prefix('$'))
+        .unwrap_or(sub);
+    if crate::word::is_identifier(name) {
+        return crate::Session::plain_decimal(session.referenced_scalar(name)?);
+    }
+    let (lhs, rest) = sub.split_at(crate::word::name_chars_len(sub));
+    if !crate::word::is_identifier(lhs) {
+        return None;
+    }
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let op = rest.get(..1)?;
+    if !matches!(op, "+" | "-" | "*" | "/" | "%") {
+        return None;
+    }
+    let rhs = rest[1..].trim_matches([' ', '\t']);
+    let value = if crate::word::is_identifier(rhs) {
+        session.scalar_decimal(rhs)?
+    } else {
+        // Leave signs (especially ++ and --), octal and other bases to the parser.
+        if !rhs.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+        crate::Session::plain_decimal(rhs)?
+    };
+    binary(op, session.scalar_decimal(lhs)?, value).ok()
 }
 
 fn binary(op: &str, a: i64, b: i64) -> Result<i64> {

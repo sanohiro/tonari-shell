@@ -1,5 +1,1384 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pnut-ci"></a>
+## 2026-12-18 · Pnut as a regression suite / Pnut の継続計測
+
+[Driver](../tools/bench_pnut.py) · [Pinned Pnut source](https://github.com/udem-dlteam/pnut/tree/1193e7ece69d530383a8bac093b179887488858f) ·
+[Compatibility scope](compatibility.md#pnut) · [Findings](engineering-notes.md#pnut-upstream)
+
+From the Tonari root, use an optimized executable. The driver fetches a
+fixed commit into a temporary directory. Pass `--repository /path/to/pnut`
+to fetch from a local Git mirror. Install Python 3, Git, Make and a C compiler.
+The full upstream run also needs `gcc`, `timeout` and `md5sum` on PATH.
+
+```sh
+shell=$(sh tools/build-release.sh)
+python3 tools/bench_pnut.py smoke "$shell" /bin/bash
+python3 tools/bench_pnut.py bench "$shell" /bin/bash /bin/zsh /bin/dash /usr/bin/ksh93
+python3 tools/bench_pnut.py full "$shell" /bin/bash --previous /path/to/previous
+```
+
+| Mode | Work and schedule / 内容と実行時期 |
+|---|---|
+| `smoke` | Linux PR, once with system Bash. Compile fib.c, run fib.sh, copy the 1,000 B fixture. / PR でコンパイル・再帰・ファイル出力を各 1 回確認。 |
+| `bench` | Add 10k, 80k and 320k writes and compiler bootstrap. / 配列書き込みと自己コンパイルを追加。 |
+| `full` | Add 108 upstream cases on the current Tonari. Weekly Linux x64, manual Native benchmarks (`pnut`), and before tag publication on Linux x64. / 公式試験を追加。毎週・手動・タグ公開前に実行。 |
+
+Fresh processes, temporary HOME, PATH=/usr/bin:/bin, LC_ALL=C. Every sample
+must have status zero, empty stderr and exact stdout. Before timing each
+silent memory program, an EXIT trap in a separate process checks the size,
+first and last cells and allocation pointer. Each other short workload has
+one warm-up. Rotate shell order and report median, minimum and maximum
+in ms over `--runs` (default 5). Bootstrap only Tonari and `--previous`
+without warm-up (`--boots`, default 2). Its output must match the native
+compiler byte for byte. CI saves measurements as artifacts. Timing variance
+alone does not block a release.
+
+毎回新しいプロセスで実行し、終了状態・標準エラー・出力を照合する。無出力の
+配列試験は別プロセスで領域の大きさ、先頭・末尾、割り当て位置も検証する。
+予熱後に順序を変えて原則 5 回測り、中央値・最小・最大を ms で保存する。
+自己コンパイルは Tonari のみ、指定時は比較元も予熱なしで各 2 回。
+出力の完全一致を必須とし、経過時間の変動だけでリリースは止めない。
+
+### Native verification / 実機確認
+
+Apple M1, macOS 27.2.1, APFS, each revision trained with
+`sh tools/build-release.sh`. Run `full "$shell" /opt/homebrew/bin/bash
+--previous "$before" --runs 3 --boots 1` via the driver above. Median ms
+except bootstrap (one sample in seconds, overlapping other checks).
+This run verifies integration. Small timing differences are inconclusive.
+
+| Work | a737b60a | Current | Bash 5.3.20 |
+|---|---:|---:|---:|
+| Compile fib.c | 49.72 | 49.67 | 192.99 |
+| Run fib.sh | 404.57 | 400.90 | 1781.77 |
+| cat 1,000 B | 20.17 | 21.02 | 73.70 |
+| 10k writes | 14.43 | 14.53 | 54.70 |
+| 80k writes | 82.02 | 82.72 | 369.88 |
+| 320k writes | 356.22 | 344.21 | 1520.44 |
+| Bootstrap (s) | 16.06 | 15.80 | — |
+
+File size stayed at 2,199,344 B. Mach-O `__text` grew from 1,990,976 to
+1,991,308 B. Only libSystem is linked. The full suite also ran against
+Bash, zsh 5.9, system dash and ksh93u+m 1.0.10 for the six short workloads
+on the second trimming trial. For `smoke "$shell" --repository "$mirror"`,
+one warm-up and three alternating wall times including local fetch and
+build gave 1.80 s with a separate base compiler for cat and 1.64 s reusing
+the native compiler built for fib. Keep both compilers in full runs to
+match upstream flags.
+
+各版で PGO を学習し直し、通常 3 回、自己コンパイルは別作業と重なった
+1 回の参考値。配布サイズは同じで機械語は 332 B 増えた。PR 用の軽量試験では
+cat のために別のコンパイラをビルドする処理を省き、ローカルの取得・ビルド込みで
+1.80 秒から 1.64 秒に短縮した。本計測では上流と同じビルド条件を維持する。
+
+### Single-character trimming / 1 文字の削除
+
+Apple M1, macOS 27.2.1 arm64, LC_ALL=C, same a737b60a PGO profile for
+both trials. The compiler warned about profile mismatches in changed
+functions. The final build trains independently. Run the following with
+`s` initialized in the command string to 16,384 copies of a character.
+Bound the loop at 16,386 iterations and require `16384:0`. One warm-up,
+seven interleaved runs including startup. Median ms below.
+
+```sh
+i=0
+while [ -n "$s" ] && [ "$i" -lt 16386 ]; do s=${s#?}; i=$((i+1)); done
+echo "$i:${#s}"
+```
+
+| Text | a737b60a | First fix | Inspect only the edge | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| a | 22.91 | 30.69 | 21.74 | 1,706.16 |
+| 雪 | no progress | 63.75 | 45.26 | byte semantics |
+
+The first fix checked the entire input for NUL on every step. Inspect just
+the character being removed and preserve the fallback for NUL. Trial
+binaries were 2,199,344 and 2,199,328 B. 初版は毎回文字列全体の NUL を探していた。
+除去する側の 1 文字だけを確認し、NUL の場合は従来の処理に戻す。Bash の
+C ロケールでは雪をバイト単位で削るため、同一結果の比較から除外した。
+
+<a id="pnut-expansion"></a>
+## 2026-12-18 · Pnut arithmetic passes / Pnut の算術展開を再計測
+
+[Workload and upstream revision](#pnut-shell) ·
+[Current driver](../tools/bench_pnut.py) ·
+[Implementation and IFS regression](engineering-notes.md#pnut-expansion)
+
+Apple M1, macOS 27.2.1 arm64, APFS. From the pinned checkout below,
+use the native compiler to prepare inputs. Match the upstream
+`memory-size-slowdown` and `long-lines` drivers' base compiler flags.
+For these historical controls, extract the original driver as shown below.
+Use absolute executable paths. Build both Tonari revisions with
+`sh tools/build-release.sh` and their own PGO training.
+
+```sh
+driver="$PWD/pnut-historical.py"
+git -C "$tonari_repo" show a737b60a:docs/noninteractive-20261218/pnut.py > "$driver"
+make pnut-sh.sh
+build/pnut-sh examples/fib.c > build/fib.sh
+cc -Dtarget_sh pnut.c -o build/memcc
+for n in 10000 80000 320000; do
+  cc -E -P -DARR_SIZE=$n benchmarks/memory-size-slowdown/memory-size-slowdown.c > build/m$n.c
+  build/memcc build/m$n.c > build/m$n.sh
+done
+build/memcc benchmarks/long-lines/cat.c > build/cat.sh
+python3 "$driver" 5 cc,cat,10000,80000,320000,fib "$before" "$after"
+python3 "$driver" 5 cc,cat,10000,80000,320000,fib "$bash" "$ksh"
+python3 "$driver" 2 boot "$before" "$after"
+```
+
+Median elapsed ms including launch, one warm-up and five rotating rounds.
+Bootstrap uses two alternating runs per binary without warm-up, in seconds.
+Require status zero, empty stderr and exact stdout. The upstream memory
+test only writes zeros and exits silently. It does not sum or print the array.
+Check computed writes separately with the row control below. The cat input
+is the original 1,000-byte file. Compiler and Fibonacci checks are as below.
+
+起動込みの中央値。予熱後に順序を変えて 5 回、自己コンパイルのみ予熱なしで
+各 2 回。終了状態、標準エラー、出力を照合。公式の配列試験はゼロを書くだけで
+出力がないため、別途、動的な名前で書いた先頭・末尾の値も確認した。
+
+| Work | 075776b2 | Final | Bash 5.3.20 | ksh93u+m 1.0.10 |
+|---|---:|---:|---:|---:|
+| Compile fib.c | 61.79 (61.36–62.65) | 49.17 (48.64–49.59) | 191.51 (190.72–205.87) | 75.37 (75.14–80.56) |
+| cat 1,000 B | 25.71 (25.62–25.97) | 19.92 (19.53–20.17) | 70.60 (70.21–71.16) | 44.77 (44.20–47.96) |
+| 10k writes | 22.44 (22.34–22.78) | 14.51 (14.32–14.78) | 54.86 (54.50–55.69) | 28.31 (28.14–28.87) |
+| 80k writes | 143.78 (143.31–145.72) | 83.76 (82.36–84.72) | 371.24 (368.19–372.64) | 159.62 (159.31–161.11) |
+| 320k writes | 564.19 (561.72–577.08) | 331.48 (325.55–337.19) | 1531.85 (1464.44–1679.08) | 614.99 (610.83–664.53) |
+| Run fib.sh | 525.83 (524.16–527.73) | 388.97 (387.89–391.22) | 1700.47 (1689.95–1726.85) | 592.77 (583.32–606.86) |
+| Bootstrap (s) | 21.66 (21.36–21.96) | 14.97 (14.88–15.05) | — | — |
+
+Tonari columns come from the final paired run. Bash and ksh columns
+are from the preceding four-shell run in the same environment. The first
+four reference rows were repeated separately after concurrent verification
+and a bootstrap affected short timings (10k base range 33.26–257.02 ms).
+No reference shell was timed in the paired bootstrap. Rebuilt output matched
+all 254,279 bytes. File size 2,199,328 → 2,199,344 B and Mach-O `__text`
+1,990,572 → 1,990,976 B. Both link only libSystem per `otool -L`.
+
+Tonari は最終版との交互計測。Bash と ksh は同環境の直前の 4 シェル比較から引用し、
+他の確認作業と重なった最初の 4 項目は再計測した。自己コンパイルは変更前後で
+生成した 254,279 バイトの完全一致を確認。配布サイズは 16 B、機械語は 404 B 増加。
+
+### Independent controls / 独立した対照試験
+
+Run `python3 "$driver" 21 startup "$before" "$after" "$bash"` and
+`python3 "$driver" 7 colon,post,nested,rows "$before" "$after" "$bash"`.
+Each loop runs 20,000 times in one process. Check the count and both
+endpoint values for generated names. Report median ms (min–max).
+
+| Work | 075776b2 | Final | Bash |
+|---|---:|---:|---:|
+| Startup | 3.78 (3.50–5.06) | 3.71 (3.22–4.98) | 8.45 (7.89–10.95) |
+| Colon increment | 6.30 (5.72–6.73) | 6.04 (5.71–6.42) | 41.56 (41.32–41.84) |
+| Post-increment | 11.43 (11.22–11.68) | 11.27 (10.94–11.60) | 35.08 (34.48–37.81) |
+| Nested assignment | 14.57 (14.14–15.27) | 13.65 (13.29–14.06) | 38.63 (38.11–40.55) |
+| Computed names | 27.84 (27.61–28.34) | 16.69 (16.37–18.77) | 59.37 (58.82–59.95) |
+
+The first integrated build slowed `v=$((i++))` from 11.58 to 12.55 ms.
+Reversing order reproduced it (11.74 vs 12.57 ms). Try `scalar_step`
+before scanning expansion syntax. With `15 post,nested,colon` and shells
+in order intermediate, final, baseline, post took 12.81, 11.87, 12.18 ms.
+Retain this change. The intermediate file was 2,199,360 B (1,983,728 B
+of code). Run `python3 tests/shell.py "$after" -k repeated_arithmetic`
+for the 1,440 combinations of expressions, quoting, IFS and live values.
+
+初回統合後、後置増分の遅れが順序を逆にしても再現した。変数の増減は構文の走査前に
+既存の処理を試し、15 回の比較で解消を確認した。式・引用・IFS・変数値を
+組み合わせた 1,440 通りを上記テストで Bash と照合した。
+
+Also run `python3 tools/bench_noninteractive.py --loops --runs 7 "$before" "$after"`
+from the Tonari root. All 18 outputs matched and each pair of timing ranges
+overlapped. The slowest relative median was catalog (14.69 → 15.55 ms,
+13.73–15.88 vs 13.84–20.15). It reads src/session.rs and prints the lines.
+No arithmetic expansion occurs in its body. No overall loop speedup claimed.
+
+既存ループ 18 項目は全件出力一致、各項目の計測範囲は変更前後で重なった。
+中央値の悪化が最大の catalog は行の読み書きで、本体に算術展開はない。
+
+### Screening passes / 試作の採否
+
+Paired medians in ms for unstripped `CARGO_PROFILE_RELEASE_STRIP=false cargo build --release`.
+Rotate each pair, one warm-up, three samples for A, B and E, five for C and D.
+Build activity overlapped some screening runs. Compare within a row only.
+The independently trained distribution comparison above determines the result.
+
+| Change | Compile fib | Write 10k | Run fib | cat |
+|---|---:|---:|---:|---:|
+| A · reuse parsed scalar word | 68.44→60.33 | 23.92→20.39 | 617.93→505.05 | 29.85→25.86 |
+| B · borrow scalar and positional values | 64.43→61.62 | 22.03→18.96 | 523.63→506.35 | 27.66→24.76 |
+| C · special-case plain assignments | 59.52→57.25 | 19.60→20.24 | 533.01→564.25 | 26.81→25.80 |
+| D · reuse arithmetic tokens | 56.62→56.73 | 19.22→18.46 | 501.18→474.54 | 25.13→24.85 |
+| E · emit a standalone decimal field directly | 56.78→55.14 | 17.58→16.05 | 483.77→460.46 | 24.29→22.78 |
+
+Drop C. Mixed results and noisy fib ranges (510–939 and 499–683 ms)
+did not justify another assignment parser. D and E were screened on top
+of C. The final build combines A, B, D and E using one syntax cache and
+preserves the existing increment path. D shares `Expression::evaluate_tokens`
+with arithmetic commands. The memory loop repeats `(i += 1) - 1` and
+uses a nested sum to generate each target. Both compiler workloads and cat
+also exercise computed loads and writes. The generated recursive fib script
+repeatedly expands positional parameters in its stack helpers. Use
+`Expression::expand` for these shared operations. Direct field output in
+`append_resolved_fields` avoids cloning parts and retains custom splitting.
+The remaining command dispatch, file reads and writes still run.
+
+C は効果が安定せず専用の代入処理を撤回。D・E は試作時に C を含むが、
+最終版では A・B・D・E を統合した。配列初期化では増分の再解析、コンパイラや
+cat では動的な変数名の組み立て、再帰では引数展開のコピーが減る。
+単独の数値は必要な場合だけ分割する。コマンド実行と入出力は省略しない。
+
+<a id="pnut-shell"></a>
+## 2026-12-18 · Pnut compiler and generated code / コンパイラと生成コード
+
+Apple M1, macOS 27.2.1 arm64, APFS. Tonari 075776b2 from the
+[preceding comparison](#recheck-arrays), 2,199,328 B, `__text` 1,990,572 B.
+[Source observations / 実装の確認](engineering-notes.md#pnut-shell).
+Run from the unmodified Pnut checkout with a temporary HOME, PATH=/usr/bin:/bin
+and LC_ALL=C as the only environment entries for the timed shells.
+
+```sh
+git clone https://github.com/udem-dlteam/pnut.git
+cd pnut
+git checkout 1193e7ece69d530383a8bac093b179887488858f
+make pnut-sh.sh
+build/pnut-sh examples/fib.c > build/fib.sh
+# Set shell to the absolute executable path.
+"$shell" build/pnut-sh.sh examples/fib.c > candidate.sh
+cmp candidate.sh build/fib.sh
+"$shell" build/fib.sh
+"$shell" build/pnut-sh.sh -Dtarget_sh -DNICE_UX pnut.c > rebuilt.sh
+cmp rebuilt.sh build/pnut-sh.sh
+```
+
+| Shell | Compile fib.c (ms) | Run fib.sh (ms) | Rebuild compiler (s) |
+|---|---:|---:|---:|
+| Tonari | 62.08 (61.98–67.88) | 526.20 (523.89–533.22) | 21.320 |
+| /bin/dash | 114.06 (113.13–123.62) | 976.66 (971.43–990.22) | 104.011 |
+| /bin/ksh 93u+ | 74.00 (72.66–74.55) | 652.67 (648.25–696.39) | — |
+| ksh93u+m 1.0.10 | 74.70 (73.69–80.50) | 591.18 (587.56–602.03) | 29.704 |
+| Homebrew Bash 5.3.20 | 190.10 (189.90–202.06) | 1706.07 (1684.15–1750.01) | — |
+| /bin/zsh 5.9 | 358.58 (356.43–361.37) | 1809.21 (1765.34–1851.36) | — |
+
+Python `perf_counter` around a fresh `subprocess.run` with captured output.
+One warm-up then five rotating rounds for each fib column, median (min–max).
+Rebuild once in order Tonari, maintained ksh, dash. Dashes indicate unmeasured cases.
+Require zero exit, empty stderr and byte equality with native compiler output
+(929 B and 254,279 B) or the independently computed 20 Fibonacci lines (254 B).
+
+起動込みの実時間。左 2 列は予熱後に順序を変えて 5 回測った中央値（最小–最大）。
+自己コンパイルは各 1 回の参考値で、空欄記号は未計測。
+生成物はネイティブ版の出力と、実行結果は別途計算した 20 行と照合した。
+
+<a id="recheck-arrays"></a>
+## 2026-12-18 · Repeated noninteractive work / 非対話の反復処理を再計測
+
+[All medians and ranges](noninteractive-20261218/recheck.csv) ·
+[Focused scripts](noninteractive-20261218/recheck.py) ·
+[Review notes](engineering-notes.md#array-recheck)
+
+Apple M1, macOS 27.2.1 arm64, APFS, repository root. Build with
+`sh tools/build-release.sh` and each revision's own PGO training.
+Rotate shell order, use a temporary HOME, inherited PATH and en_US.UTF-8.
+Require identical stdout, zero exit and empty stderr. Times below are
+medians in ms after startup, from sending the gate line to process exit.
+The main six suites include launch. Use 5429a351 and 075776b2 as base and
+final. The intermediate 5c47eda5 includes array reads and short writes,
+a4fb7a2d adds long writes and match tables, and 008e1078 restores early
+prefix matches. The temporary first prototype
+used the arithmetic parser's first three tokens for binary subscripts.
+
+| Work / 処理 | Base | Intermediate | Final | Bash |
+|---|---:|---:|---:|---:|
+| indexed, 10k reads | 6.123 | 2.861 | 2.237 | 18.328 |
+| offset, 9k reads | 7.056 | 3.769 | 3.002 | 21.412 |
+| ring, 9k writes | 6.555 | 4.273 | 3.084 | 19.495 |
+| quoted mixed fields, 5k | 6.355 | 4.465 | 4.470 | 26.650 |
+| set65536, 2k | 6.988 | 3.102 | 3.101 | — |
+| alternating65536, 2k | 3.608 | 9.866 | 2.676 | — |
+| mixedtrim, 100 | 0.749 | 0.741 | 0.475 | 1.925 |
+| overlap512 | 4.771 | — | 0.420 | 334.621 |
+| overlap4096 | 254.668 | 0.521 | 0.509 | — |
+| sub4096 | 254.690 | 0.523 | 0.519 | — |
+| short131072, 6 | 1.592 | 17.968 | 0.726 | — |
+| all32768, 6 | 2,191.804 | 5.036 | 5.040 | — |
+| all131072, 6 | >10,000 | 18.735 | 18.373 | — |
+
+The trial column uses the three-token prototype for index arithmetic,
+5c47eda5 for mixed fields and the pre-pattern control mixedtrim,
+008e1078 for large values and a4fb7a2d for the remaining match tables.
+The base early rows come from the preceding comparison with a4fb7a2d
+and 008e1078. Dashes mark unmeasured comparisons.
+
+1. `execute::assign_existing_word` and `resolve_simple_rhs` share live
+   decimal index evaluation. The original indexed test reads four slots
+   10,000 times. Also vary strides, offsets and writes. The token prototype
+   improved reads but did extra parsing for compound expressions. Keep
+   only a single operator with a stored left operand. Retain the normal
+   evaluator for the fallback control. Check the storage type before
+   expanding a key, avoid a read before a map write and check the same
+   binding's readonly flag once.
+2. `prepare::loop_argument` reads quoted keys without rebuilding the argv
+   on each iteration. Compare 5,000 printf calls with indexing, a changing
+   subscript, an associative key and plain or mixed arguments. Keep
+   `j++` in normal expansion. A trial comparing all long values after
+   field resolution regressed unquoted tail8192 from 1.027 to 2.202 ms
+   in the exploratory release build (LTO off, 16 codegen units). Drop it.
+   `Elements::insert_text` reuses short dense slots and accepts ownership
+   of staged long values. Test fixed and alternating inputs and sparse writes.
+3. At 64 KiB the new array argument path exposed another cost.
+   `remember_literal_argument` compared the final argument with `$_`
+   after every refresh. Falling back above 8 KiB lost the gain when
+   the argument was followed by another field. Swapping every large
+   final argument instead regressed bare65536 from 7.970 to 16.002 ms
+   over 2,000 iterations in the exploratory build. Keep the validated
+   unquoted field and transfer only refreshed quoted parameters.
+4. `deterministic_run` checks the relevant edge of unequal-width alternatives.
+   Requiring both edges to be unique missed the suffix of `a|ab`.
+   The groups suite checks whole matches and longest trims in both
+   overlap directions, UTF-8 and token-like words. `same` deliberately
+   retains ambiguity.
+5. `substitute_inner` reuses a suffix cut. For N copies of a followed by
+   caa, `/%+(aa|bb)/X` needs only the final aa. For `%%+(a|ba)` and
+   `/%+(a|ba)/X`, both words end in a. The suffix-only trial still
+   took 42.110–44.000 ms for the trim at N=4096 in the exploratory
+   build. `spans::repeat_literals` shares a row across starts.
+   `inner` is a negative control rejected by the missing final d.
+   Early tests use ab followed by zeros, six operations. Review found
+   full-row setup even for a short prefix. Try a deterministic match before
+   preparing all offsets. Keep the row for later global matches.
+
+**Reproduction**
+
+Set `base`, `array`, `table`, `edge` and `final` to absolute paths for
+5429a351, 5c47eda5, a4fb7a2d, 008e1078 and 075776b2 respectively.
+
+```sh
+export PYTHONPATH=tools
+driver=docs/noninteractive-20261218/recheck.py
+bash53=/opt/homebrew/bin/bash
+for suite in index args groups; do
+  python3.14 "$driver" "$suite" "$base" "$array" "$final" "$bash53"
+done
+python3.14 "$driver" early "$table" "$final"
+python3.14 "$driver" suffix "$base" "$table" "$final"
+for suite in large lastarg; do
+  python3.14 "$driver" "$suite" "$base" "$edge" "$final"
+done
+python3.14 "$driver" small "$base" "$final" "$bash53"
+for suite in korn reuse continuations; do
+  python3.14 tools/bench_noninteractive.py --"$suite" --runs 8 "$base" "$final" /bin/ksh "$bash53"
+done
+python3.14 tools/bench_noninteractive.py --portable --runs 8 "$base" "$final" /bin/ksh /bin/dash /bin/zsh "$bash53"
+for suite in development loops; do
+  python3.14 tools/bench_noninteractive.py --"$suite" --runs 8 "$base" "$final" /bin/zsh "$bash53"
+done
+```
+
+The first three focused suites used two warmups and 12 samples including
+the temporary prototype before the array column. The remaining focused
+suites used one warmup, seven samples for large and lastarg and five for the others.
+The six launch suites used two warmups. Copy the focused driver to a
+temporary directory before checking out 075776b2 for the repository
+scripts and set `driver` to its new path. See the existing
+[execution paths](#korn-mechanisms), [argument controls](#korn-arguments)
+and [continuations](#korn-continuations). The filesystem checks still
+depend on live paths. A command substitution must preserve parent state,
+including the observable parent of redirected external commands.
+
+The CSV records a separate partial run as `early-control`. Reproduce
+with `python3.14 "$driver" early "$base" "$table" "$edge"`. Fourteen
+rows completed through first131072. The base timed out after 10 seconds
+on all131072, so that row has no control median. The complete `early`
+suite compares the table build with the final one. At 32,768 and 65,536 zeros, six global
+replacements took 2,191.804 and 8,797.211 ms on the original release.
+A Bash 5.3.20 witness with 300 zeros and `//+(0|00)c/Y` exceeded the
+test timeout. The regression test uses `00|11` and separately checks
+overlap on a suffix. The small suite limits the Bash comparison to 512.
+
+| Launch suite | Lower median than Bash 5.3.20 | zsh 5.9 | Apple ksh 93u+ | Apple dash |
+|---|---:|---:|---:|---:|
+| korn | 28/28 | — | 23/28 | — |
+| portable | 15/15 | 15/15 | 8/15 | 8/15 |
+| development | 8/8 | 8/8 | — | — |
+| loops | 18/18 | 18/18 | — | — |
+| reuse | 19/19 | — | 18/19 | — |
+| continuations | 19/19 | — | 15/19 | — |
+
+Some inputs recur across suites. These are raw median rankings.
+Ranges overlap in short commands. The revision's strongest evidence is
+in repeated operations, also measured without startup. Six launch rows
+had slightly higher medians than base (fmt, portable list and subshell,
+format, counter, trapcount), by at most 0.199 ms. The two-thirds Bash
+target was missed by the cd subshells, Git and file lists, repo and cut,
+plus the ambiguous same controls. The latter use both a and aa.
+
+In korn, the three subshells with cd still take 37.725–49.702 ms for
+60 or 80 calls versus ksh at 4.693–5.169. Replaying a directory change
+after a binding failure would break the [directory contract](#directory-bindings).
+The readfile and look gaps were 0.066 and 0.250 ms with overlapping
+ranges. Reopening the live file and searching PATH in order preserves
+replacement and newly created earlier commands. The remaining ksh leads
+in reuse and continuations outside cd were tail8192, any and overlap,
+all within 0.18 ms. No new caching or execution model was introduced.
+
+For [ShellBench](#shellbench-and-koala--外部ベンチ) at 4b04d18e, run
+`python3.14 tools/ci/check-shellspec.py "$spec/sample" "$bash53" "$base" "$final"`.
+67 witnesses matched. The blank loop, print and macOS expr substr were
+unavailable as before. Retimed only [four cases](noninteractive-20261218/recheck-shellbench.csv).
+Use the `tools/bench_shellbench.py` controller with its case iterator
+filtered to those four labels, one second each for warmup and measurement
+in both orders. The builtin trim and replacement reached 5.94–5.98×
+and 5.70–5.73× zsh throughput. The formerly mixed cut and sed samples
+reached 1.14–1.16× and 1.15–1.18× this time. The external commands
+dominate these two operations. These ratios compare shells only.
+
+起動込みの 6 組には重複がある。中央値の順位で、短い処理の測定範囲には
+重なりがある。zsh と共通の 41 件と Bash との全比較で中央値が短かった。
+ksh93 用の 28 件では 23 件が最速。子シェル内で cd する 3 件に大きな差が
+残る。ファイル読み込みとコマンド探索は毎回最新の状態を確認する。
+配列の添字に副作用がある場合と、長さが重なるパターンにも対照試験を設けた。
+
+Native bytes, whole file / `__text` from `size -m`, were
+2,199,312 / 1,990,788 at base, 2,199,312 / 1,984,320 for the prototype,
+2,199,312 / 1,985,692 at 5c47eda5, 2,199,328 / 1,992,836 at a4fb7a2d,
+2,199,344 / 1,996,884 at 008e1078 and 2,199,328 / 1,990,572 at final. The file gained 16 bytes and machine code
+decreased by 216 bytes. It exceeds the 2 MB guideline and meets the 2.5 MB cap.
+`otool -L` lists only libSystem. No Linux timings.
+
+M1 実機でビルドを終えてから順番を入れ替えて比較した。上表は起動後の
+中央値、共通の 6 組は起動込み。配列の読み書き、引用した引数、長い値の
+コピー、長さの違う選択肢の反復を順に改善した。長い引数の比較を展開後に
+移す試作は遅くなり不採用。末尾の大きな引数を `$_` に移す処理は引用時だけ採用。
+末尾の候補ごとに同じ文字列を調べ直す処理を
+まとめた。短い先頭一致まで全文を読む問題はレビューで検出し修正した。
+配布物は 16 B 増え、機械語は 216 B 減った。維持目安を超えているが配布上限内。Linux は未計測。
+
+<a id="directory-bindings"></a>
+## 2026-12-18 · Directory bindings and implicit IFS / 移動時の代入と暗黙の IFS
+
+Apple M1, macOS 27.2.1 arm64, APFS, repository root. Use
+`sh tools/build-release.sh` (PGO), inherited PATH, temporary HOME,
+`LC_ALL=en_US.UTF-8`, GNU Bash 5.3.20. Rotating order, two warmups and
+12 measured runs. Median ms from releasing a waiting shell to process exit.
+Check stdout against Bash, empty stderr and status 0. Omit b7d738f0
+for the three changed behaviors. The first working prototype built
+a fresh string for quoted fragments and resolved the IFS target by name.
+6c5ef38d reused the first string and checked the scalar reference by
+borrowing. dd087f70 includes the subsequent directory error fixes.
+
+| ms (min–max) | b7d738f0 | First | 6c5ef38d | dd087f70 | Bash |
+|---|---:|---:|---:|---:|---:|
+| cd | 4.761 (4.72–4.80) | 4.835 (4.81–4.88) | 4.831 (4.78–4.91) | 4.805 (4.78–4.91) | 16.371 (16.29–16.44) |
+| push | 21.057 (20.94–21.16) | 21.132 (20.95–21.27) | 21.105 (20.96–21.30) | 21.026 (20.92–21.24) | 31.552 (31.45–31.78) |
+| quote | 5.404 (5.29–5.75) | 4.834 (4.72–4.88) | 4.906 (4.81–4.93) | 4.725 (4.52–4.78) | 21.262 (21.18–21.69) |
+| split | 4.703 (4.57–4.83) | 4.748 (4.63–4.87) | 4.766 (4.69–4.84) | 4.657 (4.55–4.77) | 19.418 (19.34–19.55) |
+| integer | — | 2.285 (2.21–2.42) | 2.279 (2.20–2.51) | 2.288 (2.16–2.37) | 8.209 (8.01–8.46) |
+| arrayifs | — | 5.964 (5.76–6.13) | 5.484 (5.40–5.54) | 5.353 (5.28–5.43) | 19.794 (19.74–20.07) |
+| quotedifs | — | 5.520 (5.49–5.67) | 5.457 (5.43–5.51) | 5.362 (5.30–5.47) | 21.265 (21.19–21.92) |
+
+Keep the borrowed check for arrayifs. Quoted concatenation also beats
+the original splitter. The 1,200 cd round trips cost an extra 0.044 ms
+in total. The 800 pushd/popd pairs include two redirects each and come
+within 0.01 ms of two thirds of Bash time. No separate filesystem shortcut
+was used. Whole file / machine code (`size -m`, `__text`) in bytes for
+the four Tonari columns, in order, were 2,199,296 / 1,992,804,
+2,199,312 / 1,986,000, 2,199,312 / 1,991,328 and 2,199,312 / 1,990,788.
+Only libSystem appears in `otool -L`. The final file exceeds the
+2,000,000-byte guideline and fits the 2,500,000-byte limit.
+
+M1 実機で起動後に計測した。順番を変えて 2 回予熱し、12 回の中央値と
+範囲を示す。出力と終了状態は Bash 5.3.20 と照合した。挙動が変わった
+下 3 件は修正前を除外した。配列要素を指す IFS の判定で参照先のコピーを省き、
+引用済みの連結では先頭の文字列を再利用した。通常の cd は 1,200 往復で
+0.044 ms 増えた。最終版はファイル全体で 16 B 増え、機械語は 2,016 B 減った。
+維持目安は超えるが、配布上限内に収まる。
+
+Reproduce the comparison from the repository root. Supply absolute
+executable paths. The temporary prototype can be omitted. The first
+invocation covers unchanged behavior, the second the new witnesses.
+
+```sh
+python3.14 /tmp/dirbench.py "$base" "$opt" "$final" /opt/homebrew/bin/bash
+python3.14 /tmp/dirbench.py correct "$opt" "$final" /opt/homebrew/bin/bash
+```
+
+<details>
+<summary>dirbench.py</summary>
+
+```python
+import os, statistics, subprocess, sys, tempfile, time
+cases = {
+    'cd': 'for ((i=0;i<1200;i++)); do cd src && cd .. || exit 1; done;echo "$i:$PWD"',
+    'push': 'for ((i=0;i<800;i++)); do pushd src >/dev/null && popd >/dev/null || exit 1;done;echo "$i:$PWD"',
+    'quote': 'x="a *";for ((i=0;i<10000;i++));do set -- "$x/$i$x";done; echo "$#:$1"',
+    'split': 'v="a:b c";IFS=:;for ((i=0;i<10000;i++));do set -- $v;done; echo "$#:$1"'
+}
+if 'correct' in sys.argv:
+    sys.argv.remove('correct')
+    cases = {
+        'integer': 'declare -i OLDPWD; for ((i=0;i<1200;i++));do PWD=1+2; cd . || exit 1; done; echo "$OLDPWD"',
+        'arrayifs': 'a=(: ,); declare -n IFS="a[1]"; v="aa,bb cc"; for ((i=0;i<10000;i++)); do set -- $v;done; echo "$#:$1"',
+        'quotedifs': 'x="a *";declare -n IFS=RANDOM; RANDOM=42;for ((i=0;i<10000;i++));do set -- "$x/$i$x";done;echo "$RANDOM:$1"'
+    }
+shells = sys.argv[1:]
+with tempfile.TemporaryDirectory() as home:
+    env = dict(PATH=os.environ['PATH'], HOME=home, LC_ALL='en_US.UTF-8')
+    for (name, source) in cases.items():
+        samples = {s: [] for s in shells}
+        expected = None
+        for n in range(-2, 12):
+            k = n % len(shells)
+            for shell in shells[k:] + shells[:k]:
+                p = subprocess.Popen(
+                    [shell, '-c', 'echo ready; read -r gate || exit 1; ' + source],
+                    env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                assert p.stdout.readline() == b'ready\n'
+                start = time.perf_counter_ns()
+                (out, err) = p.communicate(b'go\n', timeout=10)
+                ms = (time.perf_counter_ns() - start) / 1000000.0
+                if expected is None:
+                    expected = out
+                assert out == expected and (not err) and (not p.returncode)
+                if n >= 0:
+                    samples[shell].append(ms)
+        print(name, *(
+            f'{statistics.median(s):.3f}({min(s):.2f}-{max(s):.2f})'
+            for s in samples.values()
+        ), flush=True)
+
+```
+
+</details>
+
+<a id="korn-star"></a>
+## 2026-12-18 · Shortest edge beside a star / ワイルドカードの両端
+
+[Edge cases](noninteractive-20261218/continue-star-edge.csv) ·
+[Launch](noninteractive-20261218/continue-star-perf.csv) ·
+[After startup](noninteractive-20261218/continue-star-gate.csv) ·
+[Shared scripts](noninteractive-20261218/continue-star-korn.csv) ·
+[Previous argument suite](noninteractive-20261218/continue-star-reuse.csv)
+
+The [preceding run](#korn-continuations) still took 1.672 ms for
+100 matches of `+(ab)*` after startup, versus 0.841 for Bash.
+`Pattern::match_star` now takes the shortest legal repeated edge and
+leaves the rest to the star. Recheck on the same M1 and filesystem,
+with the same harness and shell versions below. Base 0b3f3b3,
+range d171731, final bcef44b. Ten launch samples, twelve after startup.
+
+```sh
+python3.14 tools/bench_noninteractive.py --continuations --runs 10 "$base" "$range" "$final" /bin/ksh /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --korn --runs 10 "$base" "$final" /bin/ksh "$ksh1010" /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --reuse --runs 10 "$base" "$final" /bin/ksh /opt/homebrew/bin/bash
+```
+
+| After startup, ms | Base | Range | Final | Apple ksh | Bash |
+|---|---:|---:|---:|---:|---:|
+| fixed | 1.930 | 1.688 | 0.515 | 65.546 | 0.858 |
+| front | 1.737 | 1.524 | 0.639 | 20.064 | 1.001 |
+| back | 1.450 | 1.433 | 0.505 | 81.834 | 5.774 |
+| both | 0.599 | 0.574 | 0.504 | 2.778 | 0.671 |
+| literal | 0.484 | 0.480 | 0.478 | 2.205 | 6.888 |
+| fallback | 0.688 | 0.678 | 0.676 | 2.014 | 0.633 |
+
+Use the same arithmetic loop as fixed in `continuations()` with the
+following subjects, patterns and counts. The literal control `ab*ab` has no
+extended group, so `Compiled::new` selects the basic matcher.
+Variable lengths still use general matching and miss
+the warm Bash target by 0.254 ms over 40 iterations. The initial
+128-digit Apple ksh smoke test exceeded one second. Compare 16 digits.
+
+```python
+for key,v,p,n in [
+    ('fixed','ab'*256,'+(ab)*',100),
+    ('front','abcd'*64+'x.log','+(ab|cd)*.log',100),
+    ('back','x'+'abcd'*64,'x*+(ab|cd)',100),
+    ('both','ab'*16,'+(ab)*+(ab)',40),
+    ('digits','9'*16,'+([0-9])*+([0-9])',40),
+    ('literal','ab'*256,'ab*ab',1000),
+    ('fallback','abc'*32,'+(ab|c)*',40),
+    ('pattern','abcd'*128+'9','+(ab|cd)[0-9]',100),
+    ('scan','a'*128,'+(?*z|a)',3)]:
+    source = f'v={v}; for ((i=0;i<{n};i++)); do [[ $v == {p} ]] || exit 1; done; echo "$i"'
+```
+
+In the shared 28-script launch suite Tonari had the lowest median
+among the four shells in 23 cases, up from 21 on this run. It beat
+Bash in all 28. Apple ksh still led on the three cd scripts, readfile
+(4.720 vs 4.813 ms) and look (4.129 vs 4.439 ms). The latter two
+ranges overlap. Repeating the [earlier argument suite](#korn-arguments)
+gave 17 of 19 lowest medians. The two exceptions, tail8192 and variable,
+are within 0.14 ms of Apple ksh. The continuation suite had 15 of 19
+lowest launch medians and 17 of 19 after startup. These suites overlap.
+The small differences in plain, class and split after startup do not
+establish a gain. Keep the large improvements in joined and wide.
+
+Final macOS release 2,199,296 B, `__text` 1,992,804 B. Versus base,
++16,512 and +17,020 B. Versus range, unchanged and −16 B.
+Only libSystem is linked. Keep the change for the repeatable reduction
+in matching work. The path matcher retains its separator and dot rules.
+
+起動後の計測で Bash に負けていた固定長反復を再調査した。文字列の照合では
+両端に必要な最短の繰り返しだけを取り、残りを中央の `*` に任せる。
+100 回の固定長照合は 1.688 → 0.515 ms。逆側でも改善した。
+可変長の一般経路では短い計測の目標に未達。パス照合には適用しない。
+配布ファイルは前段と同じ大きさで、今回の作業全体では 16,512 B 増えた。
+共通 28 件のうち最速が 21 件から 23 件に増え、全件で Bash より短かった。
+標準 ksh が速いのは cd を含む 3 件とファイル読み込み、コマンド検索。
+後二つの計測範囲は重なる。前回の引数試験は 19 件中 17 件、新しい試験は
+起動込みで 19 件中 15 件、起動後で 17 件が最速。試験間には重複がある。
+
+<a id="korn-continuations"></a>
+## 2026-12-18 · Captures, arguments and pattern continuations / 置換・引数・反復後の照合
+
+[Source study](ksh93.md) · [First trials](noninteractive-20261218/continue-first.csv) ·
+[Launch](noninteractive-20261218/continue-perf.csv) ·
+[After startup](noninteractive-20261218/continue-gate.csv) ·
+[28 shared scripts](noninteractive-20261218/continue-korn.csv) ·
+[Argument counts](noninteractive-20261218/continue-sparse.csv) ·
+[Long trims](noninteractive-20261218/continue-long.csv) ·
+[Scaling](noninteractive-20261218/continue-scale.csv)
+
+M1 arm64, macOS 27.2.1, APFS, native PGO via `sh tools/build-release.sh`.
+Apple ksh 93u+, upstream ksh93u+m 1.0.10, Homebrew Bash 5.3.20.
+From the checkout root, temporary HOME, inherited PATH, en_US.UTF-8,
+two warmups, rotate order, require identical stdout, zero status and
+empty stderr. CSV files give median and min–max milliseconds.
+The first trial used six measured runs. Repeat as follows.
+
+```sh
+python3.14 tools/bench_noninteractive.py --continuations --runs 10 "$base" "$batch" "$final" /bin/ksh /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --korn --runs 10 "$base" "$final" /bin/ksh "$ksh1010" /opt/homebrew/bin/bash
+```
+
+For the 12-run warm measurements, prefix each source with
+`echo ready; read -r gate || exit 1; ` and measure from sending
+`go\n` after the ready line through process exit. The wide and scaling
+controls use the same procedure. A preliminary run picked up an older
+executable during a rebuild. Its samples were discarded.
+
+| Launch (ms) | Base | Batch | Final | Apple ksh | Bash |
+|---|---:|---:|---:|---:|---:|
+| sub_directory | 49.443 | 49.337 | 49.475 | 5.298 | 63.777 |
+| sub_or | 48.127 | 4.288 | 3.797 | 4.488 | 63.448 |
+| sub_fallback | 48.951 | 4.143 | 3.646 | 4.615 | 63.180 |
+| paths | 13.625 | 9.830 | 9.782 | 20.547 | 39.617 |
+| filetest | 16.496 | 12.714 | 12.614 | 13.965 | 38.889 |
+| joined | 10.570 | 5.584 | 5.373 | 12.149 | 30.317 |
+| wide | 10.511 | 6.379 | 6.306 | 11.967 | 51.214 |
+| split | 10.418 | 10.035 | 10.204 | 10.400 | 28.546 |
+| alts | 5.548 | 4.956 | 4.862 | 13.429 | 29.206 |
+
+The earlier [child-isolation results](#korn-mechanisms) predate these changes.
+The earlier `sub_or` shortcut failed when a link named the output pipe.
+Here `LocalWords::test` and `captured_file_test` check a direct entry on
+a known filesystem using no-follow metadata. `sub_fallback` now finishes
+with `capture_directory` instead of replaying the list in a child.
+`sub_pwd` still takes the single-query route. `sub_directory`,
+`sub_dircheck` and `subdir` still pay for child isolation and miss
+two-thirds of Bash time. A directory-fd prototype lost an OLDPWD
+diagnostic and failed before timing. The other shared cases exercise
+the [same operations as before](#korn-mechanisms). No Linux timing here.
+
+`PreparedCommand::run_literal` assembles paths, tags and joined arguments
+in existing storage. `filetest` still performs the real lookup on every call.
+`wide` has nine fields, `plain` uses separate scalars and `split` takes
+ordinary expansion from the outset. `fmt` controls for numeric formatting.
+The colon loops check throughput and completion. Separate Bash witnesses
+check actual fields, overrides and fallback (test_joined_loop_fields and
+test_loop_argument_transformations).
+
+- For literalN and bindingN, repeat `: "$i"` with N additional
+  copies of `a` or `"$i"` for 20,000 arithmetic loop iterations and
+  print the final counter. For long argsN use the args8 script with
+  N trims after `"$y"` and 4,096 letters after the initial z.
+  Bash timed out at 10 seconds with seven trims. The shared run uses
+  32 letters. Each trim reads the same live scalar.
+- `fixed` and `alts` reach `repeat_ends` with one start and a deterministic
+  body. Endpoints no longer require a visited array and two queues.
+  `class` checks the previous character route. `overlap` requires general
+  reachability. Apple ksh timed out at 128 a's, so use 12 for comparison.
+  For anyN repeat `[[ $v == +(?*z|a) ]] || exit 1` four times over N
+  letters a, then print the counter. Enumerating all suffixes after each
+  match of a cost N(N+1)/2 visits. The first search now covers them.
+  Bash exceeded the timeout on the larger independent probe. The
+  shared any script uses 128 letters and three matches.
+
+| Version | Whole bytes | Mach-O `__text` bytes |
+|---|---:|---:|
+| Base 0b3f3b3 | 2,182,784 | 1,975,784 |
+| Query + fixed continuation | 2,199,296 | 1,992,332 |
+| Join + earliest start | 2,199,296 | 1,992,040 |
+| Wide vector | 2,199,296 | 1,985,140 |
+| Vector + direct entries 95595e6 | 2,199,312 | 1,992,776 |
+| Stack batches 7502db7 | 2,199,296 | 1,993,040 |
+| Final d171731 | 2,199,296 | 1,992,820 |
+
+The first trial columns are cumulative. The wide vector removed the
+second evaluation above eight arguments. The direct-entry version also
+accelerates captured file predicates. Stack batches remove the temporary
+heap allocation. The final version stops at the last dynamic word.
+`otool -L` shows libSystem only. The complete executable remains above
+the 2 MB guideline and below the 2.5 MB limit. PGO and alignment affect
+the complete executable, so these deltas do not isolate individual functions.
+
+M1 実機で配布用ビルドを交互に測定した。表はミリ秒の中央値、
+CSV は最小・最大も含む。初回比較は 6 回、起動込みは 10 回、起動後は 12 回。
+以前は置換の出力先をリンク経由で誤認したためファイル判定を子に任せていた。
+今回は通常のファイルシステムで直下の項目をリンクを追わず調べられる場合に限定し、
+同じ回帰試験を通した。複数コマンドの末尾の pwd も親の状態を変えずに処理する。
+cd は試作で診断が消えたので引き続き子で実行し、Bash 比 2/3 の目標に届かない。
+
+引数を連結するループでは値を毎回確認する。九つ以上の引数の二重評価を解消し、
+八つずつ処理して一時配列の確保を省いた。最後に固定引数だけの末尾を除外した。
+反復後にも照合が続く場合は終端の記録と再探索を削減した。
+長い引数削除で Bash、長い重複パターンで Apple ksh が 10 秒を超えたため、
+共通比較には短い入力を使った。Linux は未計測。サイズは維持目安を超え、上限内。
+
+<a id="korn-arguments"></a>
+## 2026-12-18 · Argument reuse and fixed-width repetition / 引数の再利用と固定長反復
+
+[19 scripts](noninteractive-20261218/reuse.csv) ·
+[After startup](noninteractive-20261218/reuse-gate.csv) ·
+[Longer patterns](noninteractive-20261218/reuse-scaling.csv).
+Medians and min–max in ms on M1 macOS 27.2.1 arm64, APFS.
+Native PGO releases built with `sh tools/build-release.sh`.
+Base 09fdf13 uses the identical runtime from 318d6e4. First pass
+5985b6c resolves mixed arguments into borrowed slots and scans literal
+runs directly. Final a7de1f9 also keeps validated long fields.
+Apple ksh 93u+ and Homebrew Bash 5.3.20. Temporary HOME, inherited PATH,
+en_US.UTF-8, two warmups, rotating launch order, equal stdout, empty
+stderr and zero exit required.
+
+```sh
+python3.14 tools/bench_noninteractive.py --reuse --runs 10 "$base" "$first" "$final" /bin/ksh /opt/homebrew/bin/bash
+```
+
+| Input | Base | First | Final | Apple ksh | Bash |
+|---|---:|---:|---:|---:|---:|
+| mix | 12.121 | 8.925 | 8.529 | 20.472 | 52.706 |
+| vary | 12.624 | 10.938 | 10.781 | 22.338 | 41.804 |
+| tail8192 | 24.728 | 5.881 | 4.661 | 4.362 | 119.320 |
+| suffix512 | 7.510 | 4.124 | 3.807 | 14.903 | 200.447 |
+| real | 9.784 | 9.246 | 9.094 | 9.989 | 19.438 |
+
+Keep both changes. After startup, tail8192 fell from 20.713 through
+1.981 to 0.962 ms. The first equality check at 43dde5f improved stable
+input but took 3.547 vs 3.232 ms for changing8192. With a last-byte
+check the final comparison was 3.217 vs 3.245 ms for the first pass.
+Plain formatting stayed close (6.313 vs 6.325). Longer end2048 fell from
+44.835 to 3.497 ms including launch. Among the 19 inputs Apple ksh led
+on tail2048, tail8192 and variable, the latter by 0.001 ms. All final
+medians met the two-thirds Bash target. This suite targets the changed
+paths and does not rank overall shell performance.
+
+Native whole file / machine code in bytes from `wc -c` and `size -m`:
+09fdf13 2,199,296 / 1,985,420, 5985b6c 2,199,296 / 1,984,756,
+a7de1f9 2,182,784 / 1,975,784. PGO layout affects these totals.
+The file remains above the maintenance guideline and below the hard limit.
+No Linux timings. Strict Clippy still reports the same 19 diagnostics
+as the baseline.
+
+起動後の 8 KiB の固定引数は 20.713 → 1.981 → 0.962 ms。毎回末尾を変えると、
+単純な全体比較では 3.232 → 3.547 ms に悪化した。最後のバイトから確認する版で
+3.245 → 3.217 ms と同程度になったため採用。末尾削除の 2,048 文字は起動込み
+44.835 → 3.497 ms。変更箇所を中心とする 19 例のうち 3 例で Apple ksh が先行。
+全体の順位には使えない。配布ファイルは 16,512 B、機械語は 9,636 B 減少。
+維持目安を超えるが上限内。Linux 未計測。Clippy の厳格な検査は従来と同じ 19 件。
+
+At a7de1f9, 165 Rust tests passed. The Bash comparison suite ran 912
+tests with seven skips and no failures. A separate differential check
+combined 20 subjects, 13 bodies, two repetition operators and both
+nocasematch settings. All 1,040 rows per locale matched Bash in C and
+en_US.UTF-8 for whole matches, a trailing literal and four trim forms.
+The unrelated ordinary indirect IFS discrepancy remains in the
+[engineering notes](engineering-notes.md).
+
+Rust 試験 165 件成功、シェル試験は 912 件中 7 件スキップで失敗なし。
+C と en_US.UTF-8 で各 1,040 通りの照合と前後の削除が Bash と一致。
+通常の間接 IFS に関する既存の差は開発ノートに記録した。
+
+**Routes / 実行経路**
+
+- `eval::LoopProgram` prepares on visit three. `plain` and `control`
+  check two and four ordinary operands. `root`, `basename`, `slice`,
+  `default`, `mix` and `vary` each run 6,000 printf calls.
+  `execute::prepare::loop_argument` borrows results from `resolve_simple_rhs`
+  when a quoted scalar can supply one field. `vary` rewrites the source on
+  every visit. `real` includes 100 directory expansions and basename output
+  from src/session/*.rs. Check the directory cost separately from formatting.
+- `tail64/2048/8192` use 1,500 colon calls. `stored_single_field_parameter`
+  checks default splitting and glob triggers. `run_literal` validates up
+  to eight trailing fields together before copying. Larger tails use the
+  previous two-pass strategy. Unchanged long scalars reuse the validated
+  slot. A changed last byte can reject equality early. The first attempt
+  checked `$_`, which ksh left as its executable path. Check the counter
+  across shells and actual argv with `test_loop_long_argument_rechecks_field_splitting`.
+- `run` and `suffixrun` match 64 copies of ab 80 times. `unit` checks
+  a character class, `variable` an unequal-width alternative.
+  `Pattern::match_run` walks one possible end per step. `suffix128/256/512`
+  use `Pattern::repeated_suffix` twice on N copies of a followed by baa.
+  The old fallback built reachable ends for many overlapping suffixes.
+  Reading backwards from the end avoids repeated scans and visited sets.
+  Overlapping unequal-width alternatives still require the general matcher.
+
+引用した加工済み引数は 1 フィールドと判定できる場合だけ代入用の処理を共用する。
+可変の値は毎回確認する。長い引数は分割条件と値が同じなら以前の引数を保持する。
+`$_` は ksh と異なるため、実引数の境界は Bash と直接照合した。固定長の選択肢は
+1 回ごとの終点が一意になる。末尾削除では右端からたどり、同じ範囲の再走査を省く。
+長さの違う選択肢には従来の照合を使う。
+
+**Reproduction controls / 再現条件**
+
+For the 12-sample gated comparison use the [earlier ready protocol](#korn-mechanisms)
+on the three Tonari builds, omitting suffix512. For pair remove the final
+`end` operand from tail. For changing set `a` to N x bytes and replace the
+body with `v=$a$i; : "$i" $v end`. Both use N=256 and 8192. For formatplain
+and formatmix use 10,000 calls with file=src/session/read.rs and mode empty.
+Pass `"$i" "$file"` or `"${file%/*}" "${file##*/}" "${mode:-auto}" "$i"`
+to the same format. For scaling use the following inputs at N=512, 1024
+and 2048 with 12 interleaved launches per build. Embed N literal a bytes
+in the command in place of A. A preliminary Bash suffix2048 invocation
+exceeded the driver's 10 s timeout. Keep that input out of cross-shell medians.
+
+```bash
+shopt -s extglob; a=Abaa; for i in 1 2; do v=${a%%+(aa)}; echo ${#v}; done
+a=A; b=${a%a}b; for ((i=0;i<64;i++)); do for v in "$a" "$b" "$a"; do [[ $v == +(a|b) ]] || exit 1; done; done; echo "$i"
+```
+
+起動後の対照は 12 回。長いパターンは 512、1,024、2,048 文字で起動込み 12 回。
+上の A は a を指定数並べたもの。Bash の末尾削除 2,048 文字は試行時に 10 秒の
+上限を超えたため、この規模の比較は Tonari 同士に限った。
+
+<a id="korn-mechanisms"></a>
+## 2026-12-18 · Isolation and record input / サブシェルと行入力
+
+[28 shared scripts](noninteractive-20261218/korn.csv) ·
+[15 portable controls](noninteractive-20261218/korn-port.csv) ·
+[record input](noninteractive-20261218/korn-rows.csv) ·
+[after startup](noninteractive-20261218/korn-gate.csv).
+Medians and ranges in ms on M1 macOS 27.2.1, APFS. Native release PGO,
+302f9c9 code vs 318d6e4, same 318d6e4 checkout. Same executables and
+environment as [the portable run](#portable-rivals). Two warmups, rotate
+launch order, check stdout, empty stderr and success. The ksh93 binaries
+are different builds. Do not attribute their launch gap to source alone.
+
+```sh
+python3.14 tools/bench_noninteractive.py --korn --runs 10 "$base" "$tonari" /bin/ksh "$ksh93" /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --portable --runs 18 "$tonari" /bin/dash /bin/ksh "$ksh93" /bin/zsh /opt/homebrew/bin/bash
+```
+
+| Workload | Base | Tonari | Apple ksh | ksh93u+m | Bash |
+|---|---:|---:|---:|---:|---:|
+| sub_guard ×80 | 50.327 | 4.993 | 5.387 | 10.625 | 65.022 |
+| sub_var ×80 | 49.407 | 4.358 | 4.853 | 9.868 | 63.556 |
+| sub_local ×80 | 51.381 | 4.360 | 5.117 | 10.083 | 68.274 |
+| sub_directory ×80 | 52.032 | 52.057 | 5.405 | 10.610 | 68.202 |
+| sub_or ×80 | 51.056 | 51.300 | 5.306 | 10.326 | 68.528 |
+| sub_fallback ×80 | 52.335 | 52.522 | 5.448 | 10.405 | 69.084 |
+
+Tonari had the lowest median against the three peers for 21/28 scripts.
+Several inputs exercise the same mechanism. The portable comparison
+favored Tonari in 7/15, dash in six short launches and Apple ksh in two
+scans. Tonari beat zsh on all 15 medians. The two-thirds Bash target
+was missed for git, list, subdir, sub_directory, sub_dircheck, sub_or
+and sub_fallback. On the gated stats scan the change saved
+4.941 ms (16.807 → 11.866, Bash 75.002). Functions fell from 7.064 to
+5.107 ms, still above Apple's 4.960. Whole file 2,182,768 → 2,199,296 B,
+machine code 1,980,816 → 1,985,420 B. The read predictor and isolated
+list paths fit the hard limit and exceed the maintenance guideline.
+`otool -L` showed only libSystem.
+
+同じ仕組みを複数回測る入力を含む。3 シェルとの 28 例で 21 例が最短。
+共通 15 例では Tonari が 7 例、短い起動の dash が 6 例、走査の Apple ksh が
+2 例で最短。zsh より全 15 例で短かった。起動後の見出し集計は 4.941 ms 短縮。
+ファイルは 16,528 B、機械語は 4,604 B 増。配布上限内だが維持目安を超える。
+
+**Isolation after startup / 起動後の分離コスト**
+
+Use the same gate described below, 12 samples after two warmups.
+Columns show 82d14c5, a trial supporting conditional lists and literal
+predicates only, 318d6e4, Apple ksh and Bash. The repeat control runs
+`x=$(true 0 && true 1 && true 2 && true 3 && echo "$i")` 80 times with
+i from 0 through 79 and prints `$?:$x`. Other scripts use the korn driver.
+The borrowed local map extends the benefit to variable assignments.
+The fallback still repeats its prefix. Ranges overlap the original there.
+
+左から read 改善後、分岐と固定引数の判定だけを加えた試作、一時変数表を
+加えた採用版、Apple ksh、Bash。起動後 12 回の中央値と範囲。変数の代入を
+含む 2 例は表を加えて初めて短縮した。子で再実行する例は元の範囲と重なる。
+
+```text
+sub_guard 48.864(46.80-52.84) 1.155(1.08-1.32) 1.148(1.06-1.23) 2.145(2.05-2.33) 59.482(55.11-64.14)
+sub_var 46.961(45.73-51.48) 47.282(45.98-50.54) 0.466(0.43-0.65) 1.476(1.36-1.74) 56.281(54.72-58.75)
+sub_group 47.003(44.09-50.34) 0.459(0.40-0.51) 0.466(0.40-0.53) 1.419(1.32-1.68) 56.137(53.76-62.29)
+sub_local 48.528(47.21-51.84) 48.030(46.79-52.39) 0.606(0.50-0.66) 1.726(1.63-1.83) 60.051(58.50-63.81)
+sub_fallback 47.968(46.72-67.69) 48.250(46.65-52.87) 48.574(47.27-64.40) 1.777(1.71-3.28) 59.666(58.59-72.83)
+repeat 47.250(46.15-48.04) 0.515(0.47-0.59) 0.525(0.45-0.64) 1.644(1.55-1.87) 60.051(58.13-61.10)
+```
+
+Rust tests passed (165), shell suite 908 including seven skips against
+Bash 5.3.20. Both the baseline and candidate had the same 19 strict
+Clippy diagnostics. Linux timings were unavailable.
+Rust 試験 165 件成功、シェル試験は 908 件中 7 件スキップで失敗なし。
+Clippy の警告をエラー扱いにした場合の 19 件は変更前後で同じ。Linux は未計測。
+
+**What each script exercises / 各入力の経路**
+
+- `eval::run_arithmetic_loop` reuses the header through `arithmetic::Repeated`.
+  `typed` adds to an integer. `assign`, `indexed`, `assoc`, `replace` and
+  `substr` use `execute::run_scalar` and the assignment paths. The subscript
+  varies for indexed reads. A fixed associative key still requires the live
+  value. Preserve evaluation order when reusing storage. `case` tries a miss
+  then a match in `eval::run_case`, `test` matches a glob, `probe` performs
+  two live file checks. Keep filesystem results uncached.
+- `fmt` renders integers with `session::printf`, `write` redirects each echo
+  to /dev/null. `subst`, `fnsubst`, `sub_opt`, `sub_home`, `sub_pwd` and
+  `look` cover output, function, expansion and query routes under
+  `subshell::capture_input`. `readfile` checks and reads Cargo.lock anew.
+  These are controls for extra parsing, allocation and process creation.
+- `sub_test`, `sub_guard`, `sub_group`, `sub_var` and `sub_local` can avoid
+  80 forks with `isolated_list`. The last overwrites a name and captures
+  two arguments. `sub_fallback` discards a buffered prefix before pwd.
+  `subdir`, `sub_directory`, `sub_dircheck` still isolate cwd. `sub_or`
+  needs a child for file tests in captures. An early prototype took
+  4.497 vs 50.736 ms there but failed the descriptor alias witness.
+  A run overlapping a Git commit failed the portable Git output check.
+  The recorded rerun kept HEAD fixed.
+
+算術、代入、配列、置換、パターン、書式、リダイレクトも同時に比較した。
+`sub_local` は変数を上書きして 2 引数を出力する。`sub_fallback` は出力を
+一度破棄して子で再実行する。cd は現状も子で実行する。置換中のファイル判定は
+試作で 50.736 → 4.497 ms になったが、記述子の別名で誤ったため不採用。
+Git の出力がコミットと重なった回は破棄し、HEAD を固定して測り直した。
+
+**Read controls / 行入力の対照試験**
+
+Run the driver's `DEVELOPMENT` entries lock, functions and stats with
+base, candidate, Apple ksh and Bash in that order. Use 16 samples for
+launch, 12 for the gated run. For the latter prepend
+`echo ready; read -r gate || exit 1;` and measure from sending `go\n`
+after ready to exit. Generate short, medium and long in temporary HOME
+as 6000 × 10, 6000 × 256 and 500 × 16384 bytes, each row a zero-based
+decimal index padded with zeroes then LF. Run the first command per file.
+
+```sh
+while IFS= read -r line; do last=$line; done < "$HOME/short"; echo "$last"
+exec 3< "$HOME/medium"; while IFS= read -r v; do IFS= read -r w <&3; done < "$HOME/short"; echo "$w"
+```
+
+A shared length predictor regressed alternating reads from 28.542 to
+33.383 ms. Checking offset alone plus raw assignment still took 30.473
+vs 28.260 ms. Keep at most 32 lengths per prepared command. Read fresh
+bytes and rewind excess. For the shared-position check, give the child
+stdin containing `abc\n` 16384 times. Pause after the first line with
+`while IFS= read -r line; do echo "$line"; read x < gate; break; done`.
+Check the parent's shared offset before opening FIFO gate for writing
+and after exit. Both ksh builds gave 65536 then 4. Tonari, Bash and dash
+gave 4 both times.
+
+共通の行長予測では交互読み込みが悪化した。ループの read ごとに最大 32 行の
+長さだけを保存し、内容は毎回読み直す。起動込み 16 回、起動後 12 回。
+共有位置は 1 行目の直後と終了時に測定。両 ksh は 65536 → 4、Tonari、Bash、
+dash は両時点とも 4 だった。
+
+**Size experiment / サイズ試験**
+
+Rebuild the intermediate shared predictor with the same PGO data and
+`CARGO_PROFILE_RELEASE_OPT_LEVEL=z`. File size fell from 2,199,280 to
+1,867,472 bytes. Direct spawn of `-c :` took 2.835 vs 2.909 ms (90 runs,
+as below). Portable function took 8.755 vs 11.810 ms (9 runs).
+小型化しても起動は改善せず関数の反復が遅くなったため、従来の設定を維持した。
+
+<a id="portable-rivals"></a>
+## 2026-12-18 · Fastest peer per workload / 処理別の最速候補
+
+[All 15 cases, medians and ranges in ms](noninteractive-20261218/portable.csv).
+M1, macOS 27.2.1 arm64, APFS. Native Tonari 2f93523, checkout e836ff4,
+system dash, Apple ksh 93u+ (2012-08-01), Homebrew ksh93u+m 1.0.10
+(arm64 bottle relocated in a temporary directory), zsh 5.9, Bash 5.3.20.
+Run the new driver from that checkout, with the six paths in this order.
+
+```sh
+python3.14 tools/bench_noninteractive.py --portable --runs 18 "$tonari" /bin/dash /bin/ksh "$ksh93" /bin/zsh /opt/homebrew/bin/bash
+```
+
+Two warmups, rotating launch order, temporary HOME, en_US.UTF-8,
+inherited PATH. Check equal stdout, empty stderr and zero exit. This
+includes process launch and output capture. The four 10k loops share
+`[ "$i" -lt 10000 ]` and a counted assignment. They exercise the
+combination of test, increment and body. Tonari led the next shell by
+2.02–2.59× in these four. Repeated true launches also favored Tonari,
+but a single short invocation favored dash. The Git list and 30 inert
+groups were within 5% of the closest peer.
+
+起動から出力回収までを各 2 回予熱後、順序を変えて 18 回計測。出力・終了値を
+照合した。1 万回の 4 例は条件判定と加算を含むループ全体で次点の 2.02～2.59 倍。
+外部コマンドの反復も Tonari が速い。単発の短いコマンドは dash、ファイルの
+走査は macOS 付属の ksh が先行。Git の一覧と括弧の 30 回反復は僅差。
+
+For startup alone, rotate `os.posix_spawn` and `waitpid`, six warmups,
+90 samples, temporary HOME, PATH=/usr/bin:/bin and LC_ALL=C. Median
+`-c :` took 2.801, 1.380, 2.033, 7.427, 3.230 and 7.293 ms respectively.
+For `-c /usr/bin/true` it was 3.968, 2.473, 3.383, 9.106, 4.583 and
+8.813 ms. In a separate 120-sample run with stdout to /dev/null,
+Tonari `--version` took 2.435 ms, `-c :` 2.455, system dash 1.340
+and a local `cc -Os` empty C main 1.603. Adding 200 environment
+entries of 100 bytes each gave 2.616, 2.663, 1.529 and 1.752 ms.
+The copied dash control in /tmp exited by signal 9, so only the
+original system executable is reported. No conclusion on the cause.
+
+起動だけの比較では出力回収を外し、順序を交代して上記の条件で計測した。
+同じ場所の最小 C プログラムでもシステムの dash より時間がかかった。
+一時ディレクトリに複製した dash はシグナル 9 で終了したため除外。原因未確認。
+配布形態・実行環境も含む計測で、Linux への外挿はできない。
+
+<a id="noninteractive-loops"></a>
+## 2026-12-18 · Noninteractive loops and pipelines / 非対話のループとパイプライン
+
+Apple M1, macOS 27.2.1 arm64, APFS. Native PGO builds of 1e1dbcf and
+2f93523 with `sh tools/build-release.sh`, zsh 5.9, GNU Bash 5.3.20,
+Python 3.14. Final runs were sequential with no concurrent builds.
+Whole file / machine code (`wc -c`, `size -m`) went from
+2,199,280 / 1,988,900 B to 2,182,768 / 1,980,816 B. Only libSystem
+appears in `otool -L`. Above the 2 MB guideline. No Linux timing here.
+
+M1 実機で変更前の 1e1dbcf と 2f93523 を同じ条件でビルドし、最終計測は
+ビルドを止めて順に実行。ファイル全体で 16,512 B、機械語で 8,084 B 減少。
+維持目安の 200 万 B は超える。Linux は今回未計測。
+
+### ShellBench and Koala / 外部ベンチ
+
+Run from 2f93523. Use [ShellBench](https://github.com/shellspec/shellbench/tree/4b04d18ecd170948fcbb52a130c708fd3e08e1af)
+and [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts)
+at the linked revisions. The two CSV files keep both orders. Require
+at least a 1.05 ratio in **both** orders to call a win, symmetrically
+for a loss. A closer or reversed pair is inconclusive.
+
+```sh
+python3.14 tools/bench_shellbench.py "$spec" "$final" /bin/zsh /opt/homebrew/bin/bash
+python3.14 tools/bench_koala.py "$koala/oneliners/scripts" "$final" /bin/zsh /opt/homebrew/bin/bash --revision 1e1dbcf --pairs 10
+python3.14 tools/bench_noninteractive.py --loops --runs 12 "$base" "$final" /bin/zsh /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --development --runs 12 "$base" "$final" /bin/zsh /opt/homebrew/bin/bash
+```
+
+ShellBench had 65 wins (46 at least 2×), two close or mixed results
+and no losses among 67 comparable cases. The two remaining cases used
+cut with a here document and sed with a here string. Koala had eight
+wins, four close or mixed results and no losses. All six small inputs
+won. On the larger input sort-sort, wf, top-n and diff were inconclusive.
+
+ShellBench は比較可能な 67 件中 65 勝（うち 46 件が 2 倍以上）、僅差・
+逆転 2 件、負けなし。差が小さいのは cut と sed への入力。Koala は 8 勝、
+僅差・逆転 4 件、負けなし。小さい入力は全勝、大きい入力では sort-sort、
+wf、top-n、diff の差が小さかった。
+
+[ShellBench](noninteractive-20261218/shellbench.csv) reports operations/s
+with a one-second warmup and one timed second per shell per order, LC_ALL=C.
+The separate one-iteration Bash witness compares stdout, status, stderr,
+selected variables, positional arguments and function presence using
+`typeset -f`. Exclude the empty loop (invalid in Bash), zsh's `print`
+and macOS `expr substr` (unsupported). The harness itself increments
+`__count=$(($__count+1))` with traps installed. Improving that common
+operation also improves unrelated scores. Do not infer application
+speedups from the ratios. The exploratory pass overlapped builds and
+used `command -v` for the function check. It exposed a loss on `(true)`
+in both orders, so it was used for diagnosis only.
+
+[Koala](noninteractive-20261218/koala.csv) times six unmodified scripts,
+including launch, output transfer and exit. Use local inputs from 1e1dbcf
+(README.md, 3,894 B and docs/benchmarks.md, 1,165,208 B), isolated working
+directories, C locale and system tools. Compare every complete output
+with Bash and require success and empty stderr. Two warmups per shell,
+then ten pairs per order. Ratios use median zsh time divided by median
+Tonari time. This is a subset with local inputs.
+
+各試験で実行順を入れ替え、両順で 1.05 倍以上の差だけを勝敗とした。
+ShellBench は 1 秒予熱、1 秒計測。1 回の実行結果を Bash と照合し、空の
+ループ、print、macOS で使えない expr substr を除外。計測用カウンター自体が
+速くなった影響を含む。初回調査はビルドが重なり、両順で遅い (true) の発見に
+使った。Koala は上流の 6 本を変更せず、上記の大小 2 ファイルで起動から
+出力回収と終了まで計った。各 2 回予熱後に順序ごと 10 組の中央値を比較し、
+全出力を Bash と照合した。
+
+### Local trials / 個別の試作
+
+Use `--loops` above. Each trial below reports within-run median ms.
+Trial binaries were temporary native PGO builds, some with unrelated
+compiles running. The final comparison below is authoritative.
+
+| Pass / 試作 | Case / 条件 | Before → after, ms | Decision / 判断 |
+|---|---|---:|---|
+| 1 | guards, 100 groups | 55.901 → 3.949 | Skip inert forks under errexit and idle traps / 不要な fork を省略 |
+| 2 | format, args | 25.941 → 22.656, 10.288 → 6.492 | Reuse prepared arguments / 引数を再利用 |
+| 3 | integer, length | 11.409 → 10.853, 10.247 → 9.715 | Store computed numbers directly / 数値の再解析を省略 |
+| 4 | 100 groups with trace options | 56.125 → 3.954 | Check actual hooks / ハンドラーの有無を確認 |
+| 5 | prefix, counter | 13.333 → 10.116, 11.654 → 10.115 | Standalone steps / 単独の増減演算 |
+| 6 | empty, counter | 8.052 → 7.740, 10.094 → 9.792 | One lookup for loop step / ループ更新の検索を統合 |
+| 7 | dollar, trapcount | 36.257 → 10.192, 27.009 → 12.444 | Reuse eligible parameter expressions / 単純な式の再利用 |
+| 8 | prefix, counter | 10.444 → 9.743, 10.560 → 10.038 | Share step logic with arithmetic commands / 算術コマンドでも共用 |
+| 9 | decimal, dollar | 9.707 → 9.243, 9.748 → 9.317 | Evaluate load and constant directly / 定数との演算を直接評価 |
+| 10 | catalog | 15.213 → 13.578 | Reuse read argv, preserve bindings / 一時代入を保ち引数を再利用 |
+| 11 | sum, repeated in reverse | 11.190 → 10.990, 11.386 → 11.280 | Reject second variable shortcut / 変数同士の専用処理は見送り |
+
+Pass 4 uses `set -ET; for ((i=0;i<100;i++)); do (exit 0); done; echo "$i"`
+(Bash options, no zsh score). Final 3.483 ms (3.38–4.08), before
+56.596 (55.38–68.19), Bash 70.831 (70.23–91.68). Passes 3/4 branched
+from 2, merged for 5. Passes 9/10 branched from 8. Combine those with
+the live PIPESTATUS correction in 2f93523. The last prototype added
+844 machine-code bytes and had overlapping ranges for sum in both
+24-run trials. Dollar went from 9.987 to 10.044 and 10.723 to 11.005.
+Keep the simpler implementation.
+
+第4巡は Bash のトレース継承オプションのため zsh を除外。第3・4巡は第2巡から、
+第9・10巡は第8巡から分けて測定した。採用版には PIPESTATUS の修正も含む。
+最後の試作では 24 回ずつ順番を変えても合計処理の差が小さく、定数加算では
+やや遅く、機械語が 844 B 増えたので採用しなかった。
+
+### Fixed workloads / 固定入力
+
+[Median and range in ms](noninteractive-20261218/times.csv) include
+startup, stdout collection and exit. Two warmups, rotating shell order,
+same output, zero exit and empty stderr. Temporary HOME, inherited PATH
+and en_US.UTF-8 for `-c` runs. Use 2f93523 as the checkout for all
+binaries, including the Git input. The loops and development suites
+use 12 measurements. Run the three extra commands below individually
+through the same driver (20 measurements). For the controls (16), run
+Git by itself and repeat the corresponding while loop on a saved file
+1 or 16 times per process.
+
+```bash
+trap 'exit 1' HUP TERM; n=0; while IFS= read -r line; do ((++n)); case "$line" in '## '*) printf '%d %s\n' "$n" "${line#* }";; esac; done < docs/benchmarks.md
+git log -300 --format='%h %s' 2f93523 | while IFS= read -r line; do case "$line" in *Merge*) continue;; esac; printf '%s\n' "$line"; done
+git ls-files | while IFS= read -r f; do case "$f" in *.rs) printf '%s\n' "${f%.rs}";; esac; done
+```
+
+For GNU Hello 2.12.2 use the verified archive in `tools/ci/external-shell.sh`.
+From its root invoke each shell directly on `./configure --help`,
+`build-aux/config.guess` and `build-aux/config.sub arm64-apple-darwin`.
+Use 24 runs, C locale, temporary HOME, CONFIG_SHELL set to that shell
+and PATH=/usr/bin:/bin. This measures help and host detection only.
+
+| ms | 1e1dbcf | 2f93523 | zsh | Bash |
+|---|---:|---:|---:|---:|
+| Index headings / 見出し抽出 | 26.837 | 22.702 | 560.221 | 89.250 |
+| Print file / 行出力 | 15.520 | 13.607 | 90.621 | 36.545 |
+| Git changes / 履歴加工 | 24.863 | 24.951 | 27.766 | 32.289 |
+| Git manifest / 一覧加工 | 21.354 | 21.455 | 24.859 | 29.061 |
+| configure --help | 58.785 | 58.562 | 72.523 | 79.396 |
+| config.guess | 16.295 | 16.342 | 17.186 | 22.771 |
+| config.sub | 5.875 | 5.836 | 9.935 | 12.459 |
+
+The heading index reads 10,087 lines and increments on every line.
+The existing stats case increments only for headings, so its time
+barely changed. Git log alone took 22.79 ms. Replaying its output 16
+times in one shell took 15.17 → 14.99 ms. The untrapped read loop
+already reused its arguments. No repeatable gain on the Git pipelines,
+GNU scripts or external cut. Git and external launches can exceed
+two thirds of Bash time. Do not infer a general speedup for tools.
+
+起動から終了までを同じ入力で比較し、標準出力・終了値・標準エラーを確認。
+2 回予熱後、順序を変えて通常 12 回、上記 3 例は 20 回、Git 単独と保存した
+出力の再処理は 16 回、GNU Hello 付属のヘルプと機種判定は 24 回計測。
+見出し抽出は全 10,087 行で加算する。見出し行だけ加算する stats では差が
+小さい。Git 履歴の取得だけで 22.79 ms。保存した履歴を 16 回処理しても
+15.17 → 14.99 ms。トラップなしでは従来から引数を再利用している。
+Git、GNU 付属スクリプト、外部の cut は変更前とほぼ同じ。外部処理が多い
+ケースには Bash の 2/3 を超えるものがある。
+
+The [per-case source audit](external-shell-review.csv) maps the 70 upstream
+inputs. On this revision `eval::LoopProgram::run` prepares after two
+visits. Assignment, local and null cases still perform live variable
+writes. `run_literal` reuses argv for positional arguments, tests, output
+and status builtins. Keep live DEBUG, function, attribute and redirection
+checks. `run_if` and `run_case` still evaluate their guards. Definitions
+can replace a function and `eval` reparses its string. `Program::run`,
+`Variables::step` and `Session::update_decimal` remove repeated parsing,
+stack evaluation or a second lookup for eligible counters. Length uses
+`stored_char_count`. Substring, trim and replace still need the selected
+range or match. Braces reuse the program. `foreground_builtin` can resolve
+inert groups, while `capture_simple` handles simple substitutions.
+
+For the ten writer pipelines `capture_with_writer` can avoid a shell.
+The twenty redirected cut/sed cases preserve an observable substitution
+parent in `capture_input`. Short documents already take a pipe in
+`here_input::open`. Removing this parent changes PPID. Koala's sort,
+sort-sort, wf and top-n reach `run_pipeline` and `spawn_resolved`.
+The latter two add grep, uniq and sort, and top-n can close early.
+Diff and set-diff add two asynchronous pipelines, named pipes and a
+comparison. Keep tool work, pipe lifetime, child status and signals.
+No attempt to recognize or replace particular external utilities.
+
+[各入力の対応表](external-shell-review.csv)に加え、今回はループの引数、
+代入、算術、サブシェルの経路を再確認。単純な十進数でだけ再解析・再検索を
+減らし、関数の差し替え、属性変更、DEBUG とリダイレクトは毎回確認する。
+文字列の範囲やパターンの照合は残る。出力を渡すパイプと違い、外部コマンドに
+直接入力をリダイレクトする 20 件では、親 PID が変わるので子シェルを残す。
+Koala は整列、集計、途中終了、名前付きパイプを伴う非同期実行を含む。
+外部ツールを置換せず、終了値やパイプの寿命を維持した。
+
+<a id="developer-commands"></a>
+## 2026-12-18 · Commands in a working tree / 開発中のコマンド
+
+Apple M1, macOS 27.2.1 arm64, APFS, Git 2.54.0, ripgrep 16.0.0,
+zsh 5.9 and GNU Bash 5.3.20. Build 7ac1b44 and cbc05d4 with
+`sh tools/build-release.sh` (native PGO). In the cbc05d4 checkout run
+`python3.14 tools/bench_noninteractive.py --development --runs 12 "$base" "$final" /bin/zsh /opt/homebrew/bin/bash`.
+Rotate the order after two warmups and check the same stdout, zero exit
+and empty stderr for each command. Temporary HOME, inherited PATH,
+en_US.UTF-8. Median ms (min–max) from launch through exit.
+
+M1 上で同一の作業ツリーと入力を使い、予熱2回の後、順番を変えて各12回実行。
+標準出力、終了値、標準エラーを確認した。起動から終了までの中央値と範囲（ms）。
+
+| Case / 入力 | 7ac1b44 | cbc05d4 | zsh | Bash |
+|---|---:|---:|---:|---:|
+| repo | 31.687(29.93-33.05) | 31.678(30.08-33.27) | 33.663(32.32-37.34) | 38.015(36.39-39.16) |
+| check | 5.030(4.29-5.93) | 4.712(4.21-5.12) | 5.742(5.28-6.14) | 9.815(9.04-10.69) |
+| exports | 13.176(11.93-16.59) | 13.906(11.85-19.21) | 16.023(13.55-21.19) | 20.235(18.61-23.86) |
+| manifest | 5.475(4.98-7.53) | 5.355(4.80-5.86) | 7.155(6.46-7.68) | 11.952(11.13-12.30) |
+| list | 23.593(22.88-25.14) | 23.600(22.78-24.74) | 27.256(26.45-58.28) | 31.802(30.59-35.84) |
+| lock | 4.762(4.32-5.41) | 4.764(4.15-5.66) | 8.569(8.10-9.56) | 10.791(10.30-12.84) |
+| stats | 21.788(21.38-23.78) | 20.424(19.89-22.08) | 567.534(560.34-591.15) | 83.200(82.35-88.03) |
+| functions | 11.331(10.88-11.70) | 10.645(10.25-11.85) | 86.330(85.78-91.99) | 31.214(30.77-33.35) |
+
+The commands find changed files in Git, check build tools, count files with
+public items via rg/cut/sort/wc, list nonempty Rust sources, filter tracked
+paths, extract package names from Cargo.lock, count headings in this document
+and extract top-level private function names from src/session.rs. Only the
+last four execute the changed read path. Git and the search pipeline spend
+most of their time in other programs. The search median rose within overlapping
+ranges. No speedup claimed for those operations. A preliminary unquoted
+parenthesis in the function-name pattern failed in zsh, so the timed version
+quotes it in every shell.
+
+順に Git の変更ファイル取得、ビルドツール確認、公開項目を含むファイルの
+集計、空でない Rust ファイル一覧、Git 管理パスの抽出、Cargo.lock からの
+パッケージ名抽出、本文書の見出し集計、src/session.rs の関数名抽出。
+今回の read の変更を通るのは末尾4件。Git や検索には外部プログラムの時間も
+含まれる。検索の中央値は増え、測定範囲は重なった。これらの高速化は
+確認できていない。予備試験で zsh が括弧をパターンと解釈したため、関数名の
+抽出では各シェル共通で括弧を引用した。
+
+For a second pass compare the base, a smaller first seekable read (line buffer
+capacity clamped to 512–4,096 B, then full blocks), borrowing restored names
+and collecting only deferred hooks, and the latter with direct IFS restore.
+Same protocol. For plain and split use
+`n=0; while read -r line; do ((++n)); done < src/session.rs; echo "$n"`
+and substitute `IFS=: read -r k v` for split. For glob use
+`n=0; for f in src/*.rs src/*/*.rs; do while IFS= read -r line; do case "$line" in *TODO*) ((++n));; esac; done < "$f"; done; echo "$n"`
+(86,104 lines).
+
+同じ条件で最初の読み込みを512〜4,096 Bに調整した案、復元後の処理が必要な
+名前だけを保存する案、後者に IFS の直接復元を加えた採用版を比較した。
+
+| Case / 入力 | Base / 変更前 | Smaller read / 読み込み量 | Hooks / 復元処理 | Final / 採用版 |
+|---|---:|---:|---:|---:|
+| lock | 4.476(4.02-4.82) | 4.438(3.91-4.98) | 4.428(3.87-4.94) | 4.268(3.92-5.23) |
+| stats | 21.889(21.10-24.18) | 21.468(21.16-22.06) | 21.061(20.68-21.51) | 20.358(19.98-21.11) |
+| functions | 11.232(10.94-11.62) | 10.801(10.42-11.28) | 10.747(10.51-11.13) | 10.595(10.34-11.04) |
+| plain | 10.587(10.22-11.10) | 10.092(9.75-10.88) | 10.582(10.18-10.68) | 10.714(10.16-11.00) |
+| split | 11.933(11.27-12.36) | 11.776(11.42-12.07) | 11.783(11.38-11.97) | 11.362(10.86-12.27) |
+| glob | 154.067(152.91-166.76) | 148.703(147.15-152.64) | 150.514(149.39-155.48) | 144.141(143.31-173.18) |
+
+A gated repeat as in [the previous measurement](#noninteractive-zsh)
+ran alongside the integration suite. Times from releasing stdin through exit.
+
+前回同様、統合テスト実行中に起動後の合図から終了までを測った。
+
+| Case / 入力 | Base / 変更前 | Final / 採用版 | Bash |
+|---|---:|---:|---:|
+| lock | 0.897(0.80-1.74) | 0.826(0.76-1.07) | 2.032(1.93-2.21) |
+| functions | 7.687(7.20-9.03) | 7.165(6.77-7.80) | 23.246(22.40-24.33) |
+| stats | 18.362(17.93-19.65) | 17.174(16.64-19.23) | 76.245(75.28-78.61) |
+
+During repeated heading counts, macOS `sample` (2 s, 1 ms interval) put
+491 of 1,359 samples in lseek and 459 in read. The smaller fill saved little
+on mixed lengths and could require another system call for a long first line,
+so keep the existing read size. Direct IFS restoration skips the temporary
+binding table while retaining a real shell variable for callbacks.
+All four files were 2,199,280 B. Machine code in table order was
+1,987,156 / 1,986,316 / 1,986,376 / 1,988,900 B. Final linkage is libSystem only.
+Linux timings remain unmeasured.
+
+見出し集計では1,359標本中491件が lseek、459件が read だった。
+読み込み量の削減は長短の混じる行で効果が小さく、先頭が長い場合は
+読み込み回数が増え得るため見送った。採用版は IFS を実際に設定しつつ、
+元の値を直接退避する。ファイルサイズは同じで、機械語は変更前から
+1,744 B 増加した。Linux での速度は未測定。
+
+<a id="noninteractive-zsh"></a>
+## 2026-12-18 · Noninteractive commands / 非対話コマンド
+
+Apple M1, macOS 27.2.1 arm64, APFS. Local native PGO builds from
+`sh tools/build-release.sh` at 67aa009 (0.2.7) and 06b7c9b, system
+zsh 5.9, Homebrew Bash 5.3.20, Apple Git 2.54.0, ripgrep 16.0.0.
+From the project root run
+`python3.14 tools/bench_noninteractive.py --runs 12 "$base" "$candidate" /bin/zsh /opt/homebrew/bin/bash`.
+Same `-c` text, temporary HOME, inherited PATH and en_US.UTF-8. Two warmups,
+then rotate execution order. Check identical stdout, empty stderr and zero exit.
+Median ms (min–max), including process creation and output collection.
+
+同じ M1 上で各シェルに同じ `-c` を渡し、2回の予熱後、順番を入れ替えて
+12回測定。起動から出力取得までの中央値（最小–最大）を ms で示す。
+標準出力の一致、標準エラーが空、正常終了を毎回確認した。
+
+| Case / 入力 | 0.2.7 | Candidate / 変更後 | zsh | Bash |
+|---|---:|---:|---:|---:|
+| startup | 3.985(3.74-4.32) | 3.829(3.50-4.36) | 4.773(4.32-5.93) | 8.904(8.46-9.45) |
+| pwd | 4.012(3.61-4.46) | 3.930(3.34-4.27) | 4.664(4.44-5.17) | 9.008(8.37-9.35) |
+| git | 16.787(15.94-53.16) | 16.679(15.62-17.08) | 17.570(16.50-20.97) | 21.722(20.45-22.97) |
+| search | 6.861(6.38-9.75) | 6.999(6.30-7.57) | 7.919(7.38-8.62) | 12.025(11.35-12.42) |
+| pipe | 7.611(6.83-10.15) | 7.597(6.75-9.42) | 9.496(8.56-10.80) | 13.272(12.57-14.30) |
+| glob | 4.395(4.06-4.52) | 4.336(3.94-5.42) | 5.383(5.00-6.30) | 9.728(9.12-11.91) |
+| capture | 4.033(3.64-4.49) | 3.853(3.39-4.29) | 5.595(5.11-5.94) | 9.851(9.07-10.40) |
+| launch | 26.193(25.04-27.19) | 26.235(24.91-27.00) | 41.277(37.87-47.66) | 44.308(42.17-46.97) |
+| math | 5.460(4.89-5.79) | 5.299(4.73-8.60) | 9.937(9.37-15.65) | 23.643(22.62-29.10) |
+| call | 7.247(6.78-8.39) | 7.220(6.28-9.17) | 21.980(20.94-22.97) | 21.302(20.16-22.22) |
+| format | 6.060(5.91-6.26) | 6.003(5.65-6.18) | 12.408(12.02-12.98) | 18.303(17.80-19.26) |
+| trim | 4.837(4.61-5.10) | 4.703(4.17-5.07) | 9.173(8.81-9.57) | 19.199(18.64-19.51) |
+| test | 4.664(4.36-4.98) | 4.439(4.00-4.75) | 8.332(7.96-10.16) | 15.182(14.66-15.73) |
+| replace | 5.204(4.83-5.86) | 4.826(4.54-7.45) | 10.175(9.54-11.40) | 18.441(17.62-20.98) |
+| short | 4.328(4.21-5.25) | 4.261(3.85-5.47) | 6.924(6.55-7.52) | 9.981(9.48-11.35) |
+| tail | 9.101(8.71-9.66) | 4.829(4.33-6.46) | 554.993(550.17-565.43) | 25.639(24.92-27.32) |
+| escaped | 13.386(13.11-13.70) | 12.532(11.97-12.73) | 462.663(460.12-466.91) | 23.568(23.38-26.15) |
+| colon | 12.074(11.92-12.36) | 11.527(11.01-12.27) | 551.886(550.07-559.50) | 26.066(25.61-27.83) |
+
+The last four rows read 200 distinct records from a regular file. Repeat just
+these inputs after startup by prefixing each command from `records(home)` with
+`echo ready; read -r gate || exit 1;` and timing from writing a newline
+to stdin after the ready line through exit. Same rotation and checks, without
+zsh. The integration suite was running concurrently during this second pass.
+
+末尾4件は通常ファイルから異なる200行を読む。起動後の再測定は上記の
+合図を待って標準入力に改行を送ってから終了まで。統合テストと並行して
+実施した。
+
+| Case / 入力 | 0.2.7 | Candidate / 変更後 | Bash |
+|---|---:|---:|---:|
+| short | 0.770(0.71-0.87) | 0.771(0.72-0.86) | 1.585(1.53-1.66) |
+| tail | 5.339(5.18-5.66) | 1.115(1.04-1.28) | 17.079(16.82-17.96) |
+| escaped | 9.912(9.67-10.29) | 8.785(8.58-9.20) | 15.213(15.00-15.72) |
+| colon | 8.807(8.50-10.72) | 8.090(7.68-8.67) | 18.295(17.58-18.96) |
+
+Keep the bounded split. It removes the scan over 2,048 words in the last
+value. Short lines were unchanged within variation. Both local files are
+2,199,280 B, machine code 1,987,556 → 1,987,156 B, linked only to libSystem.
+Only the read cases exercise the change. Git timings overlap. These samples
+do not establish an advantage for every script or platform. A separate
+exploratory 8,000-character global substitution loop (1,000 iterations)
+timed out in zsh at 10 s and is excluded.
+
+最後の変数に入る2,048語の走査を省けたため採用した。短い行は誤差の範囲。
+ファイル全体は同サイズ、機械語は400 B減。今回変更したのは末尾4件の
+読み取り処理だけ。Git は測定範囲が重なり、すべての環境やスクリプトでの
+優位性は示していない。別途試した8,000文字の全置換1,000回は zsh で
+10秒の制限を超えたため表には含めていない。
+
 <a id="rpm-payload"></a>
 ## 2026-12-18 · RPM payload / RPM 圧縮
 

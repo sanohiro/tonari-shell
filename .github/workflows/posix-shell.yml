@@ -45,6 +45,7 @@ jobs:
       - run: cargo test --locked --target x86_64-unknown-linux-musl
       - run: python3 -m unittest discover -s tests/compat -p test_benchmark_helpers.py
       - run: python3 tests/compat/test_release_size.py
+      - run: python3 tests/compat/test_pnut.py
 
   integration:
     strategy:
@@ -83,6 +84,10 @@ jobs:
             python3 tests/review_nesting.py "$PWD/bin/tonari" "$reference"
           fi
           python3 tests/compat/source_review.py "$reference" bin/tonari --runs 0
+
+      - name: Check Pnut compiler and generated scripts
+        if: matrix.reference == 'system'
+        run: python3 tools/bench_pnut.py smoke bin/tonari /bin/bash
 
   compare:
     needs: build

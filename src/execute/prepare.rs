@@ -22,29 +22,86 @@ pub(crate) struct PreparedCommand {
     pub(super) read_redirect_word: bool,
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
-    refresh_from: usize,
+    refresh: std::ops::Range<usize>,
+    line_sizes: Option<Box<crate::session::LineSizes>>,
 }
+
+// Assignment expansion can return a borrowed slice. Reuse that evaluator
+// only when quoting also guarantees exactly one argument, even if empty.
+// Read the live binding every time, including after a scope change.
+fn loop_argument<'a>(word: &'a Word, session: &'a Session) -> Option<&'a str> {
+    use crate::word::Part;
+    if let Some(value) = word.stored_single_field_parameter(session) {
+        return Some(value);
+    }
+    let Word::Expanded(parts) = word else {
+        return None;
+    };
+    match parts.as_slice() {
+        _ if word.quoted_parameter()
+            && word
+                .single_parameter()
+                .is_some_and(|name| name.ends_with(']')) => {}
+        [Part::Trim(t)] if t.quoted => {}
+        [Part::Modify(m)] if m.quoted => {}
+        [Part::Alternative(a)] if a.quoted && plain_word_text(&a.word).is_some() => {}
+        _ => return None,
+    }
+    resolve_simple_rhs(session, word, &mut [0; 128])
+}
+
+// A concatenation of literal text and quoted scalars produces one field.
+// Only the destination survives a call. Read even the first binding afresh.
+fn joined_argument(word: &Word, session: &Session, mut slot: Option<&mut String>) -> Option<()> {
+    use crate::word::Part;
+    let Word::Expanded(parts) = word else {
+        return None;
+    };
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut parameter = false;
+    if let Some(s) = slot.as_deref_mut() {
+        s.clear();
+    }
+    for part in parts.iter() {
+        let text = match part {
+            Part::Text(s) => s.as_str(),
+            Part::Parameter { name, quoted: true } if crate::word::is_identifier(name) => {
+                parameter = true;
+                session.referenced_scalar(name)?
+            }
+            _ => return None,
+        };
+        if let Some(s) = slot.as_deref_mut() {
+            s.push_str(text);
+        }
+    }
+    if let Some(s) = slot
+        && s.capacity() > 64 * 1024
+        && s.len() < s.capacity() / 4
+    {
+        s.shrink_to_fit();
+    }
+    parameter.then_some(())
+}
+
 impl PreparedCommand {
     pub(crate) fn literal_builtin(
         statement: &crate::parser::Statement,
         session: &mut Session,
     ) -> Option<Box<Self>> {
-        let (raw_words, raw_redirects, raw_assignments, has_keywords): (
-            &[Word],
-            &[Redirect<Word>],
-            &[(String, crate::parser::Assignment<Word>)],
-            bool,
-        ) = match &statement.command {
-            crate::parser::Command::Simple(words) => (words, &[], &[], false),
+        let (raw_words, raw_redirects, raw_assignments, has_keywords) = match &statement.command {
+            crate::parser::Command::Simple(words) => (&words[..], &[][..], &[][..], false),
             _ => {
                 let cmd = statement.single_stage()?;
                 if cmd.compound.is_some() {
                     return None;
                 }
                 (
-                    &cmd.words,
-                    &cmd.redirects,
-                    &cmd.assignments,
+                    &cmd.words[..],
+                    &cmd.redirects[..],
+                    &cmd.assignments[..],
                     !cmd.keyword_args.is_empty(),
                 )
             }
@@ -91,17 +148,21 @@ impl PreparedCommand {
         }
         let mut words = Vec::with_capacity(raw_words.len());
         let mut literal_has_braces = false;
-        let mut refresh_from = 0;
+        let mut refresh = 0..0;
         let simple_output =
             matches!(name, "printf" | "echo" | ":" | "[" | "test") && assignments.is_empty();
         for word in raw_words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
-            } else if simple_output && word.stored_single_field_parameter(session).is_some() {
+            } else if simple_output
+                && (loop_argument(word, session).is_some()
+                    || joined_argument(word, session, None).is_some())
+            {
                 // Read these together just before each invocation, including the first.
-                if refresh_from == 0 {
-                    refresh_from = words.len();
+                if refresh.is_empty() {
+                    refresh.start = words.len();
                 }
+                refresh.end = words.len() + 1;
                 words.push(String::new());
             } else if session.shopt.braceexpand
                 && statement.location.text().len() <= 1024
@@ -117,7 +178,7 @@ impl PreparedCommand {
             }
         }
         // A brace product can change the argv index of subsequent words.
-        if refresh_from != 0 && literal_has_braces {
+        if !refresh.is_empty() && literal_has_braces {
             return None;
         }
         let redirects = if raw_redirects.is_empty() {
@@ -145,7 +206,7 @@ impl PreparedCommand {
             read_redirect_word: expands_read_redirect(raw_redirects),
             literal_has_keywords: has_keywords,
             literal_has_braces,
-            refresh_from,
+            refresh,
             words,
             redirects,
             assignments,
@@ -163,10 +224,27 @@ impl PreparedCommand {
             || self.literal_has_braces && !session.shopt.braceexpand
             || session.keyword && self.literal_has_keywords
             || session.xtrace
-            || session.traps.observes_commands()
             || session.jobs.controlling()
         {
             return None;
+        }
+        // Only reuse argv here. DEBUG must still run before expansion, and
+        // read must install its temporary IFS and dispatch signals as usual.
+        if session.traps.observes_commands() {
+            if session.traps.in_action()
+                || session.traps.debug_handler()
+                || !self.redirects.is_empty()
+            {
+                return None;
+            }
+            match (self.words[0].as_str(), self.assignments.as_slice()) {
+                (
+                    ":" | "true" | "false" | "echo" | "printf" | "test" | "[" | "set" | "read",
+                    [],
+                ) => {}
+                ("read", [(key, _)]) if key == "IFS" => {}
+                _ => return None,
+            }
         }
         if !self.assignments.is_empty()
             && (session.functions.contains_key(&self.words[0])
@@ -180,43 +258,57 @@ impl PreparedCommand {
         if session.noclobber && self.redirects.iter().any(|r| r.target == Target::Write) {
             return None;
         }
-        if self.refresh_from != 0 {
+        let mut transfer_last = false;
+        if !self.refresh.is_empty() {
             let name = &self.words[0];
-            if session.functions.contains_key(name) || session.disabled_builtins.contains(name) {
+            if session.functions.contains_key(name)
+                || session.disabled_builtins.contains(name)
+                || session.is_nameref("GLOBIGNORE")
+            {
                 return None;
             }
             let all_words: &[Word] = match &statement.command {
                 crate::parser::Command::Simple(words) => words,
                 _ => &statement.single_stage()?.words,
             };
-            let raw = &all_words[self.refresh_from..];
-            let slots = &mut self.words[self.refresh_from..];
-            // Resolve a pair once, before copying either value. A missing
-            // parameter must fall back without copying a large earlier one.
-            if let [first, second] = raw
-                && second.as_literal().is_none()
-            {
-                let a = first.stored_single_field_parameter(session)?;
-                let b = second.stored_single_field_parameter(session)?;
-                crate::session::copy_text(&mut slots[0], a);
-                crate::session::copy_text(&mut slots[1], b);
-            } else {
-                // Validate the tail before copying the first value. A late missing
-                // parameter must run normal expansion, which will build its own argv.
-                if raw[1..].iter().any(|w| {
-                    w.as_literal().is_none() && w.stored_single_field_parameter(session).is_none()
-                }) {
-                    return None;
+            let raw = &all_words[self.refresh.clone()];
+            let slots = &mut self.words[self.refresh.clone()];
+            // Resolve each field once in bounded batches. A failed refresh
+            // never dispatches partial argv. Joined words rebuild their slot
+            // from scratch on the next visit.
+            for (raw, slots) in raw.chunks(8).zip(slots.chunks_mut(8)) {
+                let mut fields = [None; 8];
+                for ((word, slot), field) in raw.iter().zip(slots.iter_mut()).zip(fields.iter_mut())
+                {
+                    // This same word already produced exactly one field.
+                    // Unquoted expansions must still check the current IFS.
+                    if word.as_literal().is_some()
+                        || slot.len() >= 256
+                            && word.stored_parameter(session).is_some_and(|value| {
+                                value.as_bytes().last() == slot.as_bytes().last() && value == slot
+                            })
+                            && (word.quoted_parameter()
+                                || !session.is_nameref("IFS")
+                                    && session.ifs().as_ref() == crate::word::DEFAULT_IFS)
+                    {
+                        continue;
+                    }
+                    *field = loop_argument(word, session);
+                    if field.is_none() {
+                        joined_argument(word, session, Some(slot))?;
+                    }
                 }
-                for (word, slot) in raw.iter().zip(slots) {
-                    if word.as_literal().is_none() {
-                        crate::session::copy_text(
-                            slot,
-                            word.stored_single_field_parameter(session)?,
-                        );
+                for (slot, field) in slots.iter_mut().zip(fields) {
+                    if let Some(value) = field {
+                        crate::session::copy_text(slot, value);
                     }
                 }
             }
+            // A large unquoted field can skip splitting on its next
+            // visit only if we keep the previously validated bytes.
+            transfer_last = self.refresh.end == self.words.len()
+                && self.words.last().is_some_and(|s| s.len() >= 8192)
+                && raw.last().is_some_and(Word::quoted_parameter);
         }
         let selected = builtin(self, status, session);
         if selected.is_none() && self.words[0].starts_with('/') && self.redirects.is_empty() {
@@ -224,10 +316,7 @@ impl PreparedCommand {
             let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
             let result = start(
                 self,
-                None,
-                None,
-                None,
-                false,
+                StagePipes::default(),
                 status,
                 session,
                 Default::default(),
@@ -244,6 +333,27 @@ impl PreparedCommand {
             })));
         }
         let selected = selected?;
+        // A plain raw read with no callbacks sees the empty IFS only in
+        // the splitter. Keep predictions local to this loop command.
+        if matches!(selected, Builtin::Read)
+            && matches!(self.assignments.as_slice(), [(key, value)] if key == "IFS" && value.is_empty())
+            && self.redirects.is_empty()
+            && !session.interactive
+            && !session.traps.active()
+            && let [_, flag, var] = self.words.as_slice()
+            && flag == "-r"
+            // A timeout reference can inspect the temporary IFS binding.
+            && !session.is_nameref("TMOUT")
+            && session.plain_read_target(var)
+        {
+            let flow = session.read_line(
+                &self.words[1..],
+                status,
+                self.line_sizes.get_or_insert_default(),
+            );
+            session.remember_literal_argument(&self.words);
+            return Some(flow);
+        }
         if matches!(selected, Builtin::Set) {
             // set -- consumes its argv. Keep the loop template immutable and
             // reuse the storage of the live positional arguments on replacement.
@@ -261,7 +371,14 @@ impl PreparedCommand {
             Flow::Continue(1)
         });
         session.substitutions.finish(scope, &mut session.traps);
-        session.remember_literal_argument(&self.words);
+        if transfer_last && let Some(slot) = self.words.last_mut() {
+            // This argument is rebuilt on every visit. Transfer it to $_
+            // and clear the recycled slot so it cannot pass a reuse check.
+            std::mem::swap(slot, session.last_argument.get_or_insert_with(String::new));
+            slot.clear();
+        } else {
+            session.remember_literal_argument(&self.words);
+        }
         Some(flow)
     }
 
@@ -844,13 +961,14 @@ pub(super) fn prepare_expanded(
         *index = words.len() - 1 - *index;
     }
     let mut cmd = PreparedCommand {
+        line_sizes: None,
         expanded_subscripts: marked,
         missing_hook: false,
         missing_path: false,
         read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
         literal_has_keywords: false,
         literal_has_braces: false,
-        refresh_from: 0,
+        refresh: 0..0,
         deferred_redirects: Vec::new(),
         enclosing_redirect_depth: false,
         resolved: None,

@@ -408,6 +408,30 @@ fn substitute_inner(
         out.push_str(&text[copied..]);
         return out;
     }
+    // A deterministic edge needs no table of every possible start.
+    // Keep the shell's empty-input rules in the general path below.
+    if let Some(group) = group
+        && !text.is_empty()
+    {
+        let edge = if mode == Suffix {
+            group
+                .repeated_suffix(&text, true)
+                .map(|start| start.map(|i| i..text.len()))
+        } else {
+            group
+                .repeated_prefix(&text, true)
+                .map(|end| end.map(|i| 0..i))
+        };
+        match edge {
+            Some(Some(range)) if mode != All || range.end == text.len() => {
+                let replacement = literal_replacement(template, &text[range.clone()], expand_amp);
+                text.replace_range(range, &replacement);
+                return text;
+            }
+            Some(None) if matches!(mode, Prefix | Suffix) => return text,
+            _ => {}
+        }
+    }
     if let Some(ends) =
         crate::pattern::extended::spans::match_ends(compiled, &text, mode == Suffix, true)
     {

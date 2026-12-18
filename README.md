@@ -38,6 +38,7 @@ Tonari implements Bash syntax and behavior from scratch in Rust. [CI](.github/wo
 | yash | POSIX shell (`sh`) | 11,034 of 11,079 passed (99.6%) |
 | Oils | Extended patterns (`extglob-match`) | All 29 passed |
 | bensch | Interactive shell (`posix_core`) | All 119 passed |
+| [Pnut](docs/compatibility.md#pnut) | Shell-based C compiler | Rebuilt itself byte for byte |
 | brainbash | Brainfuck interpreter written in Bash | Ran unmodified and printed `A` |
 
 [Full test results](docs/compatibility.md#external-results) · [Differences from Bash](docs/compatibility.md#intentional-differences)
@@ -61,6 +62,12 @@ In a separate Apple M1 comparison, Tonari used less memory than Bash after the f
 | Empty history | 1,184 KiB | 2,736 KiB |
 | 50,000 saved commands | 2,400 KiB | 7,024 KiB |
 | After opening and closing a list of 20,000 completions three times | 2,528 KiB | 4,240 KiB |
+
+## Acknowledgments
+
+Thank you to the people behind [GNU Bash](https://www.gnu.org/software/bash/), [fish](https://fishshell.com/) and [ksh93](https://github.com/ksh93/ksh). Bash guides how Tonari runs scripts, fish inspired its interactive completion, and ksh93 showed us how to [run subshells without always starting a new process](docs/ksh93.md).
+
+We also learned from [fzf](https://github.com/junegunn/fzf) for filtering, [Neovim](https://neovim.io/) for redrawing the picker, and [ripgrep](https://github.com/BurntSushi/ripgrep) and [Align](https://github.com/sanohiro/align) for searching and splitting text.
 
 ## License
 
