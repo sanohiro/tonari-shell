@@ -15899,13 +15899,20 @@ EOF""", 0, b"tOK\nokOK\n$'literal'\n", minimum=(5, 2))
         os.write(fd, b"e")
         self.read_until(fd, b"xample")
         os.write(fd, b"\x1b[C\r")
-        self.read_until(fd, b"<qexample>\r\n")
+        # A tty can echo the next command before editing resumes. A cancel
+        # frame also contains the old prompt before ^C. Only accept a prompt
+        # after the event, including when both arrive in the same read.
+        def next_prompt(event):
+            data = self.read_until(fd, event)
+            self.read_until(fd, PROMPT, initial=data.partition(event)[2])
+
+        next_prompt(b"<qexample>\r\n")
         os.write(fd, b"shopt -s histverify\recho first\r")
-        self.read_until(fd, b"first\r\n")
+        next_prompt(b"first\r\n")
         os.write(fd, b"\x1b[200~!!\necho wrong >cancelled\n\x1b[201~\r")
-        self.read_until(fd, b"echo first")
+        self.read_until(fd, PROMPT + b"echo first")
         os.write(fd, b"\x03")
-        self.read_until(fd, PROMPT)
+        next_prompt(b"echo first^C")
         os.write(fd, b"echo cancel-''verified\r")
         self.read_until(fd, b"cancel-verified\r\n")
         self.assertFalse((self.cwd / "cancelled").exists())
