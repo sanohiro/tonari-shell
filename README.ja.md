@@ -1,10 +1,25 @@
 # Tonari
 
-[English](README.md) · [利用ガイド](docs/guide.ja.md)
+[English](README.md) · [インストール](#インストールして試す) · [利用ガイド](docs/guide.ja.md)
 
-**いつもの Bash 設定で、fish のような補完を。** Tonari は macOS と Linux で動く、Rust 製の高速で軽量な Bash 互換シェルです。
+**Bash の設定はそのまま。fish 風の補完は最初から。**
+
+Tonari は Rust 製の高速で軽量な Bash 互換シェルです。macOS と Linux で普段のログインシェルとして使えます。
 
 Mac で zsh の起動を待つのがもどかしくて、Tonari を作りました。欲しかったのは、細かい設定なしで Bash の手軽さと fish の補完を両方使えるシェルです。
+
+## fish 風の補完と履歴検索
+
+- **入力中に候補を表示** — 履歴が空でも、`Projects/` があれば `cd Pr` に続く `ojects/` が薄く表示されます。→ で候補全体を、Alt-F で次の引数だけを取り込めます。
+- **パスを省略** — `cat s/b/c/ker` + Tab で `cat src/backend/cuda/kernel.cu` のように、途中の階層もまとめて補完できます。
+- **候補を絞り込む** — Tab で一覧を表示し、もう一度 Tab で選択。[Ctrl-S で絞り込み、Esc で取り消し](docs/guide.ja.md#completion)。
+- **履歴を検索** — Ctrl-R → Tab → `ssh 15432` で、別の端末の履歴も語順を問わず検索できます。
+
+## Bash と共存できるログインシェル
+
+`/bin/bash` を残したまま、[Tonari をログインシェルに設定](docs/guide.ja.md#login)できます。ログイン用の実行ファイル名は `bash` です。`$SHELL` のファイル名でシェルを判別するツールは、Tonari を Bash として認識します。
+
+**通常、ツール側で Tonari に個別対応する必要はありません。** nvm・bash-completion・Starship も[いつもの Bash 用設定](docs/guide.ja.md#starship)で使えます。
 
 ## インストールして試す
 
@@ -13,16 +28,7 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 - `tonari` で `~/.bashrc` を読み込んで起動。`exit` で元のシェルに戻れます。ログインシェルの変更は不要です。
 - [スクリプトを試す](docs/guide.ja.md#scripts)なら `tonari ./build.sh`。
 
-## 補完と履歴
-
-- `Projects/` があれば、履歴が空でも `cd Pr` の続きが薄く表示されます。→ で候補全体を、Alt-F で次の引数だけを取り込めます。
-- `cat s/b/c/ker` + Tab で `cat src/backend/cuda/kernel.cu` のように、パスの各階層をまとめて補完できます。
-- 候補が複数なら、もう一度 Tab で選択。[Ctrl-S で絞り込み、Esc で取り消し](docs/guide.ja.md#completion)。
-- Ctrl-R → Tab → `ssh 15432` で、別の端末の履歴も語順を問わず検索できます。
-
 ## Bash・POSIX sh との互換性
-
-`/bin/bash` を残したまま、Tonari を[ログインシェル](docs/guide.ja.md#login)にできます。nvm・bash-completion・Starship は [Bash 用の設定](docs/guide.ja.md#starship)で動きます。
 
 Bash の構文と動作を Rust で一から実装しました。[CI](.github/workflows/posix-shell.yml) では GNU Bash 5.2.21（Ubuntu 24.04 標準）と 5.3.20 を比較対象にし、`sh` モードで POSIX の動作も検証しています。
 

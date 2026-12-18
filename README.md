@@ -1,10 +1,25 @@
 # Tonari
 
-[日本語](README.ja.md) · [User guide](docs/guide.md)
+[日本語](README.ja.md) · [Install](#install-and-try-it) · [User guide](docs/guide.md)
 
-**Keep your Bash setup. Get fish-style completion out of the box.** Tonari is a fast, lightweight Bash-compatible shell written in Rust for macOS and Linux.
+**Keep your Bash setup. Get fish-style completion out of the box.**
+
+Tonari is a fast, lightweight Bash-compatible shell written in Rust. Use it as your everyday login shell on macOS and Linux.
 
 I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the simplicity of Bash and fish-style completion without extra configuration.
+
+## Built-in fish-style completion and history search
+
+- **Suggestions as you type** — Type `cd Pr` where `Projects/` exists. Even with empty history, Tonari shows `ojects/` in dim text. Press → to accept the suggestion or Alt-F for just the next argument.
+- **Short paths** — Type `cat s/b/c/ker` and press Tab to complete a path like `cat src/backend/cuda/kernel.cu` in one step.
+- **Filter completions** — Press Tab to list matches, Tab again to select, [Ctrl-S to filter or Esc to cancel](docs/guide.md#completion).
+- **Search across sessions** — Press Ctrl-R, then Tab and type `ssh 15432` to find both terms in either order.
+
+## A login shell for your Bash setup
+
+[Make Tonari your login shell](docs/guide.md#login) and keep `/bin/bash` in place. Tonari’s login executable is named `bash`, so tools that check the filename in `$SHELL` recognize it as Bash.
+
+**Bash integrations generally work without Tonari-specific changes.** Use the [Bash setup](docs/guide.md#starship) for nvm, bash-completion and Starship.
 
 ## Install and try it
 
@@ -13,16 +28,7 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 - Run `tonari` to start with your `~/.bashrc` and `exit` to return to your shell. Your login shell stays the same.
 - [Try a script](docs/guide.md#scripts) with `tonari ./build.sh`.
 
-## Completion and history
-
-- Type `cd Pr` where `Projects/` exists. Tonari suggests the rest even with empty history. Press → to accept a suggestion or Alt-F for just the next argument.
-- Type `cat s/b/c/ker` and press Tab to complete several directories at once, e.g. `cat src/backend/cuda/kernel.cu`.
-- Multiple matches? Press Tab again to select, [Ctrl-S to filter or Esc to cancel](docs/guide.md#completion).
-- Press Ctrl-R, then Tab and type `ssh 15432` to search across sessions for both terms in either order.
-
 ## Bash and POSIX sh compatibility
-
-You can [make Tonari your login shell](docs/guide.md#login) and keep `/bin/bash` in place. Use the [Bash setup](docs/guide.md#starship) for nvm, bash-completion and Starship.
 
 Tonari implements Bash syntax and behavior from scratch in Rust. [CI](.github/workflows/posix-shell.yml) compares Tonari with GNU Bash 5.2.21 (Ubuntu 24.04) and 5.3.20, and tests POSIX behavior in `sh` mode.
 
