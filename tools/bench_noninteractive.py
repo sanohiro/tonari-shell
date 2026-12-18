@@ -115,6 +115,36 @@ def korn():
         yield key, f"{setup}; for ((i=0;i<{count};i++)); do {body}; done; {result}"
 
 
+def reuse():
+    """Compare mixed argv and fixed-width repetition with Bash and ksh93."""
+    for name, args in [
+        ('plain', '"$root" "$i"'),
+        ('root', '"${root%/}" "$i"'),
+        ('basename', '"${file##*/}" "$i"'),
+        ('slice', '"${file:4:7}" "$i"'),
+        ('default', '"${mode:-auto}" "$i"'),
+        ('mix', '"${root%/}" "${file##*/}" "${mode:-auto}" "$i"'),
+        ('vary', '"${file%.*}" "$i"'),
+        ('control', '"$i" "$root" "$file" end'),
+    ]:
+        init = 'root="/work/source tree/"; file=src/session/read.rs; mode=; '
+        change = 'file="dir/file-$i.rs"; ' if name == 'vary' else ''
+        yield name, (init + 'for ((i=0;i<6000;i++)); do ' + change
+                     + 'printf "%s:%s\\n" ' + args + '; done')
+    for n in (64, 2048, 8192):
+        yield f'tail{n}', ('v=' + 'x' * n
+                           + '; for ((i=0;i<1500;i++)); do : "$i" $v end; done; echo "$i"')
+    for n in (128, 256, 512):
+        yield f'suffix{n}', ('if command -v shopt >/dev/null; then shopt -s extglob; fi; a='
+                             + 'a' * n + 'baa; for i in 1 2; do v=${a%%+(aa)}; echo ${#v}; done')
+    for key, pattern in [('run', '+(ab|cd)'), ('unit', '+([abcd])'),
+                         ('variable', '+(ab|c)'), ('suffixrun', '+(ab|cd)ab')]:
+        yield key, ('a=' + 'ab' * 64 + '; for ((i=0;i<80;i++)); do [[ $a == '
+                    + pattern + ' ]] || exit 1; done; echo "$i"')
+    yield 'real', ('for ((i=0;i<100;i++)); do for file in src/session/*.rs; '
+                   'do printf "%s\\n" "${file##*/}"; done; done')
+
+
 def records(home):
     for name, command, body in [
         ("short", "read -r k v", "ab "),
@@ -135,6 +165,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--portable", action="store_true",
                        help="compare common scripts across POSIX-style shells")
+    group.add_argument("--reuse", action="store_true",
+                       help="exercise argument reuse and repeated literal patterns")
     group.add_argument("--korn", action="store_true",
                        help="compare ksh93, Bash and Tonari on repeated shell operations")
     group.add_argument("--loops", action="store_true",
@@ -152,6 +184,8 @@ def main():
             cases = DEVELOPMENT.items()
         elif args.portable:
             cases = portable()
+        elif args.reuse:
+            cases = reuse()
         elif args.korn:
             cases = korn()
         elif args.loops:

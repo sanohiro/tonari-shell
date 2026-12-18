@@ -751,6 +751,9 @@ pub(crate) fn trim_boundary(
         .char_indices()
         .map(|(i, _)| i)
         .chain(std::iter::once(value.len()));
+    if !prefix && let Some(start) = group.and_then(|g| g.repeated_suffix(value, longest)) {
+        return start;
+    }
     if let Some(ends) = extended::spans::match_ends(compiled, value, !prefix, longest) {
         if ends.is_empty() {
             return None;

@@ -25,6 +25,27 @@ pub(crate) struct PreparedCommand {
     refresh_from: usize,
     line_sizes: Option<Box<crate::session::LineSizes>>,
 }
+
+// Assignment expansion can return a borrowed slice. Reuse that evaluator
+// only when quoting also guarantees exactly one argument, even if empty.
+// Read the live binding every time, including after a scope change.
+fn loop_argument<'a>(word: &'a Word, session: &'a Session) -> Option<&'a str> {
+    use crate::word::Part;
+    if let Some(value) = word.stored_single_field_parameter(session) {
+        return Some(value);
+    }
+    let Word::Expanded(parts) = word else {
+        return None;
+    };
+    match parts.as_slice() {
+        [Part::Trim(t)] if t.quoted => {}
+        [Part::Modify(m)] if m.quoted => {}
+        [Part::Alternative(a)] if a.quoted && plain_word_text(&a.word).is_some() => {}
+        _ => return None,
+    }
+    resolve_simple_rhs(session, word, &mut [0; 128])
+}
+
 impl PreparedCommand {
     pub(crate) fn literal_builtin(
         statement: &crate::parser::Statement,
@@ -98,7 +119,7 @@ impl PreparedCommand {
         for word in raw_words {
             if let Some(text) = word.as_literal() {
                 words.push(text.to_owned());
-            } else if simple_output && word.stored_single_field_parameter(session).is_some() {
+            } else if simple_output && loop_argument(word, session).is_some() {
                 // Read these together just before each invocation, including the first.
                 if refresh_from == 0 {
                     refresh_from = words.len();
@@ -214,24 +235,37 @@ impl PreparedCommand {
             if let [first, second] = raw
                 && second.as_literal().is_none()
             {
-                let a = first.stored_single_field_parameter(session)?;
-                let b = second.stored_single_field_parameter(session)?;
+                let a = loop_argument(first, session)?;
+                let b = loop_argument(second, session)?;
                 crate::session::copy_text(&mut slots[0], a);
                 crate::session::copy_text(&mut slots[1], b);
             } else {
-                // Validate the tail before copying the first value. A late missing
-                // parameter must run normal expansion, which will build its own argv.
-                if raw[1..].iter().any(|w| {
-                    w.as_literal().is_none() && w.stored_single_field_parameter(session).is_none()
-                }) {
-                    return None;
-                }
-                for (word, slot) in raw.iter().zip(slots) {
-                    if word.as_literal().is_none() {
-                        crate::session::copy_text(
-                            slot,
-                            word.stored_single_field_parameter(session)?,
-                        );
+                // Keep common argv tails borrowed until all fields are valid.
+                let mut saved = [None; 8];
+                if let Some(fields) = saved.get_mut(..raw.len()) {
+                    for (word, field) in raw.iter().zip(fields.iter_mut()) {
+                        if word.as_literal().is_none() {
+                            *field = Some(loop_argument(word, session)?);
+                        }
+                    }
+                    for (slot, field) in slots.iter_mut().zip(fields) {
+                        if let Some(value) = field {
+                            crate::session::copy_text(slot, value);
+                        }
+                    }
+                } else {
+                    // Validate the tail before copying the first value. A late missing
+                    // parameter must run normal expansion, which will build its own argv.
+                    if raw[1..]
+                        .iter()
+                        .any(|w| w.as_literal().is_none() && loop_argument(w, session).is_none())
+                    {
+                        return None;
+                    }
+                    for (word, slot) in raw.iter().zip(slots) {
+                        if word.as_literal().is_none() {
+                            crate::session::copy_text(slot, loop_argument(word, session)?);
+                        }
                     }
                 }
             }

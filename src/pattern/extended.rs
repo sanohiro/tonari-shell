@@ -629,19 +629,45 @@ fn endings_from(
     points
 }
 
-// If there is only one variable-width run, the literals on either side can
-// determine its boundaries without constructing a list of alternatives.
-fn unit_run(atom: &Atom) -> Option<(&Atom, bool)> {
+// With a single possible end per step, matching needs only a cursor.
+// Equal-width literals can share the same loop as single-character units.
+enum Run<'a> {
+    Character(&'a Atom),
+    Literals(&'a [Vec<Atom>]),
+}
+
+impl Run<'_> {
+    fn advance(&self, value: &str, pos: usize, cache_ascii: bool, pathname: bool) -> Option<usize> {
+        match self {
+            Self::Character(unit) => {
+                one_character_in_range(unit, value, pos, cache_ascii, pathname)
+            }
+            Self::Literals(options) => options.iter().find_map(|seq| match &seq[0] {
+                Atom::Text(s) if value[pos..].starts_with(&**s) => Some(pos + s.len()),
+                _ => None,
+            }),
+        }
+    }
+}
+
+fn unit_run(atom: &Atom) -> Option<(Run<'_>, bool)> {
     let Atom::Group(op @ (b'+' | b'*'), alternatives) = atom else {
         return None;
     };
-    let [sequence] = alternatives.as_slice() else {
-        return None;
+    let first = alternatives.first()?.as_slice();
+    let run = match first {
+        [unit @ (Atom::Any | Atom::Class(..))] if alternatives.len() == 1 => Run::Character(unit),
+        [Atom::Text(text)]
+            if !text.is_empty()
+                && alternatives.iter().skip(1).all(
+                    |seq| matches!(seq.as_slice(), [Atom::Text(s)] if s.len() == text.len()),
+                ) =>
+        {
+            Run::Literals(alternatives)
+        }
+        _ => return None,
     };
-    let [unit @ (Atom::Any | Atom::Class(..))] = sequence.as_slice() else {
-        return None;
-    };
-    Some((unit, *op == b'*'))
+    Some((run, *op == b'*'))
 }
 
 fn literal_edge<'v>(atom: &Atom, value: &'v str, prefix: bool) -> Result<Option<&'v str>, ()> {
@@ -854,13 +880,13 @@ impl Pattern {
         if rest.is_empty() {
             return Some(empty);
         }
-        if at_start && period {
+        if at_start && period && matches!(unit, Run::Character(_)) {
             return Some(false);
         }
         let mut pos = 0;
         let cache_ascii = !super::glob_locale::collated_ranges();
         while pos < rest.len() {
-            let Some(end) = one_character_in_range(unit, rest, pos, cache_ascii, PATHNAME) else {
+            let Some(end) = unit.advance(rest, pos, cache_ascii, PATHNAME) else {
                 return Some(false);
             };
             pos = end;
@@ -930,47 +956,42 @@ impl Pattern {
         })
     }
 
+    // Walk identical-width literal alternatives backwards. Every step has
+    // one possible start, even if more than one branch matches.
+    pub(crate) fn repeated_suffix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
+        let [atom] = self.atoms.as_slice() else {
+            return None;
+        };
+        let (Run::Literals(options), empty) = unit_run(atom)? else {
+            return None;
+        };
+        let mut rest = value;
+        if longest || !empty {
+            while let Some(before) = options.iter().find_map(|seq| match &seq[0] {
+                Atom::Text(s) => rest.strip_suffix(&**s),
+                _ => None,
+            }) {
+                rest = before;
+                if !longest {
+                    break;
+                }
+            }
+        }
+        Some((empty || rest.len() < value.len()).then_some(rest.len()))
+    }
+
     fn repeated_prefix(&self, value: &str, longest: bool) -> Option<Option<usize>> {
         let [atom] = self.atoms.as_slice() else {
             return None;
         };
-        let Atom::Group(op @ (b'+' | b'*'), alternatives) = atom else {
-            return None;
-        };
-        let empty = *op == b'*';
-        let unit = unit_run(atom).map(|(unit, _)| unit);
-        // Equal-width literal alternatives cannot overlap at different end
-        // offsets. A greedy run is therefore also the longest possible one.
-        let literal_width = |seq: &Vec<Atom>| match seq.as_slice() {
-            [Atom::Text(s)] if !s.is_empty() => Some(s.len()),
-            _ => None,
-        };
-        if unit.is_none() {
-            let width = literal_width(alternatives.first()?)?;
-            if !alternatives
-                .iter()
-                .all(|seq| literal_width(seq) == Some(width))
-            {
-                return None;
-            }
-        }
+        let (unit, empty) = unit_run(atom)?;
         let cache_ascii = !super::glob_locale::collated_ranges();
-        let advance = |pos| {
-            if let Some(unit) = unit {
-                one_character_in_range(unit, value, pos, cache_ascii, false)
-            } else {
-                alternatives.iter().find_map(|seq| match &seq[0] {
-                    Atom::Text(s) if value[pos..].starts_with(&**s) => Some(pos + s.len()),
-                    _ => None,
-                })
-            }
-        };
         Some(super::localized(|| {
             if !longest && empty {
                 return Some(0);
             }
             let mut end = 0;
-            while let Some(next) = advance(end) {
+            while let Some(next) = unit.advance(value, end, cache_ascii, false) {
                 end = next;
                 if !longest {
                     break;

@@ -381,6 +381,49 @@ test() { echo override; }
                 result = self.command(shell, script)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
+    def test_loop_argument_transformations(self):
+        self.compare(r"""
+root='dir name/'
+mode=
+for i in 1 2 3 4 5; do
+    file="dir/x$i"
+    printf '<%s|%s|%s|%s>' "${root%/}" "${file##*/}" "${file:4:1}" "${mode:-auto}"
+    if (( i == 3 )); then root=/; mode='*'; fi
+    if (( i == 4 )); then unset root mode; fi
+done""", 0, b"<dir name|x1|x|auto><dir name|x2|x|auto><dir name|x3|x|auto>"
+              b"<|x4|x|*><|x5|x|auto>")
+        self.compare(r"""
+a=first/; b=second/; declare -n ref=a
+for i in 1 2 3 4 5; do
+    printf '<%s>' "${ref%/}"
+    if ((i==3)); then declare -n ref=b; fi
+    if ((i==4)); then printf() { echo "fn:$1:$2"; }; fi
+done""", 0, b"<first><first><first><second>fn:<%s>:second\n", minimum=5)
+        self.compare(r"""
+printf -v v '%0300d' 1
+for i in 1 2 3 4 5; do
+    : "$i" $v end
+    echo "$_"
+    if ((i==3)); then v="$v x"; fi
+    if ((i==4)); then v=''; fi
+done""", 0, b"end\n" * 5)
+
+    def test_extglob_fixed_literal_runs(self):
+        self.compare(r"""
+shopt -s extglob
+for v in '' ab cdabcd abcda; do
+    [[ $v == +(ab|cd) ]] && echo "+$v"
+    [[ $v == *(ab|cd)ab ]] && echo "tail:$v"
+    echo "${v%+(ab|cd)}:${v%%+(ab|cd)}:${v%%*(ab|cd)}"
+done
+v=xx雪花雪
+echo "${v%+(雪|花)}:${v%%+(雪|花)}"
+[[ ababc == +(a|ab)c ]] && echo overlap
+touch .aa abab cdab other
+echo +(.aa|abc) +(ab|cd)
+""", 0, ("::\n+ab\ntail:ab\n::\n+cdabcd\ncdab::\nabcda:abcda:abcda\n"
+         "xx雪花:xx\noverlap\n.aa abab cdab\n").encode(), minimum=5)
+
     def test_signal_changes_prepared_loop_arguments(self):
         for action in ["kill -USR1 \"$$\"", "trap 'x=new' DEBUG"]:
             self.compare("""trap 'x=new' USR1; x=old

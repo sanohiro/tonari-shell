@@ -462,6 +462,13 @@ impl Word {
             return None;
         }
         let value = self.stored_parameter(session)?;
+        if value.len() >= 256 {
+            let bytes = value.as_bytes();
+            return (memchr::memchr3(b' ', b'\t', b'\n', bytes).is_none()
+                && memchr::memchr3(b'*', b'?', b'[', bytes).is_none()
+                && memchr::memchr3(b'(', b'\\', 0, bytes).is_none())
+            .then_some(value);
+        }
         (!value.is_empty()
             && value
                 .bytes()
