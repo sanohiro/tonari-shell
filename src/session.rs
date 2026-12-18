@@ -3068,14 +3068,7 @@ impl Session {
     }
 
     pub(crate) fn scalar_decimal(&self, name: &str) -> Option<i64> {
-        if name == "_" {
-            return Self::plain_decimal(self.last_argument.as_deref()?);
-        }
-        let var = self.variables.get(name)?;
-        if var.dynamic || var.nameref || var.elements.is_some() {
-            return None;
-        }
-        Self::plain_decimal(var.value.as_deref()?)
+        Self::plain_decimal(self.stored_scalar(name)?)
     }
 
     pub(crate) fn plain_decimal(value: &str) -> Option<i64> {

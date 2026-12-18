@@ -141,6 +141,11 @@ impl Program {
         if !permit_store && self.target.is_some() {
             return None;
         }
+        if self.target.is_none()
+            && let [Op::Load(name), Op::Number(n), Op::Binary(op)] = self.ops.as_ref()
+        {
+            return Some(op.apply(vars.decimal(name)?, *n).map_err(Into::into));
+        }
         let lhs = if let Some((name, op)) = &self.target
             && op.is_some()
         {

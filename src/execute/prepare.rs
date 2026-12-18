@@ -167,19 +167,23 @@ impl PreparedCommand {
         {
             return None;
         }
-        // Signal traps run at statement boundaries. Reuse simple builtin
-        // arguments between those boundaries, but let DEBUG run before expansion.
-        if session.traps.observes_commands()
-            && (session.traps.in_action()
+        // Only reuse argv here. DEBUG must still run before expansion, and
+        // read must install its temporary IFS and dispatch signals as usual.
+        if session.traps.observes_commands() {
+            if session.traps.in_action()
                 || session.traps.debug_handler()
-                || !self.assignments.is_empty()
                 || !self.redirects.is_empty()
-                || !matches!(
-                    self.words[0].as_str(),
-                    ":" | "true" | "false" | "echo" | "printf" | "test" | "[" | "set"
-                ))
-        {
-            return None;
+            {
+                return None;
+            }
+            match (self.words[0].as_str(), self.assignments.as_slice()) {
+                (
+                    ":" | "true" | "false" | "echo" | "printf" | "test" | "[" | "set" | "read",
+                    [],
+                ) => {}
+                ("read", [(key, _)]) if key == "IFS" => {}
+                _ => return None,
+            }
         }
         if !self.assignments.is_empty()
             && (session.functions.contains_key(&self.words[0])

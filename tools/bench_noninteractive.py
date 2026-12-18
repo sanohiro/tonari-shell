@@ -26,6 +26,28 @@ CASES = {
 }
 
 
+LOOPS = {
+    "guards": 'set -e; trap \':\' TERM HUP; for ((i=0;i<100;i++)); do (true); done; echo "$i"',
+    "testenv": 'set -e; mode=prod; for ((i=0;i<100;i++)); do (mode=test; :); done; echo "$mode"',
+    "format": 'trap \'exit 1\' TERM; for ((i=0;i<30000;i++)); do printf "%s:%04d\\n" item "$i"; done',
+    "check": 'trap \':\' USR1; n=0; for ((i=0;i<30000;i++)); do [ "$i" -lt 15000 ] && ((++n)); done; echo "$n"',
+    "args": 'trap \':\' TERM; for ((i=0;i<30000;i++)); do set -- key value; done; echo "$#:$2"',
+    "plain": 'for ((i=0;i<30000;i++)); do printf "%s:%04d\\n" item "$i"; done',
+    "decimal": 'n=0; for ((i=0;i<60000;i++)); do n=$((n+1)); done; echo "$n"',
+    "integer": 'typeset -i n=0; for ((i=0;i<60000;i++)); do n=$((n+1)); done; echo "$n"',
+    "length": 'typeset -i n=0; v=src/execute/prepare.rs; for ((i=0;i<60000;i++)); do n=${#v}; done; echo "$n"',
+    "counter": 'typeset -i n=0; for ((i=0;i<60000;i++)); do ((n++)); done; echo "$n"',
+    "catalog": 'trap \'exit 1\' TERM; while IFS= read -r line; do printf "%s\\n" "$line"; done < src/session.rs',
+    "prefix": 'n=0; for ((i=0;i<60000;i++)); do ((++n)); done; echo $n',
+    "sum": 'typeset -i n=0; for ((i=0;i<60000;i++)); do n=$((n+i)); done; echo $n',
+    "dollar": 'n=0; for ((i=0;i<60000;i++)); do n=$(($n+1)); done; echo $n',
+    "trapcount": 'trap : HUP TERM PIPE; n=0; while n=$(($n+1)) && [ $n -lt 30000 ]; do :; done; echo $n',
+    "empty": 'for ((i=0;i<60000;i++)); do :; done; echo $i',
+    "cut": 'string=string; for ((i=0;i<30;i++)); do var=$(cut -c3-5 <<< "$string"); done; echo "$var"',
+    "cutpipe": 'string=string; for ((i=0;i<30;i++)); do var=$(echo "$string" | cut -c3-5); done; echo "$var"',
+}
+
+
 # Real repository inputs. Keep HEAD and the working tree fixed during a run.
 DEVELOPMENT = {
     'repo': 'root=$(git rev-parse --show-toplevel) && cd "$root" && git diff --name-only HEAD~1 HEAD',
@@ -56,7 +78,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=12)
     parser.add_argument("shells", nargs="+")
-    parser.add_argument("--development", action="store_true",
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--loops", action="store_true",
+                       help="exercise counters, signal traps and repeated substitutions")
+    group.add_argument("--development", action="store_true",
                         help="use this checkout for Git, build and source inspection commands")
     args = parser.parse_args()
     shells = args.shells
@@ -65,7 +90,12 @@ def main():
     print("case", *shells, "(median and range in ms)")
     with tempfile.TemporaryDirectory() as home:
         env = dict(PATH=os.environ["PATH"], HOME=home, LC_ALL="en_US.UTF-8")
-        cases = DEVELOPMENT.items() if args.development else [*CASES.items(), *records(home)]
+        if args.development:
+            cases = DEVELOPMENT.items()
+        elif args.loops:
+            cases = LOOPS.items()
+        else:
+            cases = [*CASES.items(), *records(home)]
         for name, source in cases:
             samples = {shell: [] for shell in shells}
             expected = None

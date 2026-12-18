@@ -319,6 +319,26 @@ for ((i=010;i<12;i++)); do echo "$i"; done
 for ((i=3;i>0;--i)); do echo "$i"; done""",
                      0, b"3:4:4\n-3:-8:-8\n9:16:16\n6:8:8\n7:12:12\n8\n9\n10\n11\n3\n2\n1\n")
 
+    def test_decimal_steps_observe_live_pipeline_status(self):
+        self.compare("""unset PIPESTATUS; PIPESTATUS=7; n=0
+for i in 1 2 3 4; do
+    false | true; n=$(($PIPESTATUS+1)); echo "$n"
+    false; ((--PIPESTATUS)); echo $?
+    false; : $(($PIPESTATUS+1)); echo "$_"
+done""", 0, b"2\n1\n2\n" * 4)
+
+    def test_prepared_read_keeps_signal_and_temporary_ifs(self):
+        (self.cwd / "rows").write_text("1:a\n2:b\n3:c\n4:d\n5:e")
+        self.compare(r"""
+IFS=,
+trap 'IFS=+' USR1
+while IFS=: read -r k v; do
+    if [[ $k == 3 ]]; then kill -USR1 "$$"; fi
+    echo "$k$IFS$v"
+done < rows
+echo "$k$IFS$v"
+""", 0, b"1,a\n2,b\n3+c\n4+d\n5+e\n")
+
     def test_status_subshell_observes_errexit_and_traps(self):
         self.compare("set -e; trap ':' TERM; v=old; (v=new; true); echo \"$v\"; "
                      "(false; true); echo bad", 1, b"old\n")
