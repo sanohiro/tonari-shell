@@ -1,5 +1,189 @@
 # Startup and execution / 起動と実行性能
 
+<a id="noninteractive-loops"></a>
+## 2026-12-18 · Noninteractive loops and pipelines / 非対話のループとパイプライン
+
+Apple M1, macOS 27.2.1 arm64, APFS. Native PGO builds of 1e1dbcf and
+2f93523 with `sh tools/build-release.sh`, zsh 5.9, GNU Bash 5.3.20,
+Python 3.14. Final runs were sequential with no concurrent builds.
+Whole file / machine code (`wc -c`, `size -m`) went from
+2,199,280 / 1,988,900 B to 2,182,768 / 1,980,816 B. Only libSystem
+appears in `otool -L`. Above the 2 MB guideline. No Linux timing here.
+
+M1 実機で変更前の 1e1dbcf と 2f93523 を同じ条件でビルドし、最終計測は
+ビルドを止めて順に実行。ファイル全体で 16,512 B、機械語で 8,084 B 減少。
+維持目安の 200 万 B は超える。Linux は今回未計測。
+
+### ShellBench and Koala / 外部ベンチ
+
+Run from 2f93523. Use [ShellBench](https://github.com/shellspec/shellbench/tree/4b04d18ecd170948fcbb52a130c708fd3e08e1af)
+and [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts)
+at the linked revisions. The two CSV files keep both orders. Require
+at least a 1.05 ratio in **both** orders to call a win, symmetrically
+for a loss. A closer or reversed pair is inconclusive.
+
+```sh
+python3.14 tools/bench_shellbench.py "$spec" "$final" /bin/zsh /opt/homebrew/bin/bash
+python3.14 tools/bench_koala.py "$koala/oneliners/scripts" "$final" /bin/zsh /opt/homebrew/bin/bash --revision 1e1dbcf --pairs 10
+python3.14 tools/bench_noninteractive.py --loops --runs 12 "$base" "$final" /bin/zsh /opt/homebrew/bin/bash
+python3.14 tools/bench_noninteractive.py --development --runs 12 "$base" "$final" /bin/zsh /opt/homebrew/bin/bash
+```
+
+ShellBench had 65 wins (46 at least 2×), two close or mixed results
+and no losses among 67 comparable cases. The two remaining cases used
+cut with a here document and sed with a here string. Koala had eight
+wins, four close or mixed results and no losses. All six small inputs
+won. On the larger input sort-sort, wf, top-n and diff were inconclusive.
+
+ShellBench は比較可能な 67 件中 65 勝（うち 46 件が 2 倍以上）、僅差・
+逆転 2 件、負けなし。差が小さいのは cut と sed への入力。Koala は 8 勝、
+僅差・逆転 4 件、負けなし。小さい入力は全勝、大きい入力では sort-sort、
+wf、top-n、diff の差が小さかった。
+
+[ShellBench](noninteractive-20261218/shellbench.csv) reports operations/s
+with a one-second warmup and one timed second per shell per order, LC_ALL=C.
+The separate one-iteration Bash witness compares stdout, status, stderr,
+selected variables, positional arguments and function presence using
+`typeset -f`. Exclude the empty loop (invalid in Bash), zsh's `print`
+and macOS `expr substr` (unsupported). The harness itself increments
+`__count=$(($__count+1))` with traps installed. Improving that common
+operation also improves unrelated scores. Do not infer application
+speedups from the ratios. The exploratory pass overlapped builds and
+used `command -v` for the function check. It exposed a loss on `(true)`
+in both orders, so it was used for diagnosis only.
+
+[Koala](noninteractive-20261218/koala.csv) times six unmodified scripts,
+including launch, output transfer and exit. Use local inputs from 1e1dbcf
+(README.md, 3,894 B and docs/benchmarks.md, 1,165,208 B), isolated working
+directories, C locale and system tools. Compare every complete output
+with Bash and require success and empty stderr. Two warmups per shell,
+then ten pairs per order. Ratios use median zsh time divided by median
+Tonari time. This is a subset with local inputs.
+
+各試験で実行順を入れ替え、両順で 1.05 倍以上の差だけを勝敗とした。
+ShellBench は 1 秒予熱、1 秒計測。1 回の実行結果を Bash と照合し、空の
+ループ、print、macOS で使えない expr substr を除外。計測用カウンター自体が
+速くなった影響を含む。初回調査はビルドが重なり、両順で遅い (true) の発見に
+使った。Koala は上流の 6 本を変更せず、上記の大小 2 ファイルで起動から
+出力回収と終了まで計った。各 2 回予熱後に順序ごと 10 組の中央値を比較し、
+全出力を Bash と照合した。
+
+### Local trials / 個別の試作
+
+Use `--loops` above. Each trial below reports within-run median ms.
+Trial binaries were temporary native PGO builds, some with unrelated
+compiles running. The final comparison below is authoritative.
+
+| Pass / 試作 | Case / 条件 | Before → after, ms | Decision / 判断 |
+|---|---|---:|---|
+| 1 | guards, 100 groups | 55.901 → 3.949 | Skip inert forks under errexit and idle traps / 不要な fork を省略 |
+| 2 | format, args | 25.941 → 22.656, 10.288 → 6.492 | Reuse prepared arguments / 引数を再利用 |
+| 3 | integer, length | 11.409 → 10.853, 10.247 → 9.715 | Store computed numbers directly / 数値の再解析を省略 |
+| 4 | 100 groups with trace options | 56.125 → 3.954 | Check actual hooks / ハンドラーの有無を確認 |
+| 5 | prefix, counter | 13.333 → 10.116, 11.654 → 10.115 | Standalone steps / 単独の増減演算 |
+| 6 | empty, counter | 8.052 → 7.740, 10.094 → 9.792 | One lookup for loop step / ループ更新の検索を統合 |
+| 7 | dollar, trapcount | 36.257 → 10.192, 27.009 → 12.444 | Reuse eligible parameter expressions / 単純な式の再利用 |
+| 8 | prefix, counter | 10.444 → 9.743, 10.560 → 10.038 | Share step logic with arithmetic commands / 算術コマンドでも共用 |
+| 9 | decimal, dollar | 9.707 → 9.243, 9.748 → 9.317 | Evaluate load and constant directly / 定数との演算を直接評価 |
+| 10 | catalog | 15.213 → 13.578 | Reuse read argv, preserve bindings / 一時代入を保ち引数を再利用 |
+| 11 | sum, repeated in reverse | 11.190 → 10.990, 11.386 → 11.280 | Reject second variable shortcut / 変数同士の専用処理は見送り |
+
+Pass 4 uses `set -ET; for ((i=0;i<100;i++)); do (exit 0); done; echo "$i"`
+(Bash options, no zsh score). Final 3.483 ms (3.38–4.08), before
+56.596 (55.38–68.19), Bash 70.831 (70.23–91.68). Passes 3/4 branched
+from 2, merged for 5. Passes 9/10 branched from 8. Combine those with
+the live PIPESTATUS correction in 2f93523. The last prototype added
+844 machine-code bytes and had overlapping ranges for sum in both
+24-run trials. Dollar went from 9.987 to 10.044 and 10.723 to 11.005.
+Keep the simpler implementation.
+
+第4巡は Bash のトレース継承オプションのため zsh を除外。第3・4巡は第2巡から、
+第9・10巡は第8巡から分けて測定した。採用版には PIPESTATUS の修正も含む。
+最後の試作では 24 回ずつ順番を変えても合計処理の差が小さく、定数加算では
+やや遅く、機械語が 844 B 増えたので採用しなかった。
+
+### Fixed workloads / 固定入力
+
+[Median and range in ms](noninteractive-20261218/times.csv) include
+startup, stdout collection and exit. Two warmups, rotating shell order,
+same output, zero exit and empty stderr. Temporary HOME, inherited PATH
+and en_US.UTF-8 for `-c` runs. Use 2f93523 as the checkout for all
+binaries, including the Git input. The loops and development suites
+use 12 measurements. Run the three extra commands below individually
+through the same driver (20 measurements). For the controls (16), run
+Git by itself and repeat the corresponding while loop on a saved file
+1 or 16 times per process.
+
+```bash
+trap 'exit 1' HUP TERM; n=0; while IFS= read -r line; do ((++n)); case "$line" in '## '*) printf '%d %s\n' "$n" "${line#* }";; esac; done < docs/benchmarks.md
+git log -300 --format='%h %s' 2f93523 | while IFS= read -r line; do case "$line" in *Merge*) continue;; esac; printf '%s\n' "$line"; done
+git ls-files | while IFS= read -r f; do case "$f" in *.rs) printf '%s\n' "${f%.rs}";; esac; done
+```
+
+For GNU Hello 2.12.2 use the verified archive in `tools/ci/external-shell.sh`.
+From its root invoke each shell directly on `./configure --help`,
+`build-aux/config.guess` and `build-aux/config.sub arm64-apple-darwin`.
+Use 24 runs, C locale, temporary HOME, CONFIG_SHELL set to that shell
+and PATH=/usr/bin:/bin. This measures help and host detection only.
+
+| ms | 1e1dbcf | 2f93523 | zsh | Bash |
+|---|---:|---:|---:|---:|
+| Index headings / 見出し抽出 | 26.837 | 22.702 | 560.221 | 89.250 |
+| Print file / 行出力 | 15.520 | 13.607 | 90.621 | 36.545 |
+| Git changes / 履歴加工 | 24.863 | 24.951 | 27.766 | 32.289 |
+| Git manifest / 一覧加工 | 21.354 | 21.455 | 24.859 | 29.061 |
+| configure --help | 58.785 | 58.562 | 72.523 | 79.396 |
+| config.guess | 16.295 | 16.342 | 17.186 | 22.771 |
+| config.sub | 5.875 | 5.836 | 9.935 | 12.459 |
+
+The heading index reads 10,087 lines and increments on every line.
+The existing stats case increments only for headings, so its time
+barely changed. Git log alone took 22.79 ms. Replaying its output 16
+times in one shell took 15.17 → 14.99 ms. The untrapped read loop
+already reused its arguments. No repeatable gain on the Git pipelines,
+GNU scripts or external cut. Git and external launches can exceed
+two thirds of Bash time. Do not infer a general speedup for tools.
+
+起動から終了までを同じ入力で比較し、標準出力・終了値・標準エラーを確認。
+2 回予熱後、順序を変えて通常 12 回、上記 3 例は 20 回、Git 単独と保存した
+出力の再処理は 16 回、GNU Hello 付属のヘルプと機種判定は 24 回計測。
+見出し抽出は全 10,087 行で加算する。見出し行だけ加算する stats では差が
+小さい。Git 履歴の取得だけで 22.79 ms。保存した履歴を 16 回処理しても
+15.17 → 14.99 ms。トラップなしでは従来から引数を再利用している。
+Git、GNU 付属スクリプト、外部の cut は変更前とほぼ同じ。外部処理が多い
+ケースには Bash の 2/3 を超えるものがある。
+
+The [per-case source audit](external-shell-review.csv) maps the 70 upstream
+inputs. On this revision `eval::LoopProgram::run` prepares after two
+visits. Assignment, local and null cases still perform live variable
+writes. `run_literal` reuses argv for positional arguments, tests, output
+and status builtins. Keep live DEBUG, function, attribute and redirection
+checks. `run_if` and `run_case` still evaluate their guards. Definitions
+can replace a function and `eval` reparses its string. `Program::run`,
+`Variables::step` and `Session::update_decimal` remove repeated parsing,
+stack evaluation or a second lookup for eligible counters. Length uses
+`stored_char_count`. Substring, trim and replace still need the selected
+range or match. Braces reuse the program. `foreground_builtin` can resolve
+inert groups, while `capture_simple` handles simple substitutions.
+
+For the ten writer pipelines `capture_with_writer` can avoid a shell.
+The twenty redirected cut/sed cases preserve an observable substitution
+parent in `capture_input`. Short documents already take a pipe in
+`here_input::open`. Removing this parent changes PPID. Koala's sort,
+sort-sort, wf and top-n reach `run_pipeline` and `spawn_resolved`.
+The latter two add grep, uniq and sort, and top-n can close early.
+Diff and set-diff add two asynchronous pipelines, named pipes and a
+comparison. Keep tool work, pipe lifetime, child status and signals.
+No attempt to recognize or replace particular external utilities.
+
+[各入力の対応表](external-shell-review.csv)に加え、今回はループの引数、
+代入、算術、サブシェルの経路を再確認。単純な十進数でだけ再解析・再検索を
+減らし、関数の差し替え、属性変更、DEBUG とリダイレクトは毎回確認する。
+文字列の範囲やパターンの照合は残る。出力を渡すパイプと違い、外部コマンドに
+直接入力をリダイレクトする 20 件では、親 PID が変わるので子シェルを残す。
+Koala は整列、集計、途中終了、名前付きパイプを伴う非同期実行を含む。
+外部ツールを置換せず、終了値やパイプの寿命を維持した。
+
 <a id="developer-commands"></a>
 ## 2026-12-18 · Commands in a working tree / 開発中のコマンド
 

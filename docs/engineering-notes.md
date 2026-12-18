@@ -1,5 +1,83 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Noninteractive loops / 非対話の反復処理
+
+ShellBench counts iterations with `__count=$(($__count+1))`. A faster
+decimal load changes nearly every score, including simple assignments.
+Check fixed iteration counts, file scans and complete pipelines separately.
+Only a plain decimal can replace the leading parameter in the selected
+arithmetic forms. In `x=2+3; echo $(($x*2))`, expansion must still yield
+8. A signal trap can change arguments between iterations. Refresh them
+and keep normal dispatch for DEBUG and active trap actions. A caught
+CHLD requires a real child even for `(true)`.
+See [the comparisons](benchmarks.md#noninteractive-loops).
+
+ShellBench は `__count=$(($__count+1))` で回数を数える。十進数の参照を
+速くすると単純な代入を含む多くの点数が上がるため、固定回数、ファイル走査、
+パイプライン全体の時間を別に測る。式の先頭の変数が単純な十進数でない場合は
+展開を省けない。`x=2+3; echo $(($x*2))` の答えは 8 になる。
+シグナル処理後は引数を読み直し、DEBUG やトラップの実行中は通常の経路を使う。
+CHLD を捕捉する場合は `(true)` にも子プロセスが必要。
+[実測結果](benchmarks.md#noninteractive-loops)を参照。
+
+## 2026-12-18 · IFS during a blocked read / 読み取り待ち中の IFS
+
+On macOS arm64, run the following with a pipe on stdin. Send lines
+`1:a`, `2:b`, `3:c`, send USR1 to the waiting shell, then send `4:d`
+and `5:e`. Both `/tmp/tonari027.2WyOQCTA/direct` (1e1dbcf) and
+`/tmp/tonari027.2WyOQCTA/fixed` (2f93523) reproduce `4:d,` then
+`5,e`. Bash 5.3.20 prints `4,d` then `5,e`. This predates argument
+reuse. The cause remains unconfirmed.
+
+macOS arm64 で下記にパイプから `1:a` ～ `3:c` を渡し、読み取り待ち中に
+USR1 を送ってから `4:d`、`5:e` を渡すと、変更前後とも 4 行目が
+Bash 5.3.20 の `4,d` と異なり `4:d,` になる。5 行目は共に `5,e`。
+再現性のある既存の差で原因未確認。
+
+```bash
+IFS=,
+trap 'echo "SIG:$IFS"; IFS=+' USR1
+while IFS=: read -r k v; do echo "$k$IFS$v"; done
+```
+
+## 2026-12-18 · Nested ERR observation / 入れ子の ERR の観察
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/direct` (1e1dbcf)
+repeatedly prints `err:1` then `err:0` for
+`set -E; trap 'echo err:$BASH_SUBSHELL' ERR; ( (exit 3) )`.
+Bash 5.3.20 prints only `err:0`. Inserting `:;` before the inner group
+gives both lines on both shells. This predates the loop changes.
+The cause remains unconfirmed. Check `explicit_body` and inherited ERR
+before changing nested group handling.
+
+macOS arm64 の変更前の 1e1dbcf でも、上記の例で Bash 5.3.20 の
+`err:0` の前に `err:1` が毎回出る。内側の括弧の前に `:;` を入れると
+両方が 2 行出す。今回の高速化とは別件で原因未確認。入れ子の扱いを
+変える前に `explicit_body` と ERR の継承を調べること。
+
+## 2026-12-18 · Live pipeline status / パイプラインの終了値
+
+On macOS arm64, `/tmp/tonari027.2WyOQCTA/unified` (fbf96dd,
+`5.2.0(1)-tonari`) reproducibly printed 8 and 0 for the input below.
+GNU Bash 5.3.20 and Tonari 1e1dbcf printed 2 and 1. The decimal
+lookup reused the assigned 7 instead of reading the current pipeline.
+
+macOS arm64 の fbf96dd で下記を繰り返すと 8、0。Bash 5.3.20 と変更前は
+2、1。数値の取得時に、直近のパイプラインの終了値よりも代入済みの 7 が
+優先された。
+
+```bash
+unset PIPESTATUS; PIPESTATUS=7; n=0
+false | true; n=$(($PIPESTATUS+1)); echo "$n"
+false; ((--PIPESTATUS)); echo $?
+```
+
+Use the same stored-scalar eligibility check for decimal loads.
+Run `tests/shell.py` with `-k decimal_steps` for all three callers.
+
+十進数の取得にも通常のスカラーと同じ判定を使うように修正した。
+`tests/shell.py` の `-k decimal_steps` で 3 経路を検証できる。
+
 ## 2026-12-18 · Temporary separators in file loops / ファイル走査の一時的な区切り文字
 
 In a loop such as `while IFS= read -r line; do …; done < file`, the saved
