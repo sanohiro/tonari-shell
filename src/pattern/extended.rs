@@ -647,6 +647,13 @@ impl Run<'_> {
     }
 }
 
+fn strip_last_literal<'v>(options: &[Vec<Atom>], value: &'v str) -> Option<&'v str> {
+    options.iter().find_map(|seq| match &seq[0] {
+        Atom::Text(s) => value.strip_suffix(&**s),
+        _ => None,
+    })
+}
+
 fn unit_run(atom: &Atom) -> Option<(Run<'_>, bool)> {
     let Atom::Group(op @ (b'+' | b'*'), alternatives) = atom else {
         return None;
@@ -970,10 +977,7 @@ impl Pattern {
         };
         let mut rest = value;
         if longest || !empty {
-            while let Some(before) = options.iter().find_map(|seq| match &seq[0] {
-                Atom::Text(s) => rest.strip_suffix(&**s),
-                _ => None,
-            }) {
+            while let Some(before) = strip_last_literal(options, rest) {
                 rest = before;
                 if !longest {
                     break;
@@ -1008,6 +1012,36 @@ impl Pattern {
         super::localized(|| self.matches_in_locale::<false>(value, period))
     }
 
+    // In a string match the star absorbs any remaining repetitions.
+    // Taking the shortest edge leaves the most room for the opposite edge.
+    fn star_edge<'v, const PATHNAME: bool>(
+        atom: &Atom,
+        value: &'v str,
+        prefix: bool,
+        period: bool,
+    ) -> Result<Option<&'v str>, ()> {
+        if !PATHNAME
+            && !period
+            && let Some((unit, empty)) = unit_run(atom)
+        {
+            if empty {
+                return Ok(Some(value));
+            }
+            if prefix {
+                return Ok(unit
+                    .advance(value, 0, false, false)
+                    .map(|end| &value[end..]));
+            }
+            return Ok(match unit {
+                Run::Character(a) => value.char_indices().next_back().and_then(|(pos, _)| {
+                    one_character_in_range(a, value, pos, false, false).map(|_| &value[..pos])
+                }),
+                Run::Literals(options) => strip_last_literal(options, value),
+            });
+        }
+        literal_edge(atom, value, prefix)
+    }
+
     // The star consumes the gap between literal edges. Bash also lets a final
     // star consume slashes when it tests the whole pathname against GLOBIGNORE.
     fn match_star<const PATHNAME: bool>(&self, value: &str, period: bool) -> Option<bool> {
@@ -1021,7 +1055,7 @@ impl Pattern {
         };
         let mut gap = value;
         if let Some(head) = head {
-            let Some(rest) = literal_edge(head, gap, true).ok()? else {
+            let Some(rest) = Self::star_edge::<PATHNAME>(head, gap, true, period).ok()? else {
                 return Some(false);
             };
             gap = rest;
@@ -1030,7 +1064,7 @@ impl Pattern {
             return Some(false);
         }
         if let Some(tail) = tail {
-            let Some(rest) = literal_edge(tail, gap, false).ok()? else {
+            let Some(rest) = Self::star_edge::<PATHNAME>(tail, gap, false, period).ok()? else {
                 return Some(false);
             };
             return Some(!PATHNAME || !rest.contains('/'));

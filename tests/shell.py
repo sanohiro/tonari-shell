@@ -387,6 +387,19 @@ for i in 1 2 3 4 5 6; do
 done""", 0, b"".join(f"<a */{i}>".encode() + f"<{i}>".encode() * 7 + f"<{v}><end>".encode()
                      for i, v in enumerate(("old", "old", "old", "", "?", "new"), 1)))
 
+    def test_extglob_star_has_room_for_both_edges(self):
+        self.compare(r"""
+for v in ab abcd abZZcd cdab a abcdx; do
+    [[ $v == +(ab|cd)*+(ab|cd) ]] && echo "both:$v"
+    [[ $v == +(ab|cd)*ab ]] && echo "end:$v"
+    [[ $v == ab*+(cd) ]] && echo "tail:$v"
+done
+[[ '' == *(ab)**(cd) ]] && echo empty
+[[ 3 == +([0-9])*+([0-9]) ]] || echo short
+[[ 3xx5 == +([0-9])*+([0-9]) ]] && echo digits
+""", 0, b"both:abcd\ntail:abcd\nboth:abZZcd\ntail:abZZcd\nboth:cdab\nend:cdab\n"
+              b"empty\nshort\ndigits\n", minimum=5)
+
     def test_repetition_before_wildcards(self):
         self.compare(r"""
 for v in abcd3 ab3 cd4 abcd 3; do
