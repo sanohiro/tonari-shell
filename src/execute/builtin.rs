@@ -540,19 +540,19 @@ pub(super) fn eval_builtin(
             }
         }
         Builtin::Unset => session.unset(args, &cmd.expanded_subscripts),
-        Builtin::DirectoryStack => Flow::Continue(session.directory_stack(
+        Builtin::DirectoryStack => session.directory_stack(
             &cmd.words[0],
             args,
             &mut crate::builtins::listing_stdout(&cmd.words[0]),
-        )),
+        ),
         Builtin::AutoCd => {
             stderr_line!("cd -- {}", cmd.words.join(" "));
             cmd.words.insert(0, "--".into());
             let status = session.directory_builtin("cd", &cmd.words);
             cmd.words.remove(0);
-            Flow::Continue(status)
+            status
         }
-        Builtin::Directory => Flow::Continue(session.directory_builtin(&cmd.words[0], args)),
+        Builtin::Directory => session.directory_builtin(&cmd.words[0], args),
         Builtin::Source => crate::source_file(
             session,
             &cmd.words,
@@ -891,9 +891,9 @@ impl<'a> PlainOutput<'a> {
                     }
                 }
             }
-            Self::DirectoryStack(command, args) => {
-                session.directory_stack(command, args, &mut bytes)
-            }
+            Self::DirectoryStack(command, args) => session
+                .directory_stack(command, args, &mut bytes)
+                .child_status(),
             Self::Limits(args) => crate::builtins::limits::run(args, &mut bytes, session.posix),
         };
         (bytes, status)

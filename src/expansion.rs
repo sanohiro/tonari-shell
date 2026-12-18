@@ -1126,7 +1126,19 @@ impl<'a> Expansion<'a> {
                     .as_deref()
                     .or_else(|| self.borrowed_scalar("IFS"))
                     .map(Into::into)
-                    .or_else(|| self.lookup("IFS").map(Into::into))
+                    .or_else(|| {
+                        // Bash's splitter uses a variable binding, not a
+                        // subscript expression evaluated once per field.
+                        if self.session.is_nameref("IFS")
+                            && self
+                                .session
+                                .scalar_reference_target_if("IFS", |_| true)
+                                .is_none()
+                        {
+                            return None;
+                        }
+                        self.lookup("IFS").map(Into::into)
+                    })
             },
             glob.then_some(&self.session.shopt.glob),
             fields,

@@ -9623,6 +9623,79 @@ for v in '' a b x aa; do [[ $v == $p ]] && printf 1 || printf 0; done; echo; don
             self.assertEqual(self.command(shell, 'shopt -s extglob; case b in @(b)) :;; esac').returncode, 2)
             self.assertEqual(self.command(shell, 'shopt -s extglob\n( case b in @(a|b)) :;; esac )').returncode, 0)
 
+    def test_directory_assignments_propagate_arithmetic_failure(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for(5):
+            for setup in ("declare -i OLDPWD", "declare -i PWD",
+                          'unset OLDPWD; declare -n OLDPWD="a[1/0]"'):
+                with self.subTest(shell=shell, setup=setup):
+                    p = self.command(shell, setup + '; v=$(cd child && pwd); echo "$?:$v"')
+                    self.assertEqual((p.returncode, p.stdout), (0, b"1:\n"))
+                    self.assertTrue(p.stderr)
+                    for cmd in ("cd child", "pushd child", "pushd -n child >/dev/null; popd"):
+                        p = self.command(shell, setup + "; " + cmd + "; echo bad\necho later")
+                        self.assertEqual((p.returncode, p.stdout), (1, b""), (cmd, p.stderr))
+                        self.assertTrue(p.stderr)
+        self.compare('declare -i OLDPWD; PWD=1+2; cd child; echo "$OLDPWD"', 0, b"3\n", minimum=5)
+
+    def test_missing_pwd_preserves_oldpwd_binding(self):
+        (self.cwd / "child").mkdir()
+        self.compare(r"""
+unset PWD OLDPWD
+declare -n OLDPWD=dest
+dest=x
+cd child
+echo "${dest-unset}"
+cd ..
+echo "${dest##*/}"
+""", 0, b"unset\nchild\n", minimum=5)
+        self.compare('unset PWD; OLDPWD=(old other); cd child; echo "${OLDPWD-unset}:${OLDPWD[1]}"',
+                     0, b"unset:other\n", minimum=5)
+        self.compare('unset PWD; cd child; cd ..; /usr/bin/printenv OLDPWD',
+                     0, str(self.cwd.resolve() / "child").encode() + b"\n", minimum=5)
+
+    def test_directory_rotation_after_readonly_error(self):
+        (self.cwd / "child").mkdir()
+        for shell in self.shells_for(5):
+            for cmd in ("pushd", "pushd +1"):
+                p = self.command(shell, 'old=$PWD; pushd -n child >/dev/null; readonly OLDPWD PWD; '
+                                 + cmd + '; echo "$?"; [[ $(dirs -l) == "$old/child $old" ]] && echo ok')
+                self.assertEqual((p.returncode, p.stdout), (0, b"1\nok\n"), (shell, cmd, p.stderr))
+                self.assertIn(b"OLDPWD: readonly", p.stderr)
+                self.assertIn(b"PWD: readonly", p.stderr)
+
+    def test_split_ifs_does_not_evaluate_array_subscripts(self):
+        self.compare(r"""
+printf -v v '%0300d' 1
+v=$v:x
+a=(' ' ':' ' ')
+declare -n IFS='a[RANDOM%3]'
+RANDOM=12
+for i in 1 2 3 4 5 6; do printf '<%.1s>' $v end; done
+echo " $RANDOM"
+""", 0, b"<0><e>" * 6 + b" 5079\n", minimum=(5, 3))
+        self.compare(r"""
+a=(' ' ':')
+declare -n IFS='a[1]'
+v='a:b c'
+printf '<%s>' "$IFS" $v
+""", 0, b"<:><a:b><c>", minimum=5)
+
+    def test_quoted_fragments_do_not_draw_random_separator(self):
+        self.compare(r"""
+x='a *'
+RANDOM=42; first=$RANDOM
+declare -n IFS=RANDOM
+RANDOM=42
+printf '<%s>' "$x$x" "$x-$x"
+[[ $RANDOM == "$first" ]] && echo ok
+""", 0, b"<a *a *><a *-a *>ok\n", minimum=5)
+
+    def test_repeated_nullable_negation_accepts_one_match(self):
+        p = self.command(TONARI, '''[[ az == ??*!(a) ]] && [[ az == +(??*!(a)|a) ]] &&
+[[ "" == +(*!(a)) ]] && [[ z != +(??*!(a)|a) ]] && echo ok''')
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"ok\n", b""))
+
     def test_directory_stack_rotation_and_no_cd(self):
         self.compare("""HOME=$PWD; mkdir -p a b; pushd a; pushd ../b; dirs -v
 pushd +1; popd -0; popd; dirs -c; pushd -n c; echo "${DIRSTACK[1]}:${#DIRSTACK[@]}"

@@ -1240,6 +1240,8 @@ struct PosixSettings {
 }
 
 enum DirectoryError {
+    Assignment(io::Error),
+    Readonly(io::Error),
     NoPath(io::Error),
     Other(io::Error),
 }

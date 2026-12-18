@@ -1248,11 +1248,19 @@ impl Word {
             words.push(s);
             return Ok(());
         }
-        // A resolved quoted scalar, including the empty string, is exactly one field.
+        // Quoted text forms one field even when empty. Reuse the first
+        // string and avoid reading an implicit IFS with dynamic side effects.
         if let Self::Expanded(parts) | Self::Declaration(parts) = &mut self
-            && let [Part::Text(text)] = parts.as_mut_slice()
+            && let [Part::Text(first), rest @ ..] = parts.as_mut_slice()
+            && rest.iter().all(|part| matches!(part, Part::Text(_)))
         {
-            words.push(std::mem::take(text));
+            let mut text = std::mem::take(first);
+            for part in rest {
+                if let Part::Text(fragment) = part {
+                    text.push_str(fragment);
+                }
+            }
+            words.push(text);
             return Ok(());
         }
         if let Self::Expanded(parts) = &self
