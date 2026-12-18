@@ -24,7 +24,7 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 You can [make Tonari your login shell](docs/guide.md#login) and keep `/bin/bash` in place. Use the [Bash setup](docs/guide.md#starship) for nvm, bash-completion and Starship.
 
-Tonari implements Bash syntax and behavior from scratch in Rust. [CI compares it with GNU Bash 5.2 and 5.3 and tests POSIX behavior](.github/workflows/posix-shell.yml).
+Tonari implements Bash syntax and behavior from scratch in Rust. [CI](.github/workflows/posix-shell.yml) compares Tonari with GNU Bash 5.2.21 (Ubuntu 24.04) and 5.3.20, and tests POSIX behavior in `sh` mode.
 
 | Selected tests and examples | Scope | Result |
 |---|---|---|
@@ -40,7 +40,7 @@ Tonari implements Bash syntax and behavior from scratch in Rust. [CI compares it
 
 With both shells already running on Apple M1, Tonari had a lower median first-run time than Bash in [all 25 workloads tested](docs/benchmarks.md#idle-memory-20261216).
 
-| Task (median on Apple M1, macOS) | Tonari | Bash 5.3.20 |
+| Task (median on Apple M1, macOS) | Tonari | GNU Bash 5.3.20 |
 |---|---:|---:|
 | [Login to first prompt with bash-completion](docs/benchmarks.md#scalar-memory-20261216) | 32.8 ms | 57.7 ms |
 | [Tab to eighth visible name in a directory with 4,000 symlinks](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
@@ -50,7 +50,7 @@ With both shells already running on Apple M1, Tonari had a lower median first-ru
 
 In a separate Apple M1 comparison, Tonari used less memory than Bash after the first run in [22 of 25 workloads](docs/benchmarks.md#scalar-memory-20261216).
 
-| [Idle shell footprint](docs/benchmarks.md#idle-memory-20261216) (median on Apple M1, macOS) | Tonari | Bash 5.3.20 |
+| [Idle shell footprint](docs/benchmarks.md#idle-memory-20261216) (median on Apple M1, macOS) | Tonari | GNU Bash 5.3.20 |
 |---|---:|---:|
 | Empty history | 1,184 KiB | 2,736 KiB |
 | 50,000 saved commands | 2,400 KiB | 7,024 KiB |

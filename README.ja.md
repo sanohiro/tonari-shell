@@ -24,7 +24,7 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 `/bin/bash` を残したまま、Tonari を[ログインシェル](docs/guide.ja.md#login)にできます。nvm・bash-completion・Starship は [Bash 用の設定](docs/guide.ja.md#starship)で動きます。
 
-Bash の構文と動作を Rust で一から実装し、[GNU Bash 5.2・5.3 との比較と POSIX の動作試験](.github/workflows/posix-shell.yml)を続けています。
+Bash の構文と動作を Rust で一から実装しました。[CI](.github/workflows/posix-shell.yml) では GNU Bash 5.2.21（Ubuntu 24.04 標準）と 5.3.20 を比較対象にし、`sh` モードで POSIX の動作も検証しています。
 
 | 外部テスト・実行例（抜粋） | 対象 | 結果 |
 |---|---|---|
@@ -40,7 +40,7 @@ Bash の構文と動作を Rust で一から実装し、[GNU Bash 5.2・5.3 と�
 
 Apple M1 で起動済みのシェルを比較すると、[測定した 25 項目](docs/benchmarks.md#idle-memory-20261216)すべてで初回実行時間の中央値が Bash を下回りました。
 
-| 操作（Apple M1、macOS での中央値） | Tonari | Bash 5.3.20 |
+| 操作（Apple M1、macOS での中央値） | Tonari | GNU Bash 5.3.20 |
 |---|---:|---:|
 | [ログインからプロンプト表示まで（bash-completion あり）](docs/benchmarks.md#scalar-memory-20261216) | 32.8 ms | 57.7 ms |
 | [Tab から候補 8 件目の表示まで（シンボリックリンク 4,000 件）](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
@@ -50,7 +50,7 @@ Apple M1 で起動済みのシェルを比較すると、[測定した 25 項目
 
 Apple M1 での再測定では、[25 項目中 22 項目](docs/benchmarks.md#scalar-memory-20261216)で初回実行後のメモリ使用量が Bash を下回りました。
 
-| [入力待ちの物理メモリ使用量](docs/benchmarks.md#idle-memory-20261216)（Apple M1、macOS での中央値） | Tonari | Bash 5.3.20 |
+| [入力待ちの物理メモリ使用量](docs/benchmarks.md#idle-memory-20261216)（Apple M1、macOS での中央値） | Tonari | GNU Bash 5.3.20 |
 |---|---:|---:|
 | 履歴なし | 1,184 KiB | 2,736 KiB |
 | 保存した履歴 5 万件 | 2,400 KiB | 7,024 KiB |
