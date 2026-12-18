@@ -21,7 +21,10 @@ fn scalar(word: &Word, known_local: &impl Fn(&str) -> bool, quoted: bool) -> boo
     }
 }
 
-fn builtin<'a>(body: &'a [Statement], session: &Session) -> Option<(&'a str, &'a [Word])> {
+pub(super) fn builtin<'a>(
+    body: &'a [Statement],
+    session: &Session,
+) -> Option<(&'a str, &'a [Word])> {
     let cmd = super::sole_plain_command(body)?;
     let (name, args) = cmd.words().split_first()?;
     let name = name.as_literal()?;

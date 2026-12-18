@@ -1,5 +1,101 @@
 # Startup and execution / 起動と実行性能
 
+<a id="integer-checks"></a>
+## 2026-12-18 · Recursive capture and syntax checks / 再帰する置換と構文検査
+
+Same M1, upstream revisions and [measurement rules](#external-iterations)
+as below. Compare 00fc66fb with this change using `sh tools/build-release.sh`.
+Whole file / machine code in bytes went from 2,199,360 / 1,986,116 to
+2,199,376 / 1,995,940. This includes the integer evaluator and changes in
+PGO layout. Above the maintenance guideline, within the release limit.
+`otool -L` shows only libSystem. No Linux timings.
+[Individual samples](noninteractive-20261218/integer-checks.tsv).
+
+```sh
+bench() { python3 tools/bench_workloads.py "$@"; }
+bench shbench "$new" "$ksh" --source "$shbench" --runs 3
+bench shbench "$new" "$bash" "$ksh" --source "$shbench" --runs 3 --penalty 24
+bench shbench "$old" "$new" "$bash" "$ksh" --source "$shbench" --runs 3 --penalty 24 --case fibonacci
+bench shbench "$new" "$bash" "$ksh" --source "$shbench" --runs 3 --penalty 240 --case gsub
+bench controls "$old" "$new" "$bash" "$ksh" --case recursive-sum
+bench oils "$old" "$new" "$bash" /bin/zsh --source "$oils"
+bench unixbench "$old" "$new" "$bash" "$ksh" --source "$unix"
+bench controls "$old" "$new" "$bash"
+python3.13 tools/bench_noninteractive.py --korn --runs 5 "$new" "$ksh" "$bash"
+```
+
+| Elapsed ms | 00fc66fb | New | Bash 5.3.20 | ksh93u+m 1.0.10 |
+|---|---:|---:|---:|---:|
+| Fibonacci n=11 | 453.363 | 6.092 | 555.563 | 12.965 |
+| Fibonacci n=19 | — | 13.479 | — | 152.648 |
+| Recursive sum | 136.778 | 4.465 | 170.640 | 10.726 |
+| ltmain.sh -n | 21.838 | 8.148 | 16.612 | — |
+| configure -n | 32.460 | 12.339 | 24.560 | — |
+| configure-coreutils -n | 45.693 | 25.435 | 48.277 | — |
+| util-linux 2.40 configure -n | 112.99 | 21.49 | 42.92 | — |
+
+All 12 selected full-size shbench medians beat ksh93, including Fibonacci.
+The earlier result used reduced depth for that case. The two implementations
+inside the script must print the same sequence. For Bash set penalty 24
+on all shells. Eleven cases completed faster on Tonari. Bash timed out
+after 30 s on gsub. With penalty 240 for that case alone,
+the three medians were 7.667 ms (Tonari), 24,131.994 ms (Bash) and
+13.417 ms (ksh93).
+These scripts scale differently and some ignore penalty. Only compare
+the same script and settings. Keep the [earlier exclusions](#external-iterations).
+
+All ten Oils checks and four UnixBench batches beat Bash. UnixBench also
+beat ksh93. In the [28 repeated operations](noninteractive-20261218/integer-korn.tsv)
+with two warm-ups, all medians beat Bash and 25 beat ksh93. The three
+exceptions, subdir, sub_directory and sub_dircheck, also missed two thirds
+of Bash time. These still need isolation for cd. Changing the process
+directory would affect other threads. Prefixing a string cannot preserve
+directory lookup across renames or permission changes. See the
+[ksh93 investigation](ksh93.md). The printf and multibyte controls exercise
+the paths described below. Recursive sum additionally checks the returned
+value on every call. Check 75 combinations of integer arguments, shell
+options, bindings and redirections and 60 syntax cases at file size
+boundaries against Bash. Status, stdout and presence of diagnostics agreed.
+
+For util-linux, run seven rotations of `"$shell" -n util-linux-2.40/configure`
+without extra warm-up. Ranges in ms were 112.51–115.77 before, 21.08–22.55
+after, 42.73–43.06 for Bash. System dash remained faster at 16.89.
+In one run on Coreutils, retired instructions fell from 502,149,542
+to 251,247,207 but peak footprint rose from 5,570,968 to 21,053,848 B.
+On util-linux instructions fell from 1,433,167,054 to 214,925,394 and
+footprint rose from 5,816,728 to 18,203,056 B. This temporary cost applies
+to syntax checks. The execution reader is unchanged.
+
+通常規模の shbench 12 件すべてで ksh93 より短く、再帰和でも改善した。
+Bash に遅れていた構文検査 3 件も逆転した。大きなファイルの構文検査では
+一時メモリが増える。通常実行の読み込みは変更していない。反復処理 28 件は
+Bash よりすべて短く、ksh93 に負けたのは子シェルで cd する 3 件。
+親や別スレッドの作業ディレクトリを変えないため、ここは子プロセスを残した。
+
+### Experiments / 試作
+
+Development builds with `cargo build --release` (3,190,640 B each).
+Rotating order, no separate warm-up, medians in ms. Run the same
+`shbench/bench/fibonacci.ksh` with penalty 1 nine times. Private decimal
+locals in a vector took 11.75, six inline slots took 10.75, ksh93 took
+153.60. Keep the slots and fall back on overflow. Run the recursive-sum
+control as a script five times. Ten sums from 20 down to 0 took 135.08
+on the previous shipping build, 4.41 and 4.31 on the prototypes, 172.34
+on Bash and 10.64 on ksh93. The first invocation used a bare executable
+name outside PATH and produced no samples. Rerun with an absolute path.
+
+For `-n`, allowing four nested body fragments instead of one took util-linux
+from 115.85 to 59.80, still above Bash's 40.58. No gain on the Oils pair.
+Checking the whole input took 20.77 on util-linux and 24.30 on Coreutils.
+Trying blank lines every 96 KiB and doubling on incomplete commands took
+30.94 and 40.74. Trying unindented terminators after 128 KiB took 41.84
+and 45.70. Both split strategies repeated work. Keep one syntax pass
+on regular UTF-8 scripts up to 2 MiB, preserving the incremental path
+above 8,192 newlines when the mean line size is below 16 bytes.
+Measure footprint with `/usr/bin/time -l "$shell" -n "$script"` after build
+completion. Exclude an early attempt before the executable existed.
+
+
 <a id="external-iterations"></a>
 ## 2026-12-18 · shbench, Oils and UnixBench / 外部負荷の反復比較
 

@@ -32,6 +32,16 @@ def cases(root, work, suite):
         for n in (1, 2, 4, 8):
             yield f"multi{n}", [driver, str(n)], {"UB_BINDIR": str(files / "pgms")}
     else:
+        yield "recursive-sum", ["-c", r"""sumdown() {
+    typeset -i n=$1
+    if (( n < 1 )); then printf '%s\n' 0
+    else
+        typeset -i v
+        v=$(sumdown $((n-1)))
+        printf '%s\n' "$((v+n))"
+    fi
+}
+for ((i=0;i<10;i++)); do x=$(sumdown 20); [[ $x == 210 ]] || exit 1; done"""], {}
         yield "printf-helper", ["-c", r"""label(){ printf '%s\n' stable; }
 i=0; while ((++i<5000)); do a=${ label input; }; done; [[ $a == stable ]]"""], {}
         for name, char in (("japanese", "雪"), ("emoji", "😀"), ("ascii", "a")):

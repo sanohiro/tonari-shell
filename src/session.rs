@@ -2318,6 +2318,10 @@ impl Session {
     }
 
     pub(crate) fn capture_local(&self, name: &str) -> bool {
+        self.capture_binding(name, false)
+    }
+
+    pub(crate) fn capture_binding(&self, name: &str, integer: bool) -> bool {
         is_identifier(name)
             && name.as_bytes()[0].is_ascii_lowercase()
             && !name.bytes().any(|b| b.is_ascii_uppercase())
@@ -2325,7 +2329,7 @@ impl Session {
             && Self::ordinary_assignment(name)
             && self.variables.get(name).is_none_or(|v| {
                 !v.readonly
-                    && !v.integer
+                    && (integer || !v.integer)
                     && !v.dynamic
                     && !v.nameref
                     && v.elements.is_none()

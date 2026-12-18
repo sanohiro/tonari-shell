@@ -1,4 +1,5 @@
 mod helper;
+mod integer;
 
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, IntoRawFd};
@@ -528,6 +529,9 @@ fn wrapped_capture(
     }
     let definition = function.definition.clone();
     let Some(cmd) = sole_command(definition.body.statements()) else {
+        if let Some(n) = integer::capture(session, name, arguments) {
+            return Some(Ok((n.to_string(), 0)));
+        }
         return helper::capture(session, definition.body.statements(), arguments, last);
     };
     let (program, operands) = cmd.words().split_first()?;

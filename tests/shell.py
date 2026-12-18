@@ -10251,6 +10251,50 @@ printf '<%s>' "${!a[@]}" "${a[@]}"
 mapfile -tO 400 empty </dev/null; declare -p empty""",
                      0, b'<0><2><3><4><81><keep><one><two><tail><sparse>declare -a empty=()\n', minimum=4)
 
+    def test_integer_output_frames_and_fallback(self):
+        self.compare(r"""declare -i n=8
+v=outside
+sumdown() {
+    typeset -i n=$1
+    if (( n < 1 )); then printf '%s\n' 0
+    else
+        typeset -i v
+        v=$(sumdown $((n-1)))
+        printf '%s\n' "$((v+n))"
+    fi
+}
+x=$(sumdown $n)
+printf '%s' "$?:$x:$n:$v"
+""", 0, b"0:36:8:outside")
+        self.compare(r"""f() { local -i n=$1; echo "$n"; }
+x=3
+printf '<%s>' "$(f 'x++')" "$x" "$(f 010)"
+echo() { printf 'called %s' "$1"; }
+printf '<%s>' "$(f 12)"
+""", 0, b"<3><3><8><called 12>")
+        self.compare(r"""f() { local -i n=$1; echo $n; }
+IFS=2
+printf '<%s>' "$(f 123)"
+unset IFS
+g() { local -i n=$1; if (( n++ )); then echo $n; fi; }
+printf '<%s>' "$(g 7)"
+""", 0, b"<1 3><8>")
+
+    def test_syntax_check_requires_complete_commands(self):
+        script = self.cwd / "batches.sh"
+        pad = ": long-argument-for-check\n" * 8000
+        for body in ("if :; then\n" + pad + "\nfi\n",
+                     "cat <<END\n" + pad + "\n)\nEND\n",
+                     "echo '" + pad + "\n)'\n"):
+            for tail in ("", ")\n"):
+                script.write_text(pad + "\n" + body + tail)
+                for shell in (BASH, TONARI):
+                    proc = subprocess.run([shell, "-n", script], env=self.env,
+                                          capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 2 if tail else 0, proc.stderr)
+                    self.assertEqual(proc.stdout, b"")
+                    self.assertEqual(bool(proc.stderr), bool(tail))
+
     def test_nested_fragment_crosses_reader_buffer(self):
         script = self.cwd / "nested.sh"
         arm = "if :; then\n: <<HERE\nif\nfi\nHERE\nfi\n"

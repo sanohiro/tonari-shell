@@ -1,5 +1,35 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Integer helpers and syntax checks / 整数関数と構文検査
+
+- [ksh93's subshell implementation](https://github.com/ksh93/ksh/blob/c7d05538110c69ffa684cefb789ce611f7c6dee4/src/cmd/ksh93/sh/subshell.c)
+  saves state in `sh_subshell` and can fork later in `sh_subfork`. Recursive
+  integer helpers showed why that matters. Each nested capture in Tonari
+  could create another process just to return a number. Use private integer
+  slots and the existing arithmetic evaluator for one decimal argument,
+  local integers and a final numeric echo or printf. The speculative path
+  cannot write to the session. Discard it on an unsupported operation,
+  an observable frame, or a depth or work limit. Verify with
+  `tests/shell.py -k integer_output` and the recursive sum control.
+- Under `-n`, locating command boundaries repeatedly cost more than validating
+  the whole script on large generated inputs. Reuse `validate_tail` on bounded
+  regular UTF-8 files. Keep short dense lines on the incremental reader to
+  limit token storage. Replay errors through that reader for diagnostics.
+  Check `tests/shell.py -k syntax_check_requires` and the
+  [native time and footprint comparison](benchmarks.md#integer-checks).
+
+- ksh93 は `sh_subshell` で状態を保存し、必要になった時点で `sh_subfork`
+  を呼ぶ。Tonari では整数を返すだけの関数でも、再帰するコマンド置換のたびに
+  プロセスを作っていた。十進引数1個、ローカル整数、数値出力で完結する場合は
+  独立した変数領域と既存の算術評価器で計算する。親には書き込まず、未対応の
+  処理や呼び出しを観測できる設定、深さ・作業量の上限では通常実行に戻す。
+  `tests/shell.py -k integer_output` と再帰和で確認する。
+- 大きな生成スクリプトの `-n` ではコマンドの区切りを何度も探すコストが大きい。
+  サイズを制限した通常の UTF-8 ファイルでは `validate_tail` でまとめて検査する。
+  短い行が密集する場合はトークンの保持量を抑えるため従来の読み方を使い、
+  エラー時も通常の読み方で診断を出す。`tests/shell.py -k syntax_check_requires`
+  と[実機での時間・メモリ比較](benchmarks.md#integer-checks)で確認する。
+
 ## 2026-12-18 · shbench and Oils / shbench と Oils
 
 - In `${ f; }`, a function that only prints literal text still paid for a

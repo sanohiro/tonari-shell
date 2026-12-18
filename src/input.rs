@@ -136,7 +136,7 @@ pub fn file_script(
     if let Some(meta) = &metadata
         && meta.is_file()
         && (session.source_depth > 0 && (1..128 * 1024).contains(&meta.len())
-            || check && (8192..=1024 * 1024).contains(&meta.len()))
+            || check && (8192..=2 * 1024 * 1024).contains(&meta.len()))
     {
         // This regular script starts at offset zero. Read one byte beyond
         // the advertised length so a changed file still takes the stream path.
@@ -159,6 +159,18 @@ pub fn file_script(
                 // read_spare has already advanced the shared open file offset.
                 drop(file);
                 observe_input(session);
+                // No command effects separate reads under -n. Validate once
+                // and drop completed statements. Keep dense short lines on
+                // the incremental path to limit live tokens, and replay
+                // failures there for the ordinary diagnostic and line number.
+                if check
+                    && !session.onecmd
+                    && !session.reads_aliases()
+                    && memchr::memchr_iter(b'\n', source.as_bytes()).count() <= (len / 16).max(8192)
+                    && parser::validate_tail(source, session, 1, true)
+                {
+                    return Flow::Continue(0);
+                }
                 return text(session, source, status, false, check, None);
             }
         }
