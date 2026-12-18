@@ -316,6 +316,9 @@ pub enum Part {
     },
     ModifiedElements {
         values: Vec<String>,
+        // The list came from `@`. A case subject, a conditional operand and a
+        // here-document body join such a list with a space, whatever IFS is.
+        at: bool,
         quoted: bool,
         separator: Option<char>,
     },
@@ -393,8 +396,10 @@ impl Part {
             } => Self::Text(values.join(&env.ifs_separator())),
             Self::Elements { values, at, quoted } if !at || join_at => Self::ModifiedElements {
                 values,
+                at,
                 quoted,
-                separator: env.ifs_separator().chars().next(),
+                // With an empty IFS only the star form joins without a separator.
+                separator: env.ifs_separator().chars().next().or(at.then_some(' ')),
             },
             other => other,
         }
@@ -747,11 +752,13 @@ impl Word {
                             *part = literal(String::new(), plain_quote.unwrap());
                             continue;
                         }
-                        // An unset element of a declared variable has no value,
-                        // and the operator applies to that, as in Bash.
-                        None if !env.session.nounset
-                            && crate::session::array::subscript(reference)
-                                .is_some_and(|(base, _)| env.session.declared(base)) =>
+                        // A declared variable without a value, or an unset element
+                        // of one, has no value. The operator applies to that, as in Bash.
+                        None if (!env.session.nounset || plain_quote.is_none())
+                            && env.session.declared(
+                                crate::session::array::subscript(reference)
+                                    .map_or(reference, |(base, _)| base),
+                            ) =>
                         {
                             indirect_shown = Some(std::mem::take(name));
                         }
@@ -1134,6 +1141,7 @@ impl Word {
                 } if name == "*" && env.staging_ifs() => {
                     *part = Part::ModifiedElements {
                         values: env.session.positional.as_slice().to_vec(),
+                        at: false,
                         separator: env.ifs_separator().chars().next(),
                         quoted: false,
                     };
@@ -1185,6 +1193,22 @@ impl Word {
             *self = Self::Literal(std::mem::take(value));
         }
         Ok(())
+    }
+
+    /// Join every resolved `@` list with a space instead of the IFS in effect.
+    pub(crate) fn join_lists_with_space(&mut self) {
+        if let Self::Expanded(parts) | Self::Declaration(parts) = self {
+            for part in parts.as_mut_slice() {
+                if let Part::ModifiedElements {
+                    at: true,
+                    separator,
+                    ..
+                } = part
+                {
+                    *separator = Some(' ');
+                }
+            }
+        }
     }
 
     pub fn scalar(
@@ -1399,6 +1423,7 @@ impl Word {
                     values,
                     quoted,
                     separator,
+                    ..
                 } => {
                     if matches!(output, Output::Fields(_))
                         || quoted

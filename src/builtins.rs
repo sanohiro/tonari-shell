@@ -445,7 +445,7 @@ pub(crate) fn unary(op: &str, arg: &str, session: &mut Session) -> Result<bool, 
                 None if session.posix => return Ok(false),
                 None => return Err(format!("{arg}: integer expected").into()),
             };
-            return Ok(i32::try_from(number).is_ok_and(|fd| unsafe { libc::isatty(fd) == 1 }));
+            return Ok(i32::try_from(number).is_ok_and(|fd| unsafe { crate::sys::isatty(fd) == 1 }));
         }
         "-L" | "-h" => return Ok(Path::new(arg).is_symlink()),
         "-r" | "-w" | "-x" => {

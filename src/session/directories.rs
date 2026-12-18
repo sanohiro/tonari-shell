@@ -4,6 +4,10 @@ use crate::Flow;
 use std::io::{self, Write};
 use std::path::Path;
 
+fn printable_path(path: &Path) -> String {
+    crate::word::quote::printable(&path.to_string_lossy()).into_owned()
+}
+
 impl DirectoryError {
     fn into_io(self) -> io::Error {
         match self {
@@ -673,7 +677,11 @@ impl Session {
                 Err(e) => {
                     return Err(io::Error::new(
                         e.kind(),
-                        format!("{}: {}", path.display(), crate::builtins::os_message(&e)),
+                        format!(
+                            "{}: {}",
+                            printable_path(path),
+                            crate::builtins::os_message(&e)
+                        ),
                     ));
                 }
             }
@@ -869,7 +877,7 @@ impl Session {
             error.kind(),
             format!(
                 "{}: {}",
-                target.display(),
+                printable_path(target),
                 crate::builtins::os_message(&error)
             ),
         )))

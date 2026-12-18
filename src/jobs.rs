@@ -49,8 +49,8 @@ impl Launch {
             // A blocked SIGCONT would remain pending in the new executable.
             let mut mask = std::mem::MaybeUninit::uninit();
             unsafe {
-                libc::sigprocmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr()) == 0
-                    && libc::sigismember(mask.as_ptr(), libc::SIGCONT) == 0
+                crate::sys::sigprocmask(libc::SIG_BLOCK, std::ptr::null(), mask.as_mut_ptr()) == 0
+                    && crate::sys::sigismember(mask.as_ptr(), libc::SIGCONT) == 0
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -121,7 +121,7 @@ impl Launch {
                 unsafe { libc::_exit(1) }
             }
             if let Some(tty) = self.tty.filter(|_| !self.defer_tty) {
-                give_terminal(tty, unsafe { libc::getpgrp() });
+                give_terminal(tty, unsafe { crate::sys::getpgrp() });
             }
             crate::traps::reset_caught_signals(&JOB_SIGNALS);
         } else if self.background {
@@ -191,7 +191,7 @@ fn group_assignment_raced(pid: pid_t, group: pid_t) -> bool {
 
 fn terminal_modes(fd: RawFd) -> Option<libc::termios> {
     let mut modes = std::mem::MaybeUninit::uninit();
-    if unsafe { libc::tcgetattr(fd, modes.as_mut_ptr()) } == 0 {
+    if unsafe { crate::sys::tcgetattr(fd, modes.as_mut_ptr()) } == 0 {
         Some(unsafe { modes.assume_init() })
     } else {
         None
@@ -205,7 +205,7 @@ fn give_terminal(fd: RawFd, pgid: pid_t) {
 #[cfg(test)]
 #[test]
 fn group_setup_accepts_only_the_requested_group_after_a_failed_setpgid() {
-    let outer_group = unsafe { libc::getpgrp() };
+    let outer_group = unsafe { crate::sys::getpgrp() };
     for (target, expected) in [(0, 0), (outer_group, 1)] {
         let launch = Launch {
             group: Some(target),
@@ -230,18 +230,18 @@ fn give_terminal_with_modes(fd: RawFd, pgid: pid_t, modes: Option<&libc::termios
     // The shell is temporarily in the background when it takes the terminal back.
     unsafe {
         let mut block = std::mem::zeroed();
-        libc::sigemptyset(&mut block);
-        libc::sigaddset(&mut block, libc::SIGTTOU);
+        crate::sys::sigemptyset(&mut block);
+        crate::sys::sigaddset(&mut block, libc::SIGTTOU);
         let Ok(_mask) = crate::traps::SignalMask::block(&block) else {
             return;
         };
-        while libc::tcsetpgrp(fd, pgid) < 0 {
+        while crate::sys::tcsetpgrp(fd, pgid) < 0 {
             if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
                 return;
             }
         }
         if let Some(modes) = modes {
-            while libc::tcsetattr(fd, libc::TCSANOW, modes) < 0
+            while crate::sys::tcsetattr(fd, libc::TCSANOW, modes) < 0
                 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
             {}
         }
@@ -620,8 +620,8 @@ impl Jobs {
         if self.tty.is_some() {
             return true;
         }
-        let old = unsafe { libc::getpgrp() };
-        let fd = if unsafe { libc::isatty(libc::STDERR_FILENO) } == 1 {
+        let old = unsafe { crate::sys::getpgrp() };
+        let fd = if unsafe { crate::sys::isatty(libc::STDERR_FILENO) } == 1 {
             PrivateFile::duplicate(io::stderr().as_fd())
         } else {
             std::fs::OpenOptions::new()
@@ -633,7 +633,7 @@ impl Jobs {
         let Ok(fd) = fd else { return false };
         let mut stops = 0;
         loop {
-            let foreground = unsafe { libc::tcgetpgrp(fd.as_raw_fd()) };
+            let foreground = unsafe { crate::sys::tcgetpgrp(fd.as_raw_fd()) };
             if foreground == old {
                 break;
             }
@@ -722,8 +722,8 @@ impl Jobs {
         if let Some(tty) = self.terminal()
             && tty.shell_group != tty.original_group
             && unsafe {
-                libc::getpgrp() == tty.shell_group
-                    && libc::tcgetpgrp(tty.fd.as_raw_fd()) == tty.shell_group
+                crate::sys::getpgrp() == tty.shell_group
+                    && crate::sys::tcgetpgrp(tty.fd.as_raw_fd()) == tty.shell_group
             }
             && unsafe { libc::setpgid(0, tty.original_group) } == 0
         {
@@ -738,11 +738,11 @@ impl Jobs {
         // close-on-exec descriptor still identifies our controlling terminal.
         if let Some(tty) = self.terminal() {
             let fd = tty.fd.as_raw_fd();
-            if unsafe { libc::tcgetpgrp(fd) == tty.original_group }
+            if unsafe { crate::sys::tcgetpgrp(fd) == tty.original_group }
                 && unsafe { libc::setpgid(0, tty.shell_group) } == 0
             {
                 give_terminal(fd, tty.shell_group);
-                if unsafe { libc::tcgetpgrp(fd) == tty.shell_group } {
+                if unsafe { crate::sys::tcgetpgrp(fd) == tty.shell_group } {
                     return;
                 }
             }
@@ -1003,7 +1003,7 @@ impl Jobs {
                 && let Some(modes) = original
             {
                 unsafe {
-                    libc::tcsetattr(t.fd.as_raw_fd(), libc::TCSANOW, &modes);
+                    crate::sys::tcsetattr(t.fd.as_raw_fd(), libc::TCSANOW, &modes);
                 }
             }
         }

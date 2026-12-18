@@ -1311,6 +1311,7 @@ pub fn line(
         }
         if crate::interrupted() {
             screen.cancel(prompt, &text)?;
+            input::drop_interrupted_paste(session);
             return Ok(Input::Cancel);
         }
         if session.editor_discard_paste.is_some() {

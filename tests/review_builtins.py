@@ -2,6 +2,7 @@
 import argparse
 import os
 import pwd
+import stat
 import statistics
 import subprocess
 import tempfile
@@ -17,6 +18,10 @@ def main():
     parser.add_argument("--runs", type=int, default=0)
     args = parser.parse_args()
     candidate, reference = args.tonari.resolve(), args.bash.resolve()
+    # With -c and a socket on standard input, both shells act as a remote
+    # shell and skip BASH_ENV. Keep an inherited socket away from the children.
+    if stat.S_ISSOCK(os.fstat(0).st_mode):
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         env = dict(HOME=work, PATH="/usr/bin:/bin", LC_ALL="C", HISTFILE="/dev/null")

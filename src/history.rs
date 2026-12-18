@@ -262,18 +262,46 @@ pub(crate) fn finish_interactive(session: &mut Session) {
     }
 }
 
+// Another shell rewriting a large history file holds the lock for longer than
+// one append. Wait long enough for that, so that the line is not lost, but
+// only once: while a lock stays held, later writes give up almost at once.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const HELD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+static LOCK_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 // A writer can open the old inode before waiting on the replacing writer.
 fn lock_if_current(
     file: &fs::File,
     path: &std::path::Path,
 ) -> std::io::Result<Option<fs::Metadata>> {
+    // Any process that can open the file for reading can hold this lock.
+    // Writers hold it for one append or rewrite, so wait for a bounded time
+    // and then skip this write instead of stalling the prompt.
+    use std::sync::atomic::Ordering::Relaxed;
+    let limit = if LOCK_HELD.load(Relaxed) {
+        HELD_LOCK_WAIT
+    } else {
+        LOCK_WAIT
+    };
+    let started = std::time::Instant::now();
+    let mut pause = std::time::Duration::from_micros(500);
     loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            LOCK_HELD.store(false, Relaxed);
             break;
         }
         let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted {
-            return Err(error);
+        match error.kind() {
+            std::io::ErrorKind::Interrupted => continue,
+            std::io::ErrorKind::WouldBlock if started.elapsed() < limit => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(16));
+            }
+            std::io::ErrorKind::WouldBlock => {
+                LOCK_HELD.store(true, Relaxed);
+                return Err(error);
+            }
+            _ => return Err(error),
         }
     }
     let opened = file.metadata()?;
@@ -1147,7 +1175,7 @@ impl Session {
         let h = self.history_mut();
         h.append_line(text.into_owned(), policy.erase_duplicates, true, true);
         h.timestamps
-            .push(unsafe { libc::time(std::ptr::null_mut()) });
+            .push(unsafe { crate::sys::time(std::ptr::null_mut()) });
         h.trim_to(limit);
         h.replay_context = None;
         h.current = current.then(|| h.lines.len() - 1);
@@ -1828,7 +1856,7 @@ impl History {
             }
             if timed {
                 let timestamp = if timestamp == UNKNOWN_TIME {
-                    unsafe { libc::time(std::ptr::null_mut()) }
+                    unsafe { crate::sys::time(std::ptr::null_mut()) }
                 } else {
                     timestamp
                 };

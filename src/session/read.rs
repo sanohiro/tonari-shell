@@ -372,7 +372,7 @@ struct TerminalGuard {
 impl TerminalGuard {
     fn configure(fd: i32, silent: bool, single: bool) -> Option<Self> {
         let mut original = std::mem::MaybeUninit::uninit();
-        if unsafe { libc::tcgetattr(fd, original.as_mut_ptr()) } != 0 {
+        if unsafe { crate::sys::tcgetattr(fd, original.as_mut_ptr()) } != 0 {
             return None;
         }
         let original = unsafe { original.assume_init() };
@@ -386,7 +386,7 @@ impl TerminalGuard {
             modes.c_cc[libc::VTIME] = 0;
         }
         let signals = crate::traps::TerminalSignals::new(fd, original, false).ok()?;
-        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &modes) } < 0 {
+        if unsafe { crate::sys::tcsetattr(fd, libc::TCSANOW, &modes) } < 0 {
             return None;
         }
         Some(Self {
@@ -400,7 +400,7 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         unsafe {
-            libc::tcsetattr(self.fd, libc::TCSANOW, &self.original);
+            crate::sys::tcsetattr(self.fd, libc::TCSANOW, &self.original);
         }
     }
 }
@@ -530,7 +530,7 @@ pub(super) fn run(
             && !opts.silent
             && opts.max_chars.is_none()
             && opts.delimiter.bytes() == b"\n"
-            && unsafe { libc::isatty(0) } == 1
+            && unsafe { crate::sys::isatty(0) } == 1
     });
     let single = opts.max_chars.is_some_and(|n| n > 0) || opts.delimiter.bytes() != b"\n";
     let mut terminal = if edit.is_none() && (opts.silent || single) {
@@ -573,7 +573,7 @@ pub(super) fn run(
     }
     if edit.is_none()
         && let Some(prompt) = opts.prompt
-        && unsafe { libc::isatty(opts.fd) } == 1
+        && unsafe { crate::sys::isatty(opts.fd) } == 1
     {
         stderr_text!("{prompt}");
     }

@@ -921,7 +921,7 @@ pub fn dispatch(words: &[String], session: &mut Session, last: u8) -> crate::Flo
                         || arg.clone(),
                         |j| {
                             j.group
-                                .unwrap_or_else(|| unsafe { libc::getpgrp() })
+                                .unwrap_or_else(|| unsafe { crate::sys::getpgrp() })
                                 .to_string()
                         },
                     );

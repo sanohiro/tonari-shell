@@ -41,7 +41,7 @@ impl Terminal {
         watch_resize();
         let bracketed = session.bindings.paste();
         let mut old = unsafe { std::mem::zeroed::<libc::termios>() };
-        if unsafe { libc::tcgetattr(0, &mut old) } < 0 {
+        if unsafe { crate::sys::tcgetattr(0, &mut old) } < 0 {
             return Err(io::Error::last_os_error());
         }
         let mut new = old;
@@ -56,7 +56,7 @@ impl Terminal {
         } else {
             Some(crate::traps::TerminalSignals::new(0, old, bracketed)?)
         };
-        if unsafe { libc::tcsetattr(0, libc::TCSANOW, &new) } < 0 {
+        if unsafe { crate::sys::tcsetattr(0, libc::TCSANOW, &new) } < 0 {
             return Err(io::Error::last_os_error());
         }
         let term = Self {
@@ -76,7 +76,7 @@ impl Drop for Terminal {
             let _ = io::stderr().write_all(b"\x1b[?2004l");
         }
         unsafe {
-            libc::tcsetattr(0, libc::TCSANOW, &self.original);
+            crate::sys::tcsetattr(0, libc::TCSANOW, &self.original);
         }
     }
 }
@@ -131,6 +131,48 @@ fn paste_end_prefix(data: &[u8]) -> u8 {
         .rev()
         .find(|&len| data.ends_with(&PASTE_END[..len]))
         .unwrap_or(0) as u8
+}
+
+// The terminal's interrupt character flushes the tty queue. When a paste
+// contains that byte, the start marker is lost before the editor reads it and
+// the rest of the paste arrives as if typed. An end marker without a start
+// identifies that remainder: drop it through the marker instead of running it.
+// Input without a marker, such as a scripted Ctrl-C and command, is kept,
+// and so is a whole paste that follows the interrupt.
+pub(super) fn drop_interrupted_paste(session: &mut Session) {
+    if !session.bindings.paste() || session.editor_discard_paste.is_some() {
+        return;
+    }
+    const LIMIT: usize = 1 << 20;
+    const PASTE_START: &[u8; 6] = b"\x1b[200~";
+    let mut seen = Vec::new();
+    let mut chunk = [0u8; 4096];
+    // The rest of a paste is in the queue by the time the signal is handled.
+    // Input that arrives later was typed or sent after the interrupt, and may
+    // be meant for the command it starts: leave it in the terminal.
+    let mut wait = 0;
+    while seen.len() < LIMIT && poll_readable(0, wait) {
+        wait = 10;
+        let n = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+        if n <= 0 {
+            break;
+        }
+        let from = seen.len().saturating_sub(PASTE_END.len() - 1);
+        seen.extend_from_slice(&chunk[..n as usize]);
+        let marker = |marker: &[u8; 6]| seen.windows(6).position(|window| window == marker);
+        // A complete paste after the interrupt has its own start marker.
+        if marker(PASTE_START).is_some() {
+            break;
+        }
+        if let Some(at) = seen[from..]
+            .windows(PASTE_END.len())
+            .position(|window| window == PASTE_END)
+        {
+            seen.drain(..from + at + PASTE_END.len());
+            break;
+        }
+    }
+    session.editor_queue.extend(seen);
 }
 
 #[derive(Default)]
@@ -240,6 +282,8 @@ impl Keys {
         }
         if prefix.is_some() || matches!(result, Ok(super::Input::Control(_))) {
             session.editor_queue = std::mem::take(&mut self.queued);
+        } else if matches!(result, Ok(super::Input::Cancel)) {
+            drop_interrupted_paste(session);
         }
         result
     }

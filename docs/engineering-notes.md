@@ -4965,3 +4965,127 @@ On 2026-11-29, an isolated foreground handoff on a private PTY showed that an in
 GNU Bash 5.3.20 keeps the current `SHLVL` for an explicit `exec` inside parentheses and for the last external command in an `if`, `case` or brace-group body. A final simple command in a command substitution can replace that substitution's shell. Its child then receives the decremented level, including when programmable completion runs a `-C` callback. A pipe or command redirection can change which rule applies. The regression checks the exported value with `printenv`, plus readonly bindings, the level limit, and a nameref. [Process environment tests](../tests/shell.py) · [Native timings](benchmarks.md#shell-level-during-command-substitution)
 
 GNU Bash 5.3.20 は、丸括弧内の明示的な `exec` と、`if`、`case`、波括弧の本体末尾の外部コマンドで現在の `SHLVL` を保つ。一方、コマンド置換の末尾の単純コマンドがそのシェルを置き換える場合、子プロセスには 1 小さい値を渡す。補完の `-C` コールバックにも同じ規則を適用する。回帰試験では、パイプ、リダイレクト、読み取り専用変数、上限値、名前参照も確認する。
+
+## Security audit of untrusted names and files / 信頼できない名前とファイルの監査
+
+On 2026-12-18, a whole-tree audit at `eb600e1a` on an M1 Mac compared Tonari with GNU Bash 5.3.20. It checked the locked dependencies against the RustSec advisory database (no match), the `unsafe` blocks under an AddressSanitizer build (163 unit tests and `tests/shell.py`, no report), descriptors inherited by children, privileged startup, temporary files, quoting round trips and Tab completion of hostile filenames. It also ran malformed arithmetic, printf, expansion, pattern, parser and editor inputs. Six differences were fixed.
+
+- **Prompt.** `\w`, `\W`, `\s`, `\u`, `\h` and `\H` wrote the control characters of a directory, program, user or host name to the terminal. Entering a directory named `a\e]0;T\a\rb` and showing `PS1='[\w]'` sent an OSC title sequence and a carriage return. They now print the caret form (`^[`, `^G`, `^M`), as Bash does. Tonari also shows C1 controls as `^?`, which Bash writes raw.
+- **Diagnostics.** `command not found`, an `exec` failure and a failed `cd` printed the raw name. They now print a name that contains control or unprintable characters in its `$'...'` form, as Bash's `printable_filename` does. Bash leaves the `exec` failure path raw.
+- **Function import.** `BASH_FUNC_a=b%%=() { ...; }` is the ordinary variable `BASH_FUNC_a`, but Tonari split the entry at `%%=` and defined a function named `a=b`. The key now ends at the first `=` and must end in `%%`. `export -f` and `set -a` no longer export a function whose name contains `=`.
+- **History file mode.** Rewriting an existing `HISTFILE` kept its group and other permission bits. A 0644 file is now 0600 after `history -w`, as in Bash. Newly created history files were already 0600.
+- **Time zone file.** An exported `TZ=/dev/zero` (or `TZDIR=/dev TZ=zero`) made `printf '%(%c)T'`, `\D{}` and `HISTTIMEFORMAT` read the device without bound, passing 1.6 GB in 0.4 s. Bash prints UTC. Tonari now reads a zone only from a regular file of at most 1 MiB, opened without blocking.
+- **Nested arithmetic.** 10,500 nested `$((` ended `tonari -n` and an interactive shell with SIGSEGV, because `arithmetic_source` re-entered the lexer without the expansion stack check. It now reports `shell expansion nesting limit exceeded`. A depth of 10,000 still parses.
+
+The benchmark jobs that download `nvm.sh` v0.40.5 now check its SHA-256 before running it, as `tools/ci/size-performance.sh` already did. Verify with `python3 tests/shell.py target/release/tonari ShellTests.test_untrusted_names_cannot_control_the_terminal_or_environment ShellTests.test_history_rewrite_drops_group_and_other_access ShellTests.test_hostile_time_zone_file_and_nested_arithmetic_fail_cleanly`. The release executable stayed at 3,207,168 bytes in the local default build.
+
+A second pass on 2026-12-19 bounded five more cases. Verify them with `ShellTests.test_paste_containing_an_interrupt_byte_does_not_run_its_tail`, `ShellTests.test_history_writer_does_not_wait_for_a_held_lock` and `ShellTests.test_unbounded_inputs_are_rejected_or_stay_small`.
+
+- **History lock.** The writers waited for `flock(LOCK_EX)` without a bound, so any process able to open the history file for reading could stall an interactive shell (4.06 s for a 4 s hold; Bash does not lock). A writer now retries a nonblocking lock for up to 2 s and then skips that write. While the lock stays held, later writes give up after 20 ms. `history -w` reports the failure with status 1 and leaves the file unchanged.
+- **Paste containing an interrupt byte.** The terminal's `ISIG` handling flushes the tty queue at 0x03 or 0x1c, including a paste-start marker that the editor has not read. The rest of the paste then arrived as typed input, and `ESC[200~echo x^Ctouch f<CR>ESC[201~` ran `touch f` in Tonari and in Bash. After an interrupt, the editor now collects the input already in the queue and whatever follows within 10 ms of the last byte, up to 1 MiB. If it contains a paste-end marker with no start marker before it, everything through the marker is dropped. Input without a marker, such as a scripted Ctrl-C followed by a command, is kept, and so is a complete paste that follows the interrupt. A paste whose end marker arrives later than that window still runs its tail. Handling the interrupt characters in the editor with `ISIG` off would close that case and needs every foreground wait in the editor to be reviewed.
+- **NUL bytes in a command substitution.** The whole output was stored before NUL bytes were removed: 957 MB for 1 GB of `/dev/zero`, where Bash used 6 MB. A capture now drops them after each further 1 MiB. The 400 MB witness stays under 64 MiB. Six 60 MB captures through `tr` took 25.3 s before and after.
+- **Binary script.** A script file with no newline, such as `/dev/zero`, was read without a bound. Like Bash, Tonari now reports `cannot execute binary file` with status 126 when the first line has a NUL within the first 80 bytes. The same check applies to `source`, where Bash keeps reading.
+- **Nested brace alternatives.** Each open alternative kept a copy of the word, so 5,000 nested `{a,` passed 1.5 GB. The expansion now fails with `brace expansion nested too deeply` once the copies held by open choices exceed 2^22 parts, which caps the process near 160 MB. The word as written is not counted, so one list of 600,000 alternatives still expands, and so do 1,400 nested levels. Bash expands 5,000 levels in 6 MB.
+- **`printf` width.** A width of `INT_MAX` is out of range with either sign, as in Bash, so `printf -v v '%2147483647s'` no longer allocates 2 GB.
+
+The release executable is 3,207,184 bytes, 16 more than before the audit. The Linux capture loop in `src/subshell.rs` was not compiled on this Mac, whose Rust toolchain could not list its installed targets.
+
+Open observations, cause confirmed and behavior unchanged: an environment variable with invalid UTF-8 cannot be read by the shell but is passed to children. `unset` and assignment do control the inherited entry. Twenty thousand here-documents on one line take quadratic time.
+
+2026-12-18、M1 Mac 上の `eb600e1a` を GNU Bash 5.3.20 と比べながら全体を監査した。依存クレートは RustSec の勧告に該当せず、AddressSanitizer ビルドでのユニットテスト 163 件と `tests/shell.py` でも検出はなかった。子プロセスへ継承される FD、特権起動、一時ファイル、引用の往復、悪意あるファイル名の Tab 補完に加え、算術・printf・展開・パターン・構文解析・エディタへの異常な入力も確認し、次の 6 点を修正した。
+
+- **プロンプト**: `\w`・`\W`・`\s`・`\u`・`\h`・`\H` がディレクトリ名などの制御文字を端末へそのまま出していた。`a\e]0;T\a\rb` という名前のディレクトリに入って `PS1='[\w]'` を表示すると、タイトル変更の OSC と復帰文字が送られた。Bash と同じく `^[`・`^G`・`^M` の形で表示する。C1 制御文字は Bash と異なり `^?` にする。
+- **診断メッセージ**: `command not found`、実行失敗、`cd` の失敗が名前をそのまま出していた。制御文字や表示できない文字を含む名前は、Bash の `printable_filename` と同じく `$'...'` 形式で出す。実行失敗の経路は Bash では生のまま。
+- **関数の取り込み**: `BASH_FUNC_a=b%%=() { ...; }` は通常の変数 `BASH_FUNC_a` だが、Tonari は `%%=` で分割して関数 `a=b` を定義していた。キーは最初の `=` までとし、`%%` で終わるものだけを受け付ける。名前に `=` を含む関数は `export -f` と `set -a` でエクスポートしない。
+- **履歴ファイルの権限**: 既存の `HISTFILE` を書き換えるとき、グループと他ユーザーの権限を残していた。0644 のファイルは `history -w` の後 Bash と同じ 0600 になる。新規作成は以前から 0600。
+- **タイムゾーンファイル**: エクスポートした `TZ=/dev/zero`（または `TZDIR=/dev TZ=zero`）で `printf '%(%c)T'`、`\D{}`、`HISTTIMEFORMAT` がデバイスを際限なく読み、0.4 秒で 1.6 GB を超えた。Bash は UTC を表示する。1 MiB 以下の通常ファイルだけを、ブロックしない形で開いて読む。
+- **算術展開の入れ子**: `$((` を 10,500 段重ねると、`tonari -n` と対話シェルが SIGSEGV で終了した。`arithmetic_source` が展開スタックの検査を通らずに字句解析へ再入していた。`shell expansion nesting limit exceeded` を返す。10,000 段は従来どおり解析できる。
+
+`nvm.sh` v0.40.5 を取得するベンチマークは、実行前に SHA-256 を照合する。検証は上記の 3 つの回帰試験で行う。手元の既定ビルドの実行ファイルは 3,207,168 バイトのままだった。
+
+2026-12-19 の 2 巡目で、さらに 5 件に上限を設けた。検証は上記の 3 つの回帰試験（ペースト、履歴ロック、際限のない入力）で行う。
+
+- **履歴ロック**: 書き込みが `flock(LOCK_EX)` を無期限に待っていたため、履歴ファイルを読み取りで開けるプロセスが対話シェルを止められた（4 秒の保持で 4.06 秒。Bash はロックしない）。ブロックしないロックを最長 2 秒試し、取れなければその回の書き込みを見送る。ロックが保持され続けている間、以降の書き込みは 20 ms で諦める。`history -w` は終了値 1 で失敗を報告し、ファイルは変更しない。
+- **割り込み文字を含むペースト**: 端末の `ISIG` 処理は 0x03 と 0x1c で入力キューを破棄し、エディタが読む前のペースト開始マーカーも消える。残りは打鍵として届き、`ESC[200~echo x^Ctouch f<CR>ESC[201~` は Tonari でも Bash でも `touch f` を実行した。割り込みの後、最後のバイトから 10 ms 以内に続く入力を 1 MiB まで集め、ペースト終了マーカーがあればそこまでを捨てる。マーカーのない入力（スクリプトが送る Ctrl-C とコマンドなど）はそのまま残す。終了マーカーがこの範囲より後に届くペーストは、従来どおり残りが実行される。`ISIG` を外してエディタが割り込み文字を処理すれば解消できるが、エディタ内の前景待ちをすべて見直す必要がある。
+- **コマンド置換の NUL**: 出力を全部ためてから NUL を取り除いていた（`/dev/zero` 1 GB で 957 MB、Bash は 6 MB）。1 MiB 増えるごとに取り除く。400 MB の例は 64 MiB 未満に収まる。`tr` 経由の 60 MB を 6 回取り込む時間は前後とも 25.3 秒。
+- **バイナリのスクリプト**: `/dev/zero` のように改行のないファイルを際限なく読んでいた。Bash と同じく、先頭行の 80 バイト以内に NUL があれば `cannot execute binary file`（終了値 126）とする。`source` にも適用する（Bash は読み続ける）。
+- **ブレース選択の入れ子**: 開いた選択ごとに語の複製を持つため、`{a,` 5,000 段で 1.5 GB を超えた。開いた選択が保持する複製の部品が 2^22 個を超えたら `brace expansion nested too deeply` で失敗し、プロセスは 160 MB 前後で止まる。書かれた語そのものは数えないので、60 万個の選択肢を持つ 1 つのリストや 1,400 段の入れ子は展開できる。Bash は 5,000 段を 6 MB で展開する。
+- **`printf` の幅**: 幅の `INT_MAX` は符号によらず Bash と同じく範囲外とし、`printf -v v '%2147483647s'` が 2 GB を確保しないようにした。
+
+実行ファイルは 3,207,184 バイトで、監査前より 16 バイト大きい。`src/subshell.rs` の Linux 用の読み込みループは、この Mac の Rust ツールチェーンが導入済みターゲットを列挙できず、コンパイルを確認していない。
+
+原因を確認したうえで挙動を変えていない点: 不正な UTF-8 を含む環境変数はシェルから読めないが、子プロセスには渡る。`unset` と代入は継承した値に反映される。1 行に 2 万個のヒアドキュメントがあると処理時間が個数の二乗で増える。
+
+On 2026-12-19, two runs of `python3 tests/shell.py target/release/tonari -q` on the M1 Mac reported the same 13 failures in startup-file tests such as `test_bash_env` and `test_startup_prompts_argv0_and_script_handoff`, for GNU Bash 5.3.20 as well as Tonari 0.2.7. The driver had inherited a socket as standard input from the agent that launched it. With `-c` and a socket on standard input, both shells act as a remote shell: they read the interactive rc file and skip `BASH_ENV`. `subprocess.run([sys.executable, "tests/shell.py", shell, "ShellTests.test_bash_env"], stdin=socket.socketpair()[0])` reproduces it. `tests/shell.py` and `tests/review_builtins.py` now replace an inherited socket on standard input with `/dev/null` before starting a shell, and pass with a socket on standard input.
+
+2026-12-19、M1 Mac で `python3 tests/shell.py target/release/tonari -q` が 2 回、`test_bash_env` や `test_startup_prompts_argv0_and_script_handoff` など起動ファイルの試験 13 件で失敗した。Tonari 0.2.7 だけでなく GNU Bash 5.3.20 でも同じ試験が失敗した。試験を起動したエージェントから、標準入力としてソケットを引き継いでいた。`-c` で標準入力がソケットのとき、両シェルはリモートシェルとして動作し、対話用の rc を読んで `BASH_ENV` を読まない。標準入力にソケットを渡して試験を起動すると再現する。`tests/shell.py` と `tests/review_builtins.py` は、標準入力がソケットなら `/dev/null` に付け替えてからシェルを起動するようにした。ソケットを渡した状態でも全件通る。
+
+## 2026-12-19 · Launch time is symbol binding / 起動時間はシンボル束縛
+
+On the M1 Mac (macOS SDK 27.3, dyld 4, local `cargo build --release` of the audited tree), `tonari -c :` retired 23.4 million instructions. A trial build that called `_exit(0)` on the first line of `main` retired 22.9 million, so parsing options, building the session and running `:` cost about 2% of a launch. A Rust program with an empty `main` retired 14.9 million and an empty C program 10.9 million.
+
+The difference is dyld binding imported symbols. Tonari imported 211 symbols from libSystem, 144 more than the empty Rust program. A C program that only stores the addresses of 185 of them retired 20.7 million instructions against 10.9 million, and took 2.8 ms against 1.8 ms. That is about 52,000 instructions, or 5 µs, for each import. dyld 4 binds lazy pointers at launch too, and chained fixups cost the same. A 3 MB constant, 9,000 rebased pointers and the libiconv dependency did not change the count. `/bin/dash` starts in 1.2 ms because the OS ships a prebuilt loader for it: a re-signed copy of the same file with 275 imports took 2.6 ms and 30.6 million instructions, the same as Tonari.
+
+`src/sys.rs` now supplies 13 calls from symbols that are already imported: the five signal-set operations (a 32-bit mask on Darwin), `sigprocmask` through `pthread_sigmask`, `raise` through `pthread_kill`, `getpgrp` through `getpgid(0)`, `time` through `clock_gettime`, and the four `tc*` calls through their `ioctl` requests. The interactive read uses the same `pselect$DARWIN_EXTSN` symbol as the trap wait. The import count went from 211 to 197 and `-c :` from 23.4 to 22.9 million instructions (seven runs each, ranges 23.39–23.62 and 22.88–23.07). The minimum of 4,000 launches moved from 2.5 to 2.4 ms. Other targets link statically and keep the libc definitions.
+
+Measure with `/usr/bin/time -l target/release/tonari -c :` and count imports with `xcrun dyld_info -imports target/release/tonari | grep -c from`. Seventy further imports are used only by regex, sockets, user and group lookups, locales and similar cold paths. A program without them retired 3.5 million fewer instructions (16.8 against 20.3 million, minimum 1.9 against 2.2 ms). Removing them needs a first-use `dlsym` lookup, which is not implemented.
+
+Every other portable and loop workload in `tools/bench_noninteractive.py` was already at or below half of Bash 5.3.20, and ahead of dash except where launch time dominates. The one case above two thirds was `var=$(cut -c3-5 <<< "$string")` at 0.68. A redirected external command in a command substitution takes 2.1 ms per iteration against 1.4 ms without the redirection, because Tonari forks a substitution shell as the command's parent, as Bash does (`$PPID` in the command names that shell). dash starts the command from the main shell.
+
+M1 Mac（macOS SDK 27.3、dyld 4、監査後のツリーを `cargo build --release` した手元ビルド）で、`tonari -c :` は 2,340 万命令を実行した。`main` の先頭で `_exit(0)` する試験ビルドは 2,290 万命令で、オプション解析、セッション構築、`:` の実行は起動全体の約 2% だった。`main` が空の Rust プログラムは 1,490 万命令、空の C プログラムは 1,090 万命令。
+
+差は dyld によるインポートシンボルの束縛である。Tonari は libSystem から 211 個を参照し、空の Rust プログラムより 144 個多い。そのうち 185 個のアドレスを保持するだけの C プログラムは 2,070 万命令・2.8 ms で、空のプログラムは 1,090 万命令・1.8 ms だった。1 個あたり約 52,000 命令、5 µs になる。dyld 4 は遅延束縛の対象も起動時に束縛し、chained fixups でも同じだった。3 MB の定数、9,000 個の再配置、libiconv への依存では命令数は変わらなかった。`/bin/dash` が 1.2 ms で起動するのは OS が事前構築したローダー情報を持つためで、同じファイルを再署名したコピー（インポート 275 個）は Tonari と同じ 2.6 ms・3,060 万命令だった。
+
+`src/sys.rs` で、すでに参照している関数から 13 個の呼び出しを組み立てる。シグナル集合の 5 操作（Darwin では 32 ビットのマスク）、`sigprocmask`（`pthread_sigmask`）、`raise`（`pthread_kill`）、`getpgrp`（`getpgid(0)`）、`time`（`clock_gettime`）、`tc*` の 4 関数（対応する `ioctl`）である。対話入力の待機は、トラップ待機と同じ `pselect$DARWIN_EXTSN` を使う。インポートは 211 個から 197 個に、`-c :` は 2,340 万命令から 2,290 万命令になった（各 7 回、23.39–23.62 と 22.88–23.07）。4,000 回の起動の最小値は 2.5 ms から 2.4 ms。他のターゲットは静的リンクなので libc の定義をそのまま使う。
+
+計測は `/usr/bin/time -l target/release/tonari -c :`、インポート数は `xcrun dyld_info -imports target/release/tonari | grep -c from`。正規表現、ソケット、ユーザー・グループの検索、ロケールなど、使用頻度の低い経路だけが使うインポートがさらに 70 個ある。これらを除いたプログラムは 350 万命令少なかった（1,680 万対 2,030 万、最小 1.9 ms 対 2.2 ms）。除くには初回使用時に `dlsym` で解決する仕組みが必要で、実装していない。
+
+`tools/bench_noninteractive.py` の共通スクリプトとループの各ケースは、すでに Bash 5.3.20 の半分以下で、起動時間が支配的なケース以外は dash より速い。3 分の 2 を超えたのは `var=$(cut -c3-5 <<< "$string")` の 0.68 だけだった。コマンド置換の中のリダイレクト付き外部コマンドは 1 回 2.1 ms で、リダイレクトなしの 1.4 ms より遅い。Bash と同じく置換用のシェルを fork してコマンドの親にしているためである（コマンドから見た `$PPID` はそのシェル）。dash は元のシェルから直接起動する。
+
+## 2026-12-19 · Differential bug hunt against Bash 5.3.20 / Bash 5.3.20 との差分によるバグ調査
+
+About 60,000 generated cases were run in both shells, and the uncommitted audit changes above were reviewed again. Each item below was reproduced first and is covered by a test in `tests/shell.py`.
+
+- **A signal sent to a new background shell was lost.** A forked child starts with the parent's handlers, which only record the signal. `Traps::after_fork` then cleared the record, so a `kill` that arrived in between did nothing. `trap 'rm -f x' EXIT; sleep 1 & p=$!; kill $p; wait $p; echo $?` printed 0 after one second in 10 of 10 runs, and the same script with `tail -f /dev/null` never returned. `Session::fork_shell` now blocks every signal across the fork until the dispositions are restored: 20 of 20 runs print 143. Bash 5.3.20 prints 143 in about nine runs of ten. `test_signal_sent_to_a_new_background_shell_is_not_lost`.
+- **A redirected compound command replaced `PIPESTATUS`.** `{ false | true; } 2>/dev/null; echo "${PIPESTATUS[*]}"` printed `0` where Bash prints `1 0`. A redirected group, loop, `if` or `case` is one pipeline stage, and its status was stored as a one-element list. Only a simple command, subshell, `[[ ]]` or `(( ))` stage does that now. `test_redirected_compound_command_keeps_pipeline_statuses`.
+- **`time` after a pipe.** `echo p | time cat` was a syntax error. Bash times only the start of a pipeline and runs the external `time` here. `test_time_after_a_pipe_is_an_ordinary_command`.
+- **Indirection through a declared variable without a value.** `local l; echo "${!l-noref}"` failed with `invalid indirect expansion`; Bash prints `noref`. With `set -u` the plain `${!l}` is still an error and a form with an operator is not. `test_indirection_through_a_declared_variable_without_a_value`.
+- **`${ cmd; }` inside a condition with `inherit_errexit`.** `set -e; shopt -s inherit_errexit; if x=${ false; echo cont; }; then …` went on to the `then` branch. As in `$(…)`, the body now starts outside the condition, and because it runs in the current shell the shell exits with status 1. `test_current_shell_substitution_leaves_the_condition_with_inherit_errexit`.
+- **Joining a modified `@` list.** With an empty `IFS`, `z="${a[@]:0}"` joined without a separator, where Bash uses a space. With `IFS=:`, a `case` subject, a `[[ ]]` operand and a here-document body joined `"${@:1}"` with `:`, where Bash uses a space as for the plain `"$@"`. 2,875 combinations of expansion, context and `IFS` differed in 146 cases before and 50 after. The remaining 50 are the documented cases where Bash exposes a 0x01 byte, and `declare z=${a[*]:0}` with an empty `IFS`. `test_modified_list_joins_like_the_plain_list`.
+- **Status after too many operands.** `shift 1 2`, `exit 1 2`, `return 1 2` and `break 1 2` drop the rest of the line. The next line then saw status 1; Bash reports 2. With `-c` both shells still exit with 1. `test_extra_operands_drop_the_line_with_a_usage_status`.
+
+The second review found six regressions in the audit changes. All were corrected before any commit.
+
+- **A paste after Ctrl-C was dropped.** The check looked only for an end marker, so `^C` followed at once by a complete bracketed paste lost the paste. A start marker before the end marker now keeps everything. The first poll no longer waits 10 ms: the rest of an interrupted paste is already queued when the signal is handled, and input sent later stays in the terminal for the command that reads it. Input written together with the interrupt is still read ahead by the editor.
+- **Wide and moderately deep brace expansions were rejected**, and the message named a byte limit. See the corrected item above.
+- **`printf` precision.** A precision of `INT_MAX` was rejected too. It only selects the whole argument, as in Bash. A `*` width of `-INT_MAX` now fails like the positive one instead of writing 2 GiB.
+- **`PROMPT_DIRTRIM`** was applied after control characters were made visible, so a short directory containing ESC was trimmed. It is applied to the stored path first. A tab is left as it is, as in Bash. `test_prompt_directory_is_trimmed_before_control_characters_are_shown`.
+- **History lines lost under contention.** With a 250 ms bound, a 66 MB `history -w` in one shell made 13 of 800 `history -a` calls in others fail, and an interactive journal line was skipped without a retry. The bound is 2 s for the first wait and 20 ms while the lock stays held.
+- **Tests.** The peak-memory check read the high-water mark of all children of the test process, which an earlier large child satisfies. It now reads the child's own usage from `wait4`.
+
+A scripted `echo x^Ctouch typed<CR>` written at once loses the command in 1 of 150 runs before these changes and 2 of 150 after: the editor reads the command before it sees the interrupt. The regression test retries that step.
+
+Not changed: after `sleep 20`, Ctrl-Z and `kill %1; fg`, Tonari reports the job as stopped with status 1 and shows `Terminated` at the next prompt. Bash 5.3.20 returned 146 in seven of eight runs and 143 in one. `"$u$@"` with no arguments and an unset `u` gives one empty argument where Bash gives none. `source` of a file with a NUL on the first line fails with status 126 where Bash drops the NUL and runs it.
+
+約 6 万件の生成ケースを両方のシェルで実行し、上の監査で入れた未コミットの変更も再度レビューした。以下はすべて先に再現し、`tests/shell.py` に試験を追加した。
+
+- **起動直後のバックグラウンドシェルへのシグナルが消えた**: fork した子は親のハンドラ（シグナルを記録するだけ）を引き継ぐ。その後 `Traps::after_fork` が記録を消すため、その間に届いた `kill` は何も起こさなかった。`trap 'rm -f x' EXIT; sleep 1 & p=$!; kill $p; wait $p; echo $?` は 10 回中 10 回、1 秒後に 0 を表示し、`tail -f /dev/null` を使う同じスクリプトは戻らなかった。`Session::fork_shell` は fork の前から処分を戻し終えるまで全シグナルをブロックする。20 回中 20 回 143 になった。Bash 5.3.20 は 10 回に 9 回ほど 143 を表示する。
+- **リダイレクト付きの複合コマンドが `PIPESTATUS` を上書きした**: `{ false | true; } 2>/dev/null; echo "${PIPESTATUS[*]}"` は `0` を表示した（Bash は `1 0`）。リダイレクト付きのグループ、ループ、`if`、`case` は 1 段のパイプラインとして保持され、その終了値が 1 要素のリストとして保存されていた。単純コマンド、サブシェル、`[[ ]]`、`(( ))` の段だけがそうする。
+- **パイプの後ろの `time`**: `echo p | time cat` が構文エラーだった。Bash が計時するのはパイプラインの先頭だけで、ここでは外部コマンドの `time` を実行する。
+- **値のない宣言済み変数を経由する間接展開**: `local l; echo "${!l-noref}"` が `invalid indirect expansion` で失敗した（Bash は `noref`）。`set -u` のもとでは、演算子のない `${!l}` は引き続きエラーで、演算子付きはエラーにしない。
+- **`inherit_errexit` のもとで条件の中にある `${ cmd; }`**: `set -e; shopt -s inherit_errexit; if x=${ false; echo cont; }; then …` が `then` 節に進んだ。`$(…)` と同じく本体は条件の外として始まり、現在のシェルで実行されるのでシェルが終了値 1 で終わる。
+- **演算子付きの `@` リストの連結**: `IFS` が空のとき `z="${a[@]:0}"` は区切りなしで連結した（Bash は空白）。`IFS=:` のとき、`case` の対象語、`[[ ]]` のオペランド、ヒアドキュメント本文は `"${@:1}"` を `:` で連結した（Bash は素の `"$@"` と同じく空白）。展開・文脈・`IFS` の 2,875 通りのうち差分は 146 件から 50 件になった。残る 50 件は、Bash が 0x01 のバイトを露出する文書化済みのケースと、空の `IFS` での `declare z=${a[*]:0}` である。
+- **引数が多すぎるときの終了値**: `shift 1 2`、`exit 1 2`、`return 1 2`、`break 1 2` はその行の残りを捨てる。次の行から見た終了値が 1 だった（Bash は 2）。`-c` ではどちらのシェルも 1 で終了する。
+
+2 回目のレビューで、監査の変更に 6 件の退行が見つかった。すべてコミット前に直した。
+
+- **Ctrl-C の直後のペーストが捨てられた**: 終了マーカーしか見ていなかったため、`^C` の直後に完全なブラケットペーストが続くとペーストが消えた。終了マーカーの前に開始マーカーがあればすべて残す。最初の確認では 10 ms 待たない。割り込まれたペーストの残りはシグナルを処理する時点でキューにあり、後から送られた入力は、それを読むコマンドのために端末に残る。割り込みと同時に書き込まれた入力は、引き続きエディタが先読みする。
+- **広い、または中程度に深いブレース展開が拒否された**: メッセージもバイト数の上限と表示していた。上の項目を訂正した。
+- **`printf` の精度**: 精度の `INT_MAX` も拒否していた。Bash と同じく引数全体を選ぶだけである。`*` で渡した幅 `-INT_MAX` は 2 GiB を書き出していたが、正の値と同じく失敗する。
+- **`PROMPT_DIRTRIM`**: 制御文字を可視化した後の文字列に適用していたため、ESC を含む短いディレクトリが省略された。保存されているパスに先に適用する。タブは Bash と同じくそのまま出す。
+- **競合時に履歴の行が失われた**: 上限 250 ms では、あるシェルの 66 MB の `history -w` の間に他のシェルの `history -a` が 800 回中 13 回失敗し、対話ジャーナルの行は再試行なしで飛ばされた。上限は最初の待機が 2 秒、ロックが保持され続けている間は 20 ms とした。
+- **試験**: メモリの最大値の確認は、試験プロセスの全子プロセスの最高値を読んでいたので、先に大きな子がいれば常に通った。`wait4` でその子自身の使用量を読む。
+
+`echo x^Ctouch typed<CR>` を一度に書き込むと、今回の変更の前は 150 回中 1 回、後は 150 回中 2 回、コマンドが失われた。エディタが割り込みに気づく前にコマンドを読んでしまうためで、回帰試験はその手順を再試行する。
+
+変更していないもの: `sleep 20`、Ctrl-Z、`kill %1; fg` のあと、Tonari はジョブを停止中と表示して終了値 1 を返し、次のプロンプトで `Terminated` を表示する。Bash 5.3.20 は 8 回中 7 回 146、1 回 143 を返した。引数がなく `u` が未設定のときの `"$u$@"` は空の引数 1 個になる（Bash は 0 個）。先頭行に NUL があるファイルの `source` は終了値 126 で失敗する（Bash は NUL を除いて実行する）。

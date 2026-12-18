@@ -741,6 +741,8 @@ case "$SUITE" in
     ;;
   execution)
     curl --retry 3 -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/nvm.sh -o "$RUNNER_TEMP/nvm.sh"
+    # Tags can move. Pin the script that the benchmark is about to execute.
+    echo "cd6f374433a22ec01919a834cf59d03e0ba07c226bed460a50ef5eecc38c39ef  $RUNNER_TEMP/nvm.sh" | shasum -a 256 -c -
     run startup python3 tools/bench.py "$current" --bash "$ref" --nvm-script "$RUNNER_TEMP/nvm.sh" --runs 101
     run direct python3 tools/bench.py "$current" --bash "$ref" --case direct-series --runs 51
     run login python3 tools/bench_login.py "$current" --bash "$ref" --prompt --runs 51

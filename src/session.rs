@@ -1276,6 +1276,13 @@ impl Session {
     /// and descriptors before running the command and exiting the child.
     pub(crate) fn fork_shell(&mut self) -> io::Result<libc::pid_t> {
         crate::editor::probe::join_workers();
+        // The child starts with the parent's handlers, which only set a flag.
+        // A signal sent to it before `after_fork` restores the dispositions
+        // would be recorded and then discarded with the inherited flags. Hold
+        // every signal until then, so that the kernel delivers it afterwards.
+        let mut all = unsafe { std::mem::zeroed() };
+        unsafe { crate::sys::sigfillset(&mut all) };
+        let _held = crate::traps::SignalMask::block(&all)?;
         match unsafe { libc::fork() } {
             -1 => Err(io::Error::last_os_error()),
             0 => {

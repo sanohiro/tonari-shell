@@ -745,7 +745,7 @@ pub(super) fn report_exec_error(
     let prefix = session.diagnostic_prefix(|| session.line());
     write_diagnostic(
         prefix.as_deref().unwrap_or("tonari: ").as_bytes(),
-        path.as_os_str().as_bytes(),
+        &crate::word::quote::printable_bytes(path.as_os_str().as_bytes()),
         if error == libc::ENOEXEC {
             b": cannot execute binary file: "
         } else {

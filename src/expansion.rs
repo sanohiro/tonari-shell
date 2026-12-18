@@ -1181,7 +1181,17 @@ impl<'a> Expansion<'a> {
         )
     }
 
-    pub fn scalar(&mut self, mut word: Word) -> Result<String, Error> {
+    pub fn scalar(&mut self, word: Word) -> Result<String, Error> {
+        self.scalar_with(word, false)
+    }
+
+    /// Expand a case subject, a conditional operand or a here-document body.
+    /// Bash joins a modified `@` list with a space there, as it does a plain one.
+    pub(crate) fn subject(&mut self, word: Word) -> Result<String, Error> {
+        self.scalar_with(word, true)
+    }
+
+    fn scalar_with(&mut self, mut word: Word, spaced: bool) -> Result<String, Error> {
         if let Word::Expanded(parts) = &word {
             let parts = match parts.as_slice() {
                 [crate::word::Part::Text(prefix), tail @ ..] if prefix.is_empty() => tail,
@@ -1199,6 +1209,9 @@ impl<'a> Expansion<'a> {
             }
         }
         word.resolve(self)?;
+        if spaced {
+            word.join_lists_with_space();
+        }
         // Explicit parameters have been resolved. The scalar renderer can still
         // ask for the implicit IFS when joining an unquoted star or alternative.
         Ok(word.scalar(

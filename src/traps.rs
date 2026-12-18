@@ -5,7 +5,7 @@ pub(crate) const fn signal_status(signal: i32) -> u8 {
     (128 + signal) as u8
 }
 use wait_mask::is_os_signal;
-pub(crate) use wait_mask::{SignalMask, WaitMask, wait_readable};
+pub(crate) use wait_mask::{SignalMask, WaitMask, pselect_input, wait_readable};
 // A signal handler can run while Rust holds allocator and I/O locks. It only
 // records pending events. The interpreter executes shell code at a command boundary.
 use crate::{Flow, Session};
@@ -125,31 +125,31 @@ impl TerminalSignals {
         TERMINAL_MODES.with_borrow_mut(|modes| {
             for mode in modes.iter_mut().rev() {
                 let mut current = mode.original;
-                if unsafe { libc::tcgetattr(mode.fd, &mut current) } == 0 {
+                if unsafe { crate::sys::tcgetattr(mode.fd, &mut current) } == 0 {
                     mode.paste(false);
-                    unsafe { libc::tcsetattr(mode.fd, libc::TCSANOW, &mode.original) };
+                    unsafe { crate::sys::tcsetattr(mode.fd, libc::TCSANOW, &mode.original) };
                     mode.resume = Some(current);
                 }
             }
             // A wait may currently be holding a blocked signal mask.
             let mut set = unsafe { std::mem::zeroed() };
             unsafe {
-                libc::sigemptyset(&mut set);
-                libc::sigaddset(&mut set, sig);
+                crate::sys::sigemptyset(&mut set);
+                crate::sys::sigaddset(&mut set, sig);
             }
             let mut old = unsafe { std::mem::zeroed() };
             if set_disposition(sig, &action(libc::SIG_DFL)).is_ok() {
-                if unsafe { libc::sigprocmask(libc::SIG_UNBLOCK, &set, &mut old) } == 0 {
+                if unsafe { crate::sys::sigprocmask(libc::SIG_UNBLOCK, &set, &mut old) } == 0 {
                     unsafe {
-                        libc::raise(sig);
-                        libc::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+                        crate::sys::raise(sig);
+                        crate::sys::sigprocmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
                     }
                 }
                 let _ = set_disposition(sig, &previous);
             }
             for mode in modes.iter_mut() {
                 if let Some(current) = mode.resume.take() {
-                    unsafe { libc::tcsetattr(mode.fd, libc::TCSANOW, &current) };
+                    unsafe { crate::sys::tcsetattr(mode.fd, libc::TCSANOW, &current) };
                     mode.paste(true);
                 }
             }
@@ -165,7 +165,7 @@ impl TerminalSignals {
             }
             let _ = set_disposition(sig, &action(libc::SIG_DFL));
             if redeliver && TERMINATING.load(Relaxed) == sig {
-                unsafe { libc::raise(sig) };
+                unsafe { crate::sys::raise(sig) };
             }
         }
     }
@@ -244,7 +244,7 @@ impl Drop for ForegroundInterrupt {
                 let _ = set_disposition(libc::SIGINT, old);
                 if WAIT_INT.swap(false, Relaxed) && CHILD_INT.swap(false, Relaxed) {
                     unsafe {
-                        libc::raise(libc::SIGINT);
+                        crate::sys::raise(libc::SIGINT);
                     }
                 }
             } else {
@@ -312,9 +312,9 @@ impl StreamChildWake {
             let mut child = unsafe { std::mem::zeroed() };
             let mut previous = unsafe { std::mem::zeroed() };
             unsafe {
-                libc::sigemptyset(&mut child);
-                libc::sigaddset(&mut child, libc::SIGCHLD);
-                if libc::sigprocmask(libc::SIG_UNBLOCK, &child, &mut previous) != 0 {
+                crate::sys::sigemptyset(&mut child);
+                crate::sys::sigaddset(&mut child, libc::SIGCHLD);
+                if crate::sys::sigprocmask(libc::SIG_UNBLOCK, &child, &mut previous) != 0 {
                     return guard;
                 }
             }
@@ -673,7 +673,7 @@ struct ActionStatus {
 fn action(handler: usize) -> libc::sigaction {
     let mut a: libc::sigaction = unsafe { std::mem::zeroed() };
     a.sa_sigaction = handler;
-    unsafe { libc::sigemptyset(&mut a.sa_mask) };
+    unsafe { crate::sys::sigemptyset(&mut a.sa_mask) };
     a
 }
 
@@ -709,7 +709,7 @@ pub(crate) fn stop_for_terminal() -> io::Result<()> {
     let previous = disposition(libc::SIGTTIN)?;
     set_disposition(libc::SIGTTIN, &action(libc::SIG_DFL))?;
     // Only this shell needs to wait for its controlling shell's handoff.
-    let result = unsafe { libc::raise(libc::SIGTTIN) };
+    let result = unsafe { crate::sys::raise(libc::SIGTTIN) };
     let result = if result == 0 {
         Ok(())
     } else {
@@ -912,8 +912,8 @@ impl Traps {
         let watched = *self.notification_watch.get_or_insert_with(|| {
             // Leave explicit handlers and blocked or inherited ignores alone.
             let mut mask = unsafe { std::mem::zeroed() };
-            if unsafe { libc::sigprocmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask) } != 0
-                || unsafe { libc::sigismember(&mask, libc::SIGCHLD) } != 0
+            if unsafe { crate::sys::sigprocmask(libc::SIG_BLOCK, std::ptr::null(), &mut mask) } != 0
+                || unsafe { crate::sys::sigismember(&mask, libc::SIGCHLD) } != 0
             {
                 return false;
             }
@@ -1670,7 +1670,7 @@ pub(crate) fn finish_shell(session: &mut Session, code: u8, save_history: bool) 
     if sig != 0 {
         unsafe {
             libc::signal(sig, libc::SIG_DFL);
-            libc::raise(sig);
+            crate::sys::raise(sig);
             libc::_exit(128 + sig);
         }
     }

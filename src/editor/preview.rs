@@ -68,19 +68,19 @@ pub(crate) fn with_input<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
     let restore = !enabled
         && active()
         && terminal_available()
-        && unsafe { libc::tcgetattr(0, &mut saved) } == 0
+        && unsafe { crate::sys::tcgetattr(0, &mut saved) } == 0
         && saved.c_cc[libc::VMIN] == 0
         && {
             let mut blocking = saved;
             blocking.c_cc[libc::VMIN] = 1;
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &blocking) == 0 }
+            unsafe { crate::sys::tcsetattr(0, libc::TCSANOW, &blocking) == 0 }
         };
     let previous = ENABLED.replace(enabled && ENABLED.get());
     let result = run();
     ENABLED.set(previous);
     if restore {
         unsafe {
-            libc::tcsetattr(0, libc::TCSANOW, &saved);
+            crate::sys::tcsetattr(0, libc::TCSANOW, &saved);
         }
     }
     result
@@ -104,8 +104,8 @@ pub(crate) fn wants_keys() -> bool {
 
 // A function can redirect stdin or stderr around a nested command.
 fn terminal_available() -> bool {
-    let group = unsafe { libc::getpgrp() };
-    unsafe { libc::tcgetpgrp(0) == group && libc::tcgetpgrp(2) == group }
+    let group = unsafe { crate::sys::getpgrp() };
+    unsafe { crate::sys::tcgetpgrp(0) == group && crate::sys::tcgetpgrp(2) == group }
 }
 
 pub(crate) fn can_wait() -> bool {

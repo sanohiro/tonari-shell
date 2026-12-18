@@ -1529,6 +1529,11 @@ impl Reader {
             if self.peek().is_none() {
                 return Err(Error::incomplete_message("expected a command after pipe"));
             }
+            // Only the start of a pipeline can be timed. After a pipe Bash
+            // reads the word as the name of an ordinary command.
+            if matches!(self.peek(), Some(Token::Reserved("time"))) {
+                self.tokens[0] = Token::TimeUtility;
+            }
             let start = self.position();
             let mut stage = match self.compound()? {
                 Some(compound) => self.compound_stage(compound)?,

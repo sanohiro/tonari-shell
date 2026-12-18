@@ -118,7 +118,7 @@ fn posix_fallback(
             rule.push_str(",M3.2.0/2,M11.1.0/2");
         }
     }
-    let settings = tz::TimeZoneSettings::new(&[], tz::TimeZoneSettings::DEFAULT_READ_FILE_FN);
+    let settings = tz::TimeZoneSettings::new(&[], read_zone_file);
     let mut zone = settings.parse_posix_tz(&rule).ok()?;
     if default_rules && let Ok(history) = lookup.parse_posix_tz(":posixrules") {
         // Translate the default transitions at their local wall time, using
@@ -152,13 +152,34 @@ fn posix_fallback(
     Some((zone, [standard.to_owned(), daylight.to_owned()]))
 }
 
+// TZ can name any path. Read a regular file of plausible size only, so that an
+// inherited value such as `/dev/zero` or a FIFO cannot exhaust memory or block.
+fn read_zone_file(
+    path: &str,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync + 'static>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const LIMIT: u64 = 1 << 20;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return Err("not a time zone file".into());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(LIMIT).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 impl Clock {
     fn new(name: Option<String>, directory: Option<String>, locale_name: String) -> Self {
         let directories = [directory.as_deref().unwrap_or_default()];
         let settings = if directory.is_some() {
-            tz::TimeZoneSettings::new(&directories, tz::TimeZoneSettings::DEFAULT_READ_FILE_FN)
+            tz::TimeZoneSettings::new(&directories, read_zone_file)
         } else {
-            tz::TimeZoneSettings::DEFAULT
+            tz::TimeZoneSettings::new(tz::TimeZoneSettings::DEFAULT_DIRECTORIES, read_zone_file)
         };
         let mut labels = None;
         let zone = match name.as_deref() {

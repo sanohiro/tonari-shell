@@ -110,7 +110,7 @@ impl Worker {
 fn spawn(task: Box<dyn FnOnce() + Send>) -> Option<JoinHandle<()>> {
     // Workers must never receive a signal intended for the shell.
     let mut all = unsafe { std::mem::zeroed() };
-    unsafe { libc::sigfillset(&mut all) };
+    unsafe { crate::sys::sigfillset(&mut all) };
     let _mask = crate::traps::SignalMask::block(&all).ok()?;
     std::thread::Builder::new().spawn(task).ok()
 }

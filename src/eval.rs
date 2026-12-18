@@ -280,7 +280,17 @@ fn dispatch(session: &mut Session, command: Cow<'_, Command>, status: u8, tail: 
     let scope = session.substitutions.scope();
     let outer_scope = std::mem::replace(&mut session.substitutions.current_scope, scope);
     let single = match command.as_ref() {
-        Command::Pipeline(stages) => stages.len() == 1,
+        // A redirected group, loop or conditional is stored as one stage. Its
+        // body has already recorded the statuses of the last pipeline it ran.
+        Command::Pipeline(stages) => {
+            stages.len() == 1
+                && stages[0].compound.as_deref().is_none_or(|compound| {
+                    matches!(
+                        compound,
+                        Command::Subshell(_) | Command::Test(_) | Command::Arithmetic(_)
+                    )
+                })
+        }
         Command::Simple(_)
         | Command::LiteralAssignment(..)
         | Command::Scalar(_)
@@ -926,7 +936,7 @@ fn run_command(session: &mut Session, command: Command, status: u8, tail: bool) 
                             let captured = std::cell::Cell::new(None);
                             let mut env =
                                 crate::expansion::Expansion::new(session, status, &captured);
-                            match env.scalar(word) {
+                            match env.subject(word) {
                                 Ok(expanded) => {
                                     body_status = captured.get().unwrap_or(status);
                                     expanded
@@ -1083,7 +1093,7 @@ pub(crate) fn expand_case(
             )
         })
     } else {
-        env.scalar(word)
+        env.subject(word)
     };
     *status = env.status();
     result.map_err(|e| {
@@ -1199,7 +1209,10 @@ pub(crate) fn call_with_bindings(
         return Flow::Unwind(1);
     }
     let Some(function) = session.functions.get(&name).cloned() else {
-        diagnostic!("{name}: command not found");
+        diagnostic!(
+            "{}: command not found",
+            crate::word::quote::printable(&name)
+        );
         return Flow::Continue(127);
     };
     // A function executes with its bound IFS when a redirection on the call

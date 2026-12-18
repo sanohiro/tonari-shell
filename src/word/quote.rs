@@ -134,6 +134,24 @@ pub(crate) fn needs_ansi(data: &[u8], ascii: bool) -> bool {
     non_ascii && std::str::from_utf8(data).map_or(true, |s| s.chars().any(escaped_scalar))
 }
 
+// A diagnostic can name a file or command taken from a hostile directory.
+// Like GNU Bash's printable_filename, show a name that would control the
+// terminal in its `$'...'` form.
+pub(crate) fn printable_bytes(name: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if needs_ansi(name, false) {
+        ansi_quote(name, false).into()
+    } else {
+        name.into()
+    }
+}
+
+pub(crate) fn printable(name: &str) -> std::borrow::Cow<'_, str> {
+    match printable_bytes(name.as_bytes()) {
+        std::borrow::Cow::Borrowed(_) => name.into(),
+        std::borrow::Cow::Owned(quoted) => String::from_utf8(quoted).expect("quoted UTF-8").into(),
+    }
+}
+
 pub(crate) fn ansi_quote(data: &[u8], ascii_locale: bool) -> Vec<u8> {
     let mut out = Vec::new();
 

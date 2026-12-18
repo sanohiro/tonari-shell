@@ -129,7 +129,7 @@ pub fn suspend(session: &Session, mut args: &[String]) -> crate::Flow {
     // A nested shell can share a process group with its launcher when job control is off.
     // Signal its own group only when it owns that group.
     let pid = unsafe { libc::getpid() };
-    let target = if unsafe { libc::getpgrp() } == pid {
+    let target = if unsafe { crate::sys::getpgrp() } == pid {
         -pid
     } else {
         pid

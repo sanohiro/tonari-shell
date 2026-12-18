@@ -197,7 +197,7 @@ impl Session {
                     self.dynamic.seconds.set(Some(origin));
                     origin
                 });
-                Some(unsafe { libc::time(std::ptr::null_mut()) }.wrapping_sub(origin))
+                Some(unsafe { crate::sys::time(std::ptr::null_mut()) }.wrapping_sub(origin))
             }
             "RANDOM" => {
                 let mut rng = self.dynamic.random.get();
@@ -235,7 +235,7 @@ impl Session {
                     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr()) } == 0 {
                         unsafe { ts.assume_init() }.tv_sec
                     } else {
-                        unsafe { libc::time(std::ptr::null_mut()) }
+                        unsafe { crate::sys::time(std::ptr::null_mut()) }
                     },
                 )
             }
@@ -253,7 +253,7 @@ impl Session {
         }
         match name {
             "SECONDS" => self.dynamic.seconds.set(Some(
-                unsafe { libc::time(std::ptr::null_mut()) }.wrapping_sub(value),
+                unsafe { crate::sys::time(std::ptr::null_mut()) }.wrapping_sub(value),
             )),
             "RANDOM" => self.dynamic.random.set(Random {
                 seed: value as u32,

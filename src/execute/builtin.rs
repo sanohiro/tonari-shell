@@ -270,7 +270,8 @@ pub(crate) fn discard_arguments(session: &Session) -> Flow {
     if session.command_string && !session.interactive {
         Flow::Exit(1)
     } else {
-        Flow::Discard(1)
+        // Bash reports this as a usage error once it has dropped the line.
+        Flow::Discard(2)
     }
 }
 

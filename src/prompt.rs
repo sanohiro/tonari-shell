@@ -64,6 +64,29 @@ fn render_mode(session: &mut Session, mut prompt: String, status: u8, editing: b
         .unwrap_or(prompt)
 }
 
+// A directory, host or program name is data. Show its control characters in
+// caret form, as GNU Bash does, so that entering a hostile directory cannot
+// send terminal commands through the prompt.
+fn push_visible(output: &mut String, text: &str) {
+    if !text.chars().any(char::is_control) {
+        output.push_str(text);
+        return;
+    }
+    for c in text.chars() {
+        // Bash leaves a tab as it is.
+        if c.is_control() && c != '\t' {
+            output.push('^');
+            output.push(if c.is_ascii() {
+                (c as u8 ^ 64) as char
+            } else {
+                '?'
+            });
+        } else {
+            output.push(c);
+        }
+    }
+}
+
 fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut String) {
     use std::fmt::Write;
     match c {
@@ -78,7 +101,8 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
         } else {
             '$'
         }),
-        's' => output.push_str(
+        's' => push_visible(
+            output,
             session
                 .arg0
                 .rsplit('/')
@@ -126,7 +150,7 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
                 }
             };
             output.push_str(&crate::shell_time::format(session, fmt, unsafe {
-                libc::time(std::ptr::null_mut())
+                crate::sys::time(std::ptr::null_mut())
             }));
         }
         '0'..='7' => {
@@ -169,20 +193,22 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
         }
         'u' => {
             if let Some(user) = crate::word::effective_user() {
-                output.push_str(user);
+                push_visible(output, user);
             }
         }
         c @ ('h' | 'H') => {
             if let Some(host) = crate::session::hostname() {
-                output.push_str(if c == 'h' {
-                    host.split('.').next().unwrap_or("")
-                } else {
-                    host
-                });
+                push_visible(
+                    output,
+                    if c == 'h' {
+                        host.split('.').next().unwrap_or("")
+                    } else {
+                        host
+                    },
+                );
             }
         }
         c @ ('w' | 'W') => {
-            let start = output.len();
             let path = session
                 .scalar_setting("PWD")
                 .or_else(|| {
@@ -196,12 +222,14 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
             let home = session
                 .scalar_setting("HOME")
                 .filter(|h| !h.is_empty() && h.as_ref() != "/");
+            // Trim the directory as stored, then make control characters visible.
+            let mut shown = String::new();
             if home.as_ref() == Some(&path) {
-                output.push('~');
+                shown.push('~');
             } else if c == 'W' {
                 // Bash keeps `/` and `//`, and otherwise prints the text after
                 // the last slash, which is empty for a trailing slash.
-                output.push_str(match path.as_ref() {
+                shown.push_str(match path.as_ref() {
                     "/" | "//" => &path,
                     _ => path.rsplit('/').next().unwrap_or_default(),
                 });
@@ -210,10 +238,10 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
                 .and_then(|h| path.strip_prefix(h.as_ref()))
                 .filter(|s| s.starts_with('/'))
             {
-                output.push('~');
-                output.push_str(rest);
+                shown.push('~');
+                shown.push_str(rest);
             } else {
-                output.push_str(&path);
+                shown.push_str(&path);
             }
             if c == 'w'
                 && let Some(limit) = session
@@ -221,7 +249,7 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
                     .and_then(|s| s.parse::<usize>().ok())
                     .filter(|n| *n > 0)
             {
-                let pwd = &output[start..];
+                let pwd = shown.as_str();
                 let prefix = if pwd.starts_with("~/") { "~/" } else { "" };
                 let path = pwd.strip_prefix("~/").unwrap_or(pwd);
                 if let Some((i, _)) = path.rmatch_indices('/').nth(limit - 1)
@@ -229,10 +257,10 @@ fn escape(session: &Session, c: char, chars: &mut std::str::Chars, output: &mut 
                     && path[..i].chars().take(4).count() == 4
                 {
                     let short = format!("{prefix}.../{}", &path[i + 1..]);
-                    output.truncate(start);
-                    output.push_str(&short);
+                    shown = short;
                 }
             }
+            push_visible(output, &shown);
         }
         c => {
             output.push('\\');

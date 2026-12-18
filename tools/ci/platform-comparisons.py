@@ -1,5 +1,6 @@
 """Compare the platform-specific optimizations against the portable implementation."""
 from pathlib import Path
+import hashlib
 import math
 import os
 import shutil
@@ -22,6 +23,8 @@ TREE = TEMP / "platform-trial"
 subprocess.run(["git", "worktree", "add", "-q", "--detach", TREE, "3999b0e"], check=True)
 sys.path.insert(0, str(ROOT / "tools"))
 from bench_scripts import sample
+
+NVM_SHA256 = "cd6f374433a22ec01919a834cf59d03e0ba07c226bed460a50ef5eecc38c39ef"
 
 
 # These archived experiments explicitly compare manual PGO against ordinary O2.
@@ -132,6 +135,9 @@ impl WordBuilder {""")
     nvm = TEMP / "nvm.sh"
     subprocess.run(["curl", "--retry", "3", "-fsSL", "https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/nvm.sh",
                     "-o", nvm], check=True)
+    # Tags can move. Pin the script that the benchmark is about to execute.
+    if hashlib.sha256(nvm.read_bytes()).hexdigest() != NVM_SHA256:
+        sys.exit("nvm.sh does not match the pinned v0.40.5 checksum")
     run("parser", "bench.py", base, "--compare-tonari", "Reserved", trial, "--bash", REF, "--nvm-script", nvm,
         "--case", "nvm", "--case", "startup", "--case", "loop", "--runs", 250)
     current = BIN / "current"
