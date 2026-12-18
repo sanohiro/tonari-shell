@@ -1260,6 +1260,42 @@ impl Binary {
     }
 }
 
+// A failed fast assignment may be retried. Only read stored decimal
+// operands here, leaving mutation, indirection and diagnostics to the evaluator.
+pub(crate) fn simple_index(session: &crate::Session, sub: &str) -> Option<i64> {
+    if let Some(value) = crate::Session::plain_decimal(sub) {
+        return Some(value);
+    }
+    let name = sub
+        .strip_prefix("${")
+        .and_then(|s| s.strip_suffix('}'))
+        .or_else(|| sub.strip_prefix('$'))
+        .unwrap_or(sub);
+    if crate::word::is_identifier(name) {
+        return crate::Session::plain_decimal(session.referenced_scalar(name)?);
+    }
+    let (lhs, rest) = sub.split_at(crate::word::name_chars_len(sub));
+    if !crate::word::is_identifier(lhs) {
+        return None;
+    }
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let op = rest.get(..1)?;
+    if !matches!(op, "+" | "-" | "*" | "/" | "%") {
+        return None;
+    }
+    let rhs = rest[1..].trim_matches([' ', '\t']);
+    let value = if crate::word::is_identifier(rhs) {
+        session.scalar_decimal(rhs)?
+    } else {
+        // Leave signs (especially ++ and --), octal and other bases to the parser.
+        if !rhs.as_bytes().first()?.is_ascii_digit() {
+            return None;
+        }
+        crate::Session::plain_decimal(rhs)?
+    };
+    binary(op, session.scalar_decimal(lhs)?, value).ok()
+}
+
 fn binary(op: &str, a: i64, b: i64) -> Result<i64> {
     Binary::parse(op)
         .ok_or("unknown arithmetic operator")?

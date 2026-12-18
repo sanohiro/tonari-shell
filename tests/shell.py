@@ -5780,6 +5780,40 @@ echo glob: @(*|x)""",
                      b"glob: file1\n",
                      minimum=5)
 
+    def test_repeated_array_operands_read_the_current_binding(self):
+        self.compare(r"""
+a=("a b" '*' '' 日本)
+step=1
+for ((i=0;i<4;i++)); do
+    v=${a[i%4]}
+    printf '<%s>' "$v" "${a[i*step]}"
+    a[i + 1]=${a[i]}
+done
+echo
+for ((i=0;i<3;i++)); do
+    printf '<%s>' "${a[i+1]}"
+    if ((i==0)); then unset a; declare -A a; a[i+1]=literal; fi
+    if ((i==1)); then unset a; a=([3]=sparse); fi
+done
+echo
+""", 0, b"<a b>" * 8 + b"\n<a b><literal><sparse>\n", minimum=5)
+
+    def test_repeated_array_operands_fall_back_without_replay(self):
+        self.compare(r"""
+a=(zero one two three four five six seven eight)
+i=0; k=010; j=1
+for ((n=0;n<3;n++)); do
+    printf '<%s>' "${a[i++]}" "${a[k-n]}" "${a[j-2]}"
+done
+echo "$i"
+i=0
+for ((n=0;n<3;n++)); do a[i++]=${a[n+1]}; done
+echo "$i:${a[0]}:${a[1]}:${a[2]}"
+declare -A m=([a]='a b' [b]='*')
+for key in a b c; do printf '<%s>' "${m[$key]}"; done
+""", 0, b"<zero><eight><eight><one><seven><eight><two><six><eight>3\n"
+         b"3:one:two:three\n<a b><*><>", minimum=5)
+
     def test_indexed_array_fast_assign_handles_octal_negative_assoc_and_aliasing(self):
         self.compare("""a=()
 for ((i=0;i<4;i++)); do a[$i]=v$i; done

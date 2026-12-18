@@ -38,6 +38,10 @@ fn loop_argument<'a>(word: &'a Word, session: &'a Session) -> Option<&'a str> {
         return None;
     };
     match parts.as_slice() {
+        _ if word.quoted_parameter()
+            && word
+                .single_parameter()
+                .is_some_and(|name| name.ends_with(']')) => {}
         [Part::Trim(t)] if t.quoted => {}
         [Part::Modify(m)] if m.quoted => {}
         [Part::Alternative(a)] if a.quoted && plain_word_text(&a.word).is_some() => {}

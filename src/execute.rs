@@ -1841,26 +1841,15 @@ fn resolve_simple_rhs<'s>(
             if sub.is_empty() || matches!(sub, "@" | "*") || !crate::word::is_identifier(base) {
                 return None;
             }
-            if let Some(k) = expand_simple_key(session, sub, key_buf, false)
-                && let Some(found) = session.stored_assoc_element(base, k)
-            {
-                return match found {
+            if let Some(map) = session.stored_assoc(base) {
+                let key = expand_simple_key(session, sub, key_buf, false)?;
+                return match map.get(key) {
                     Some(v) => Some(v),
                     None if !session.nounset => Some(""),
                     None => None,
                 };
             }
-            let index = crate::Session::plain_decimal(sub).or_else(|| {
-                let var = sub
-                    .strip_prefix("${")
-                    .and_then(|s| s.strip_suffix('}'))
-                    .or_else(|| sub.strip_prefix('$'))
-                    .unwrap_or(sub);
-                crate::word::is_identifier(var)
-                    .then(|| session.referenced_scalar(var))
-                    .flatten()
-                    .and_then(crate::Session::plain_decimal)
-            })?;
+            let index = crate::arithmetic::simple_index(session, sub)?;
             match session.stored_indexed_element(base, index)? {
                 Some(v) => Some(v),
                 None if !session.nounset => Some(""),
@@ -1940,8 +1929,8 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
     {
         let mut lhs_buf = [0u8; 128];
         let mut rhs_key_buf = [0u8; 128];
-        if let Some(assoc_key) = expand_simple_key(session, sub, &mut lhs_buf, true)
-            && session.stored_assoc_element(base, assoc_key).is_some()
+        if session.stored_assoc(base).is_some()
+            && let Some(assoc_key) = expand_simple_key(session, sub, &mut lhs_buf, true)
             && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)
         {
             let mut val_buf = [0u8; 128];
@@ -1957,17 +1946,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
             let owned = value.to_owned();
             return session.assign_existing_assoc(base, assoc_key, &owned);
         }
-        let index = crate::Session::plain_decimal(sub).or_else(|| {
-            let name = sub
-                .strip_prefix("${")
-                .and_then(|s| s.strip_suffix('}'))
-                .or_else(|| sub.strip_prefix('$'))
-                .unwrap_or(sub);
-            crate::word::is_identifier(name)
-                .then(|| session.referenced_scalar(name))
-                .flatten()
-                .and_then(crate::Session::plain_decimal)
-        });
+        let index = crate::arithmetic::simple_index(session, sub);
         if let Some(index) = index
             && index >= 0
             && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)

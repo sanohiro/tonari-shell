@@ -1,5 +1,6 @@
 use super::{Session, Variable};
 use crate::parser::Subscript;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -336,6 +337,10 @@ impl Elements {
     }
 
     pub(super) fn insert(&mut self, index: i64, value: String) {
+        self.insert_text(index, Cow::Owned(value));
+    }
+
+    fn insert_text(&mut self, index: i64, value: Cow<'_, str>) {
         if let Self::Records(rows) = self
             && let Ok(i) = usize::try_from(index)
         {
@@ -349,22 +354,25 @@ impl Elements {
         }
         self.make_writable();
         if let Self::Associative(map) = self {
-            map.insert(index.to_string(), value);
+            map.insert(index.to_string(), value.into_owned());
             return;
         }
         if let Self::Dense(values) = self
             && let Ok(i) = usize::try_from(index)
         {
             if let Some(slot) = values.get_mut(i) {
-                *slot = value;
+                match value {
+                    Cow::Borrowed(text) => super::copy_text(slot, text),
+                    Cow::Owned(text) => *slot = text,
+                }
                 return;
             }
             if i == values.len() {
-                values.push(value);
+                values.push(value.into_owned());
                 return;
             }
         }
-        self.sparse().insert(index, value);
+        self.sparse().insert(index, value.into_owned());
     }
 
     fn remove(&mut self, index: i64) {
@@ -1995,7 +2003,7 @@ impl Session {
         if self.allexport
             || self.protected_array(name)
             || self.live_dirstack(name)
-            || self.readonly(name)
+            || Self::builtin_readonly(name)
         {
             return false;
         }
@@ -2013,7 +2021,9 @@ impl Session {
         {
             return false;
         }
-        self.assign_element(name, index, value.to_owned());
+        if !self.store_expanding_prefix(name, Some(index), value) {
+            self.store_element(name, index, Cow::Borrowed(value));
+        }
         true
     }
 
@@ -2052,10 +2062,14 @@ impl Session {
             }
             _ => {}
         }
+        self.store_element(name, index, Cow::Owned(value));
+    }
+
+    fn store_element(&mut self, name: &str, index: i64, value: Cow<'_, str>) {
         let var = self.variables.value_mut(name, false).unwrap();
         var.mark_declared();
         var.array_assigned = true;
-        var.make_array().insert(index, value);
+        var.make_array().insert_text(index, value);
         if index == 0 {
             self.array_assignment_effects(name);
         } else {
