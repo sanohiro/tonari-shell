@@ -1963,6 +1963,38 @@ compgen -W 'dot dot' do'''
                     self.assertEqual((p.returncode, p.stdout), (0, b"off\n"))
                     self.assertEqual(b"no job control in this shell" in p.stderr, opts != ["-c"])
 
+    def test_split_esac_preserves_shared_input(self):
+        script = b'case x in\n*) read v; echo "$v";;\nes\\\nac\n: data\necho after\n'
+        path = self.cwd / "input.sh"
+        path.write_bytes(script)
+        for shell in (TONARI, BASH):
+            for pipe in (False, True):
+                with self.subTest(shell=shell, pipe=pipe), path.open("rb") as source:
+                    result = subprocess.run([shell], cwd=self.cwd, env=self.env, timeout=5,
+                                            capture_output=True, input=script if pipe else None,
+                                            stdin=None if pipe else source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, b": data\nafter\n", b""))
+            result = subprocess.run([shell, "-t", path], cwd=self.cwd, env=self.env,
+                                    input=b"one\n", capture_output=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"one\n", b""))
+
+    def test_current_capture_posix_lookup(self):
+        script = r'''function eval { printf "%s" shadow; }
+function /bin/echo { echo wrong; }
+unset a
+x=${ eval "a=set"; }
+printf "<%s><%s>\n" "$x" "${a-unset}"
+set -o posix
+x=${ eval "a=set"; }
+y=${ /bin/echo right; }
+printf "<%s><%s><%s>\n" "$x" "$a" "$y"'''
+        for shell in ((TONARI,) if self.bash_before_53() else (TONARI, BASH)):
+            with self.subTest(shell=shell):
+                result = self.command(shell, script)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"<shadow><unset>\n<><set><right>\n", b""))
+
     def test_whole_audit_shared_stdin_command_boundary(self):
         for shell in self.shells_for(5):
             for padding in (8, 800, 3600):
@@ -7243,6 +7275,17 @@ s='a?b?'; p='?\?'; printf '%s\n' "${s//$p/X}"
 printf '%s\\n' "${s//$p/X}" "${s##$p}" "${s%%$p}"
 """, 0, "X:X\n:xy-12\n雪😀-ab:\n".encode(), minimum=5)
 
+    def test_fixed_width_replacement_keeps_multibyte_boundaries(self):
+        self.env["LC_ALL"] = "C"
+        self.compare(r"""s='雪abc'; p='???'
+echo "${s/$p/X}" "${s//$p/X}" "${s/#$p/X}" "${s/%$p/X}"
+""", 0, "Xabc XX Xabc 雪X\n".encode(), minimum=5)
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""s='雪aé😀bé'; p='??é'
+printf '%s\n' "${s/$p/X}" "${s//$p/X}" "${s/#$p/X}" "${s/%$p/X}"
+p='[雪😀]?é'; printf '%s\n' "${s//$p/Y}"
+""", 0, "X😀bé\nXX\nX😀bé\n雪aéX\nYY\n".encode(), minimum=5)
+
     def test_uncached_launch_honors_execignore_on_inherited_path(self):
         first, second = self.cwd / "first", self.cwd / "second"
         first.mkdir()
@@ -10239,6 +10282,143 @@ two'
 printf '<%s>' "${!a[@]}" "${a[@]}"
 mapfile -tO 400 empty </dev/null; declare -p empty""",
                      0, b'<0><2><3><4><81><keep><one><two><tail><sparse>declare -a empty=()\n', minimum=4)
+
+    def test_isolated_directory_queries(self):
+        (self.cwd / "child").mkdir()
+        (self.cwd / "child/file").write_text("content")
+        (self.cwd / "alias").symlink_to("child")
+        (self.cwd / "child/link").symlink_to("file")
+        self.compare(r"""start=$PWD
+OLDPWD=before
+p=$(cd child && pwd)
+printf '%s' "${p#"$start"/}"
+(cd child && test -f file) && printf ':file'
+(cd child && [ -d file ]) || printf ':regular'
+(cd child && [ -s link ]) && printf ':link'
+(cd child && [ -L link ]) && printf ':symlink'
+(cd child && test -e missing) || printf ':missing'
+p=$(cd alias && pwd)
+printf ':%s' "${p#"$start"/}"
+test "$PWD" = "$start" && test -f child/file && printf ':%s' "$OLDPWD"
+""", 0, b"child:file:regular:link:symlink:missing:alias:before")
+        self.compare(r"""start=$PWD
+CDPATH=.
+p=$(cd child && pwd)
+[[ $p == "$start/child"$'\n'"$start/child" ]] && printf path
+unset CDPATH
+pwd() { printf custom; }
+printf ':%s' "$(cd child && pwd)"
+test() { echo override; }
+(cd child && test -f file)
+""", 0, b"path:customoverride\n")
+        self.compare(r"""readonly PWD
+if (cd child && test -f file) 2>/dev/null; then exit 1; fi
+printf '%s' "$(cd child 2>/dev/null && pwd)"
+""", 0, b"")
+
+        child = self.cwd / "child"
+        child.chmod(0o444)
+        try:
+            if not os.access(child, os.X_OK):
+                for shell in (BASH, TONARI):
+                    for command in ("pwd", "test -f file"):
+                        proc = self.command(shell, 'v=$(cd child && ' + command + '); exit $?')
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertEqual(proc.stdout, b"")
+                        self.assertIn(b"child", proc.stderr)
+        finally:
+            child.chmod(0o755)
+
+    def test_integer_output_frames_and_fallback(self):
+        self.compare(r"""declare -i n=8
+v=outside
+sumdown() {
+    typeset -i n=$1
+    if (( n < 1 )); then printf '%s\n' 0
+    else
+        typeset -i v
+        v=$(sumdown $((n-1)))
+        printf '%s\n' "$((v+n))"
+    fi
+}
+x=$(sumdown $n)
+printf '%s' "$?:$x:$n:$v"
+""", 0, b"0:36:8:outside")
+        self.compare(r"""f() { local -i n=$1; echo "$n"; }
+x=3
+printf '<%s>' "$(f 'x++')" "$x" "$(f 010)"
+echo() { printf 'called %s' "$1"; }
+printf '<%s>' "$(f 12)"
+""", 0, b"<3><3><8><called 12>")
+        self.compare(r"""f() { local -i n=$1; echo $n; }
+IFS=2
+printf '<%s>' "$(f 123)"
+unset IFS
+g() { local -i n=$1; if (( n++ )); then echo $n; fi; }
+printf '<%s>' "$(g 7)"
+""", 0, b"<1 3><8>")
+
+    def test_syntax_check_requires_complete_commands(self):
+        script = self.cwd / "batches.sh"
+        pad = ": long-argument-for-check\n" * 8000
+        for body in ("if :; then\n" + pad + "\nfi\n",
+                     "cat <<END\n" + pad + "\n)\nEND\n",
+                     "echo '" + pad + "\n)'\n"):
+            for tail in ("", ")\n"):
+                script.write_text(pad + "\n" + body + tail)
+                for shell in (BASH, TONARI):
+                    proc = subprocess.run([shell, "-n", script], env=self.env,
+                                          capture_output=True, timeout=10)
+                    self.assertEqual(proc.returncode, 2 if tail else 0, proc.stderr)
+                    self.assertEqual(proc.stdout, b"")
+                    self.assertEqual(bool(proc.stderr), bool(tail))
+
+    def test_syntax_reader_refills_inside_compounds(self):
+        script = self.cwd / "refill.sh"
+        dense = ":\n" * 35000
+        arm = "case x in\nx) cat <<END\n)\nfi\nEND\n;;\nesac\n"
+        body = ("f()\n{\nif true; then\n" + arm * 4400 +
+                "else\n" + dense + "fi\n}\n")
+        for tail in ("", "if true; then\nfi\n", "false &&\n", "case x in\nx) : ;;\n"):
+            script.write_text(dense + body + tail)
+            for shell in (BASH, TONARI):
+                with self.subTest(shell=shell, tail=tail):
+                    proc = subprocess.run([shell, "-n", script], env=self.env,
+                                          capture_output=True, timeout=15)
+                    self.assertEqual(proc.returncode, 2 if tail else 0, proc.stderr)
+                    self.assertEqual(proc.stdout, b"")
+                    self.assertEqual(bool(proc.stderr), bool(tail))
+
+    def test_nested_fragment_crosses_reader_buffer(self):
+        script = self.cwd / "nested.sh"
+        arm = "if :; then\n: <<HERE\nif\nfi\nHERE\nfi\n"
+        source = ("if :; then\nif :; then\n#" + "x" * 5000 + "\n" + arm * 4100 +
+                  'echo "$LINENO"\nfi\nfi\necho end\n')
+        for tail in ("", ")\n"):
+            script.write_text(source + tail)
+            for flags in ([], ["-n"]):
+                for shell in (BASH, TONARI):
+                    with self.subTest(shell=shell, flags=flags, tail=tail):
+                        proc = subprocess.run([shell, *flags, script], env=self.env,
+                                              cwd=self.cwd, capture_output=True, timeout=15)
+                        self.assertEqual(proc.returncode, 2 if tail else 0, proc.stderr)
+                        self.assertEqual(proc.stdout, b"" if flags else b"24604\nend\n")
+                        self.assertEqual(bool(proc.stderr), bool(tail))
+
+    def test_current_output_function_dispatch_and_last_argument(self):
+        self.compare(r"""f(){ echo first; }
+printf '<%s:%s>\n' "${ f; }" "$_"
+f(){ printf '%s\n' one two; }
+printf '<%s:%s>\n' "${ f more; }" "$_"
+f(){ echo "$1"; }
+echo "${ f dynamic; }"
+f(){ echo saved >out; }
+v=${ f; }
+echo "<$v>$(cat out)"
+f(){ echo overridden; }
+echo(){ printf 'func:%s\n' "$1"; }
+printf '%s\n' "${ f; }"
+""", 0, b"<first:f>\n<one\ntwo:more>\ndynamic\n<>saved\nfunc:overridden\n", minimum=(5, 3))
 
     def test_current_shell_capture_with_closed_stdout_and_restrictive_umask(self):
         source = r"""umask 777
@@ -15719,13 +15899,20 @@ EOF""", 0, b"tOK\nokOK\n$'literal'\n", minimum=(5, 2))
         os.write(fd, b"e")
         self.read_until(fd, b"xample")
         os.write(fd, b"\x1b[C\r")
-        self.read_until(fd, b"<qexample>\r\n")
+        # A tty can echo the next command before editing resumes. A cancel
+        # frame also contains the old prompt before ^C. Only accept a prompt
+        # after the event, including when both arrive in the same read.
+        def next_prompt(event):
+            data = self.read_until(fd, event)
+            self.read_until(fd, PROMPT, initial=data.partition(event)[2])
+
+        next_prompt(b"<qexample>\r\n")
         os.write(fd, b"shopt -s histverify\recho first\r")
-        self.read_until(fd, b"first\r\n")
+        next_prompt(b"first\r\n")
         os.write(fd, b"\x1b[200~!!\necho wrong >cancelled\n\x1b[201~\r")
-        self.read_until(fd, b"echo first")
+        self.read_until(fd, PROMPT + b"echo first")
         os.write(fd, b"\x03")
-        self.read_until(fd, PROMPT)
+        next_prompt(b"echo first^C")
         os.write(fd, b"echo cancel-''verified\r")
         self.read_until(fd, b"cancel-verified\r\n")
         self.assertFalse((self.cwd / "cancelled").exists())

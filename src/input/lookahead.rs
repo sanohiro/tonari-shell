@@ -295,7 +295,16 @@ pub(crate) fn buffered_compound<P: AsRef<[parser::Statement]>>(
         program: None,
         warnings: parser::ReadWarnings::begin(),
     };
-    let (bytes, lines) = compound_boundary(first, buffered, at_eof, aliases, &mut source)?;
+    // A misleading opener in quoted text or a here-document can push a
+    // speculative parse to the end of the file. Try a nearby boundary first.
+    const NEAR: usize = 8192;
+    let (bytes, lines) = if buffered.len() > 2 * NEAR
+        && let Ok(unit) = compound_boundary(first, &buffered[..NEAR], false, aliases, &mut source)
+    {
+        unit
+    } else {
+        compound_boundary(first, buffered, at_eof, aliases, &mut source)?
+    };
     source.warnings.accept();
     Ok((source.program.unwrap(), bytes, lines))
 }
@@ -349,6 +358,7 @@ fn compound_boundary(
     };
     let mut start = 0;
     let mut nested = 0usize;
+    let mut delimiter: Option<&[u8]> = None;
     let mut needs_open_brace = close == b"}" && !header.contains('{');
     let mut deferred = None;
     let mut next_probe = 0;
@@ -393,7 +403,7 @@ fn compound_boundary(
     // Indented compound commands inside functions can have many closing
     // braces. Try the first flush-left brace before probing their prefixes.
     // This is one bounded hint; a brace in a quote or here-doc can miss.
-    const FUNCTION_CLOSE_WINDOW: usize = 8192;
+    const FUNCTION_CLOSE_WINDOW: usize = 64 * 1024;
     let nearby = &buffered[..buffered.len().min(FUNCTION_CLOSE_WINDOW)];
     if close == b"}"
         && parser::opens_function(header)
@@ -476,7 +486,27 @@ fn compound_boundary(
         // validates the entire unit, and a missed boundary uses the line reader.
         let word = next.split(|b| b.is_ascii_whitespace() || *b == b';').next();
         let opens = match close {
-            b"fi" => word == Some(b"if"),
+            b"fi" => {
+                // Simple here-documents often contain foreign "if" statements.
+                // Suppress only opener hints. A possible "fi" is still checked
+                // by the parser even when a quoted "<<" fooled this heuristic.
+                if let Some(end) = delimiter {
+                    if next == end {
+                        delimiter = None;
+                    }
+                    false
+                } else {
+                    if let Some(i) = memchr::memchr(b'<', next)
+                        && let Some(rest) = next[i..].strip_prefix(b"<<")
+                    {
+                        delimiter = rest.trim_ascii_start().split(separator).next().filter(|s| {
+                            !s.is_empty()
+                                && s.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                        });
+                    }
+                    word == Some(b"if")
+                }
+            }
             b"esac" => word == Some(b"case"),
             b"done" => matches!(word, Some(b"for" | b"while" | b"until" | b"select")),
             _ if needs_open_brace && next.starts_with(b"{") => {
@@ -534,6 +564,22 @@ fn whole_group_leaves_comment_and_blank_footer_lines_unread() {
         let text = format!("{group}{footer}");
         assert_eq!(whole_group(&session, &text, 1).unwrap().1, group.len());
     }
+}
+
+#[test]
+fn embedded_conditionals_do_not_pull_in_unrelated_commands() {
+    let first = "if :; then\n";
+    let unit = "cat <<END\nif (a)\nif (b)\nfi\nEND\n: '<<DATA'\nfi\n";
+    let tail = "if :; then :; fi\n".repeat(5000);
+    let text = format!("{unit}{tail}");
+    let mut largest = 0;
+    let (_, consumed, lines) = buffered_compound(first, text.as_bytes(), true, false, |size| {
+        largest = largest.max(size);
+        parser::parse(&format!("{first}{}", &text[..size]))
+    })
+    .unwrap();
+    assert_eq!((consumed, lines), (unit.len(), unit.lines().count()));
+    assert!(largest <= 8192);
 }
 
 #[test]

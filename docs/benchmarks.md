@@ -1,5 +1,437 @@
 # Startup and execution / 起動と実行性能
 
+<a id="shared-newlines"></a>
+## 2026-12-18 · One newline index per syntax read / 構文検査の改行位置
+
+M1, macOS arm64, APFS. Compare 6a51dedc and this change with
+`sh tools/build-release.sh` and Bash 5.3.20. Repeat the
+[Oils and util-linux checks](#syntax-footprint), nine timed Oils samples.
+For controls write the exact inputs below. Rotate the shells, warm up once,
+then take five peak footprint samples with `/usr/bin/time -l` and eleven
+separate elapsed samples including startup. Use HOME=/tmp, PATH=/usr/bin:/bin
+and LC_ALL=en_US.UTF-8. All commands require zero status and no output.
+
+```sh
+python3 tools/bench_workloads.py oils "$old" "$new" "$bash" --source "$oils" --runs 9
+python3 - <<'PY'
+from pathlib import Path
+for name, text in [('dense', ':\n'*65000 + 'x=$(echo ok)\n'),
+                   ('blank', '\n'*125000 + 'x=$(echo ok)\n'),
+                   ('subs', 'x=$(echo ok)\n'*9000)]:
+    Path(name).write_text(text)
+PY
+for f in dense blank subs util-linux-2.40/configure; do "$shell" -n "$f"; done
+```
+
+| Input | Peak MB old / new / Bash | Median ms old / new / Bash |
+|---|---|---|
+| dense | 2.720 / 2.163 / 2.163 | 15.588 / 15.223 / 30.768 |
+| blank | 3.638 / 2.556 / 2.130 | 9.135 / 7.788 / 22.960 |
+| subs | 2.098 / 1.983 / 2.163 | 12.393 / 12.404 / 20.151 |
+| util-linux | 3.376 / 3.359 / 3.441 | 23.363 / 23.047 / 46.466 |
+
+[Samples](noninteractive-20261218/newlines.tsv). Peak footprint fell
+in 9 of 11 file checks, rose by 16 KiB on ltmain.sh and was unchanged
+on configure-helper.sh. Six still exceeded Bash. With reversed order
+the peak fell in seven, held in two and rose in two. test-cmd-util.sh
+saved 98,304 and 131,072 B across the two runs. Repeat Oils with new then
+old, 21 runs. Nine medians were lower. The remaining configure case
+went from 13.597 to 13.904 ms. Retest it alone for 51 runs in the
+original order, 15.410 to 14.785 ms. Three separate runs retired
+108.50–108.78 vs 107.25–107.65 million instructions. No consistent
+slowdown. Keep the shared index. Whole file / machine code changed from
+2,215,904 / 2,003,636 to 2,199,392 / 1,996,060 B including PGO effects.
+Only libSystem linked. Above the maintenance guideline, below the hard
+limit. Linux unmeasured.
+
+改行位置を再利用し、実ファイル 11 件で初回は 9 件、逆順では 7 件のピークが
+下がった。初回の 6 件はまだ Bash より多い。configure の速度差は再計測で
+逆転し、継続的な低下は見られなかった。空行の多い入力で削減量が大きい。
+
+<a id="directory-query"></a>
+## 2026-12-18 · Isolated directory queries / 子シェル内の cd
+
+Apple M1, macOS arm64, APFS. Compare 0dc1ce9c and this change with
+`sh tools/build-release.sh`, ksh93u+m 1.0.10 and Bash 5.3.20.
+Run from the repository root. Two warm-ups, seven rotating samples
+including startup. Require the same output, zero status and empty stderr.
+
+```sh
+python3.13 tools/bench_noninteractive.py --korn --runs 7 "$old" "$new" "$ksh" "$bash"
+```
+
+| Elapsed ms | Before | After | ksh93 | Bash |
+|---|---:|---:|---:|---:|
+| subdir | 45.536 | 5.800 | 11.502 | 59.147 |
+| sub_directory | 63.705 | 6.257 | 12.630 | 82.336 |
+| sub_dircheck | 62.638 | 6.133 | 12.283 | 83.430 |
+
+All [28 medians](noninteractive-20261218/directory-korn.tsv) were below
+both reference shells. This changes the earlier conclusion for three
+specific cd cases. Use the descriptor only for a single literal child
+directory followed by a plain conditional file test or captured pwd.
+The real child still handles general cd programs.
+
+Recheck the [11 memory cases](#syntax-footprint) after rebuilding with
+the cd changes. [Five samples of both metrics in bytes](noninteractive-20261218/directory-memory.tsv)
+from the same `/usr/bin/time -l` invocations, comparing b0bace5a,
+the final candidate and Bash. Maximum resident set size was lower than
+Bash in all 11 cases. Peak memory footprint was higher in seven cases,
+by up to 0.54 MB for test-cmd-util.sh. A roughly 16 KiB difference on util-linux
+reverses the prior ordering. The Coreutils peak fell from 21.005 MB
+to 3.474 MB vs 3.097 MB for Bash. All ten Oils medians remained below Bash.
+ltmain.sh took 8.854 → 10.537 ms vs 17.841 ms for Bash.
+
+反復試験は 28 件すべてで Bash と ksh93 より短くなった。単純な子ディレクトリに
+移動して直後に照会する 3 件ではプロセス生成を省けた。最終ビルドの構文検査
+11 件は最大常駐メモリではすべて Bash を下回った。macOS の peak memory footprint
+では 7 件で上回り、最大差は 0.54 MB。util-linux は前回から順序が逆転したが、
+差は約 16 KiB だった。
+
+The first prototype checked search permission with faccessat for both
+pwd and file tests. Reuse the successful fstatat lookup for entry tests
+and keep the explicit check for pwd. Share the no-follow test with
+ordinary captures. Compare seven rotating samples after one warm-up with
+a temporary HOME, PATH=/usr/bin:/bin and en_US.UTF-8. Run these bodies
+with `start=$PWD` before the loop and check that PWD still matches after it.
+
+```sh
+for ((i=0;i<80;i++)); do (cd src && test -f main.rs) || exit 1; done
+for ((i=0;i<80;i++)); do v=$(cd src && pwd) || exit 1; [[ $v == "$start/src" ]] || exit 2; done
+for ((i=0;i<80;i++)); do (cd src && test -d session) || exit 1; done
+```
+
+| 80 repetitions, ms | Before | Prototype | Final | ksh93 | Bash |
+|---|---:|---:|---:|---:|---:|
+| File | 65.515 | 6.560 | 6.352 | 12.048 | 93.570 |
+| pwd | 66.634 | 6.704 | 6.306 | 12.433 | 84.611 |
+| Directory | 72.079 | 6.471 | 6.567 | 13.123 | 87.315 |
+
+The prototype was an unprofiled 3,207,168 B release. Its ranges overlap
+the final build. The major gain comes from avoiding process creation.
+Keep the shared file predicate and omit the redundant access check on a
+successful lookup. Compare 104 combinations with the previous Tonari
+and Bash, including directory modes 0755, 0444, 0111 and 0000, links,
+missing targets, CDPATH, readonly bindings and overridden commands.
+Status, stdout and presence of diagnostics matched. See
+`tests/shell.py -k isolated_directory_queries`.
+
+Whole file / machine code grew from 2,199,376 / 1,992,884 B to
+2,215,904 / 2,003,636 B including the directory path checks and PGO
+layout changes. The file exceeds the maintenance guideline but stays
+under the release cap. Only libSystem is linked. Linux not measured.
+
+<a id="syntax-footprint"></a>
+## 2026-12-18 · Peak memory under -n / 構文検査のピークメモリ
+
+Apple M1, macOS arm64, APFS. Same [Oils inputs](#external-iterations),
+util-linux 2.40 and Bash 5.3.20. Compare b0bace5a and the new build
+from `sh tools/build-release.sh`. Use `/usr/bin/time -l "$shell" -n "$script"`
+five times in rotating order with LC_ALL=en_US.UTF-8, HOME=/tmp and
+PATH=/usr/bin:/bin. Report peak memory footprint in decimal MB, separate
+from elapsed ms. Use `python3 tools/bench_workloads.py oils "$old" "$new" "$bash" --source "$oils"`
+and five rotating runs of `-n util-linux-2.40/configure` without warm-up.
+[Footprint in bytes](noninteractive-20261218/footprint.tsv).
+
+| Script | MB old | MB new | MB Bash | ms old | ms new | ms Bash |
+|---|---:|---:|---:|---:|---:|---:|
+| abuild | 3.244 | 2.524 | 2.196 | 6.314 | 6.242 | 11.482 |
+| ltmain.sh | 5.637 | 3.228 | 2.999 | 8.002 | 9.665 | 16.351 |
+| configure-coreutils | 21.021 | 3.376 | 3.081 | 24.696 | 24.154 | 47.727 |
+| functions | 2.622 | 2.147 | 2.180 | 5.204 | 5.043 | 10.530 |
+| configure-helper.sh | 2.933 | 2.343 | 2.261 | 5.353 | 5.083 | 11.386 |
+| t9300-fast-import.sh | 1.721 | 1.704 | 2.409 | 4.386 | 4.129 | 10.647 |
+| t4014-format-patch.sh | 1.753 | 1.737 | 2.343 | 5.194 | 4.824 | 13.184 |
+| configure | 9.094 | 3.179 | 3.179 | 12.863 | 13.410 | 25.933 |
+| Build.sh | 3.113 | 2.491 | 2.294 | 5.876 | 6.307 | 11.610 |
+| test-cmd-util.sh | 4.490 | 2.835 | 2.376 | 7.089 | 7.146 | 15.881 |
+| util-linux | 18.269 | 3.310 | 3.425 | 20.640 | 20.400 | 41.870 |
+
+The 32 KiB blank-line split reached 20.37 MB and 51.11 ms on Coreutils in
+unprofiled release builds. A token refill limited to list starts still
+fell back at case arms and function headers. Handling those boundaries
+as well reached 4.64 MB. Recording every completed top-level newline
+and recycling token storage reached 3.13 MB. Compare 48–192 KiB read
+windows and refill thresholds of 96 and 512 tokens. At 128 KiB, 512 took
+12.76 / 9.84 / 25.34 / 21.55 ms for configure, ltmain.sh, Coreutils and
+util-linux. The 96-token variant with fixed-size top-ups took
+13.70 / 10.01 / 25.58 / 23.31. Keep 512 with room for the rest of the line.
+The batch size is a refill threshold. Very long individual words, physical
+lines and unfinished commands can still require more memory.
+
+Development executables were 3,190,640 to 3,207,152 B. Shipping whole file /
+machine code was 2,199,376 / 1,995,940 B before and 2,199,376 / 1,992,884 B
+after. Only libSystem is linked. Compare 198 valid and malformed scripts
+near token and read boundaries with both versions and Bash. Status, stdout
+and presence of diagnostics agreed. No Linux measurements.
+
+11 件中 6 件でピークはまだ Bash より大きい。最大差は test-cmd-util.sh の
+約 0.46 MB。Coreutils では 21.02 → 3.38 MB、util-linux では 18.27 →
+3.31 MB。ltmain.sh は再読み込みで約 1.7 ms 増えたが Bash より短い。
+ここではピーク削減を優先した。全件の構文検査は Bash より短い。
+
+<a id="integer-checks"></a>
+## 2026-12-18 · Recursive capture and syntax checks / 再帰する置換と構文検査
+
+Same M1, upstream revisions and [measurement rules](#external-iterations)
+as below. Compare 00fc66fb with this change using `sh tools/build-release.sh`.
+Whole file / machine code in bytes went from 2,199,360 / 1,986,116 to
+2,199,376 / 1,995,940. This includes the integer evaluator and changes in
+PGO layout. Above the maintenance guideline, within the release limit.
+`otool -L` shows only libSystem. No Linux timings.
+[Individual samples](noninteractive-20261218/integer-checks.tsv).
+
+```sh
+bench() { python3 tools/bench_workloads.py "$@"; }
+bench shbench "$new" "$ksh" --source "$shbench" --runs 3
+bench shbench "$new" "$bash" "$ksh" --source "$shbench" --runs 3 --penalty 24
+bench shbench "$old" "$new" "$bash" "$ksh" --source "$shbench" --runs 3 --penalty 24 --case fibonacci
+bench shbench "$new" "$bash" "$ksh" --source "$shbench" --runs 3 --penalty 240 --case gsub
+bench controls "$old" "$new" "$bash" "$ksh" --case recursive-sum
+bench oils "$old" "$new" "$bash" /bin/zsh --source "$oils"
+bench unixbench "$old" "$new" "$bash" "$ksh" --source "$unix"
+bench controls "$old" "$new" "$bash"
+python3.13 tools/bench_noninteractive.py --korn --runs 5 "$new" "$ksh" "$bash"
+```
+
+| Elapsed ms | 00fc66fb | New | Bash 5.3.20 | ksh93u+m 1.0.10 |
+|---|---:|---:|---:|---:|
+| Fibonacci n=11 | 453.363 | 6.092 | 555.563 | 12.965 |
+| Fibonacci n=19 | — | 13.479 | — | 152.648 |
+| Recursive sum | 136.778 | 4.465 | 170.640 | 10.726 |
+| ltmain.sh -n | 21.838 | 8.148 | 16.612 | — |
+| configure -n | 32.460 | 12.339 | 24.560 | — |
+| configure-coreutils -n | 45.693 | 25.435 | 48.277 | — |
+| util-linux 2.40 configure -n | 112.99 | 21.49 | 42.92 | — |
+
+All 12 selected full-size shbench medians beat ksh93, including Fibonacci.
+The earlier result used reduced depth for that case. The two implementations
+inside the script must print the same sequence. For Bash set penalty 24
+on all shells. Eleven cases completed faster on Tonari. Bash timed out
+after 30 s on gsub. With penalty 240 for that case alone,
+the three medians were 7.667 ms (Tonari), 24,131.994 ms (Bash) and
+13.417 ms (ksh93).
+These scripts scale differently and some ignore penalty. Only compare
+the same script and settings. Keep the [earlier exclusions](#external-iterations).
+
+All ten Oils checks and four UnixBench batches beat Bash. UnixBench also
+beat ksh93. In the [28 repeated operations](noninteractive-20261218/integer-korn.tsv)
+with two warm-ups, all medians beat Bash and 25 beat ksh93. The three
+exceptions, subdir, sub_directory and sub_dircheck, also missed two thirds
+of Bash time. These still need isolation for cd. Changing the process
+directory would affect other threads. Prefixing a string cannot preserve
+directory lookup across renames or permission changes. See the
+[ksh93 investigation](ksh93.md). The printf and multibyte controls exercise
+the paths described below. Recursive sum additionally checks the returned
+value on every call. Check 75 combinations of integer arguments, shell
+options, bindings and redirections and 60 syntax cases at file size
+boundaries against Bash. Status, stdout and presence of diagnostics agreed.
+
+For util-linux, run seven rotations of `"$shell" -n util-linux-2.40/configure`
+without extra warm-up. Ranges in ms were 112.51–115.77 before, 21.08–22.55
+after, 42.73–43.06 for Bash. System dash remained faster at 16.89.
+In one run on Coreutils, retired instructions fell from 502,149,542
+to 251,247,207 but peak footprint rose from 5,570,968 to 21,053,848 B.
+On util-linux instructions fell from 1,433,167,054 to 214,925,394 and
+footprint rose from 5,816,728 to 18,203,056 B. This temporary cost applies
+to syntax checks. The execution reader is unchanged.
+
+通常規模の shbench 12 件すべてで ksh93 より短く、再帰和でも改善した。
+Bash に遅れていた構文検査 3 件も逆転した。大きなファイルの構文検査では
+一時メモリが増える。通常実行の読み込みは変更していない。反復処理 28 件は
+Bash よりすべて短く、ksh93 に負けたのは子シェルで cd する 3 件。
+親や別スレッドの作業ディレクトリを変えないため、ここは子プロセスを残した。
+
+### Experiments / 試作
+
+Development builds with `cargo build --release` (3,190,640 B each).
+Rotating order, no separate warm-up, medians in ms. Run the same
+`shbench/bench/fibonacci.ksh` with penalty 1 nine times. Private decimal
+locals in a vector took 11.75, six inline slots took 10.75, ksh93 took
+153.60. Keep the slots and fall back on overflow. Run the recursive-sum
+control as a script five times. Ten sums from 20 down to 0 took 135.08
+on the previous shipping build, 4.41 and 4.31 on the prototypes, 172.34
+on Bash and 10.64 on ksh93. The first invocation used a bare executable
+name outside PATH and produced no samples. Rerun with an absolute path.
+
+For `-n`, allowing four nested body fragments instead of one took util-linux
+from 115.85 to 59.80, still above Bash's 40.58. No gain on the Oils pair.
+Checking the whole input took 20.77 on util-linux and 24.30 on Coreutils.
+Trying blank lines every 96 KiB and doubling on incomplete commands took
+30.94 and 40.74. Trying unindented terminators after 128 KiB took 41.84
+and 45.70. Both split strategies repeated work. Keep one syntax pass
+on regular UTF-8 scripts up to 2 MiB, preserving the incremental path
+above 8,192 newlines when the mean line size is below 16 bytes.
+Measure footprint with `/usr/bin/time -l "$shell" -n "$script"` after build
+completion. Exclude an early attempt before the executable existed.
+
+
+<a id="external-iterations"></a>
+## 2026-12-18 · shbench, Oils and UnixBench / 外部負荷の反復比較
+
+Apple M1, macOS arm64. Compare 224b4fe7 and this change using each revision's
+`sh tools/build-release.sh`. Both executables are 2,199,360 B. Machine code
+grew from 1,983,564 to 1,986,116 B. Only libSystem is linked.
+[Driver](../tools/bench_workloads.py) with one warm-up per shell, rotating
+order, en_US.UTF-8, elapsed ms including process startup. See raw samples below.
+Use local copies of [shbench](https://github.com/ksh-community/shbench/tree/92d9ae4c2b64cf8b8fb364eedfd913494324e9df),
+[Oils](https://github.com/oils-for-unix/oils/tree/d114978ca467143f171a835cbcbe8ab6ccc009a7)
+and [UnixBench](https://github.com/kdlucas/byte-unixbench/tree/357c27188a54d3963bc4372dc7bf5c545e89e0fd).
+
+```sh
+bench() { python3 tools/bench_workloads.py "$@"; }
+bench oils "$old" "$new" "$bash" /bin/zsh --source "$oils"
+bench unixbench "$old" "$new" "$bash" "$ksh" /bin/dash /bin/zsh --source "$unix"
+bench unixbench "$new" "$old" --source "$unix" --runs 15
+bench controls "$old" "$new" "$bash"
+bench shbench "$old" "$new" "$bash" "$ksh" --source "$shbench" --case braces --penalty 10
+bench shbench "$old" "$new" "$bash" "$ksh" --source "$shbench" --case fibonacci --penalty 24 --runs 3
+for case in braces numloop plus-equals parens utf8split sieve charsplit extglob printf gsub numfor; do
+  bench shbench "$new" "$ksh" --source "$shbench" --case "$case" --runs 3
+done
+```
+
+[Raw samples](noninteractive-20261218/workloads.tsv) · Bash 5.3.20, ksh93u+m 1.0.10, system dash and zsh 5.9.
+
+| Case | Before | After | Bash | ksh93 | dash | zsh |
+|---|---:|---:|---:|---:|---:|---:|
+| abuild | 5.769 | 5.808 | 11.431 | — | — | 9.025 |
+| ltmain.sh | 28.104 | 21.730 | 16.604 | — | — | 31.092 |
+| configure-coreutils | 209.338 | 46.130 | 48.481 | — | — | 545.374 |
+| functions | 5.646 | 5.466 | 10.740 | — | — | 6.982 |
+| configure-helper.sh | 5.756 | 6.067 | 11.505 | — | — | 15.243 |
+| t9300-fast-import.sh | 4.648 | 4.500 | 10.975 | — | — | 120.927 |
+| t4014-format-patch.sh | 4.807 | 4.634 | 10.287 | — | — | 113.156 |
+| configure | 45.241 | 32.622 | 24.281 | — | — | 94.840 |
+| Build.sh | 5.976 | 5.851 | 11.198 | — | — | 83.290 |
+| test-cmd-util.sh | 12.232 | 11.262 | 16.147 | — | — | 12.220 |
+| multi1 | 19.760 | 19.309 | 32.688 | 30.023 | 17.529 | 24.084 |
+| multi2 | 21.360 | 22.717 | 34.814 | 31.075 | 18.932 | 25.553 |
+| multi4 | 28.613 | 27.940 | 45.380 | 37.660 | 27.026 | 34.875 |
+| multi8 | 49.411 | 47.518 | 72.645 | 61.894 | 49.682 | 63.115 |
+| printf-helper | 680.118 | 7.790 | 760.867 | — | — | — |
+| japanese128 | 5.776 | 4.269 | 9.370 | — | — | — |
+| japanese512 | 57.974 | 4.376 | 9.902 | — | — | — |
+| emoji128 | 5.344 | 4.133 | 9.512 | — | — | — |
+| emoji512 | 58.130 | 4.230 | 9.773 | — | — | — |
+| ascii128 | 4.238 | 4.098 | 9.458 | — | — | — |
+| ascii512 | 4.193 | 3.981 | 8.924 | — | — | — |
+| braces 10k | 1313.542 | 11.801 | 1514.616 | 24.932 | — | — |
+| braces 100k | — | 63.196 | — | 144.873 | — | — |
+| Fibonacci (n=11) | 472.287 | 463.228 | 556.545 | 12.740 | — | — |
+
+The shbench group in the raw data has 11 full-size comparisons with ksh93.
+Tonari finished each faster on this host. Fibonacci ran at reduced depth
+and remained much slower. The 10 Oils syntax checks finished faster than
+zsh, with ltmain.sh and configure still slower than Bash.
+
+### Decisions / 採否
+
+Exploratory `cargo build --release` runs used the same M1, five rotating runs,
+no extra warm-up, executable sizes 3,190,608–3,190,624 B. These are development
+builds. Repeat with the cases above. Retest shipping binaries separately.
+
+- `current_substitution` took 1,467 → 12.92 ms for 10k literal helper calls
+  and 797 → 8.54 ms for 5k printf calls. Share the output path across the two
+  builtin forms. Keep ordinary child isolation in `wrapped_capture` for recursive
+  substitutions with integer locals and assignments. `helper::capture` cannot
+  prove these read-only. This remains a large gap on Fibonacci.
+- `compound_boundary` on configure-coreutils took 216.6 → 269.5 ms when retrying
+  nested closes at doubling distances. Discarded. Ignoring apparent openers in
+  simple here-documents brought 230 → 50 ms but cost 13 → 19 ms on test-cmd-util.
+  A nearby window alone with a wider function close search took 134 ms on
+  Coreutils. Combine it with the here-document hint only for if statements.
+  That took 49 ms on Coreutils and 12.1 ms on test-cmd-util. All manifest files
+  exercise the ordinary syntax reader. Shell syntax errors and warnings count
+  as sample failures, including ksh93's portability diagnostics in the initial scan.
+- `substitute_inner` on 512 snow characters and 63 question marks followed by z,
+  four misses per process, took 57.17 → 5.98 → 4.33 ms. Check scalar and byte
+  endpoints, then reject a missing literal before allocating the boundary table.
+  Compare 374 subject/pattern pairs in each of C and en_US.UTF-8 across first,
+  global, prefix and suffix replacement. Unchanged from 224b4fe7 in both locales,
+  identical to Bash 5.3.20 in UTF-8. In C, 96 pairs still differ from Bash,
+  which can cut inside a UTF-8 sequence. No new differences.
+- On the shipping builds a single `/usr/bin/time -l` run of Coreutils `-n`
+  retired 2,339,739,705 → 503,559,856 instructions. Peak footprint was
+  6,848,920 → 5,964,184 B. With `penalty=100`, braces retired
+  1,225,169,030 → 36,970,117 instructions. Linux perf, poop and strace
+  unavailable on this Mac.
+
+### Large nested commands / 大きな入れ子
+
+Run each shell with `-n util-linux-2.40/configure` (1,308,129 bytes).
+In five interleaved development runs, the original took 307 ms. After the
+lookahead changes the median was 255 ms. Increasing the named syntax reader
+from 128 to 256 KiB moved the refill point and took 1,264 ms (13.6 billion
+instructions). Discarded. Retaining one extra unfinished fragment in
+`BodyFragment::extend` reduced 255 → 134 ms with the original buffer size.
+An independent input with 4,032 nested here-document arms (142,142 bytes) hit
+the 15 s timeout before that change and finished in 53 ms afterward.
+`tests/shell.py -k nested_fragment` covers 4,100 arms and an invalid footer.
+The final shipping build retired 1.44 billion instructions on util-linux.
+Five rotating shipping runs without extra warm-up gave 273.80 ms (271.85–278.23)
+on 224b4fe7, 228.44 (226.84–231.78) before retaining the nested fragment
+and 113.53 (112.23–118.49) afterward. Bash took 42.55 (42.41–43.44)
+and dash 16.81 (16.59–16.99). ksh93 emitted warnings and was excluded.
+The nested change helps but still misses the Bash target.
+
+util-linux の構文確認は配布版で 273.80 → 228.44 → 113.53 ms。
+一時的な解析範囲を狭める効果はあったが Bash と dash には届いていない。
+
+### Scope / 対象
+
+- shbench's own scripts run directly. Some only check the iteration count.
+  Test output, function redefinition, redirection and `$_` separately in
+  `tests/shell.py`. The initial 19-script scan had 6 s timeouts on Tonari
+  braces and Fibonacci. ksh93 rejected test-cmd-util.sh at line 98. Exclude hanoi and sample (integer/float commands),
+  piln2 and shuffle (upstream Bash exclusions), qsort and rand/rand2
+  (unverified random results). Bash timed out on extglob, gsub and parens.
+  zsh failed braces and timed out on Fibonacci, parens, rand2, shuffle and sieve.
+- UnixBench runs the sort, od, grep, tee and wc pipelines in tst.sh. Replace
+  multi.sh's hardcoded worker shell in a temporary copy. Measure one batch
+  of 1/2/4/8 workers including process launch, pipes and wait. These are
+  elapsed times for the workload, not UnixBench index scores. The script
+  removes its output, so success and empty diagnostics do not prove each stage.
+  Reverse the starting order and run the two Tonari versions 15 times.
+  Eight workers took 50.001 → 49.561 ms. Four workers took 27.262 → 29.064 ms,
+  reversing the order of the five-sample run. No consistent gain here.
+- Oils runtime probes preceded the nested fragment change. They used the C locale, three rotating runs without warm-up,
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin and fresh source trees. Check generated
+  config.mak for tcc-0.9.26 and config.h for yash-2.46. Plain Yash required
+  gettext and zsh failed its compiler probe. Run abuild from the Oils root
+  for its relative includes. ksh reported local errors. Replace /bin/true
+  with /usr/bin/true in a scratch copy on macOS. External commands dominate
+  these runs. TCC in particular had a wide first-run spread (163–718 ms
+  on the baseline). No speed claims for these cases.
+
+| Runtime median (ms) | Before | Before nested fragment change | Bash 5.3.20 |
+|---|---:|---:|---:|
+| testdata/osh-runtime/abuild -h | 62.91 | 65.54 | 73.00 |
+| bin_true.sh (1,000 launches) | 1196.33 | 1191.38 | 2009.70 |
+| TCC ./configure | 164.96 | 175.23 | 239.16 |
+| Yash ./configure --disable-nls | 7380.39 | 7430.88 | 7845.70 |
+
+The remaining Oils configure scripts in that same round passed syntax checking in both shells.
+For unmodified configure runs in a fresh tree or output directory on macOS arm64,
+treat the following as individual compatibility probes.
+
+- OCaml 4.06.0 produced identical config/Makefile files. The initial Bash run
+  logged a segmentation fault while checking pkg-config (not on the test PATH).
+  Exclude that sample. With Homebrew pkg-config linked into a private bin
+  directory on PATH, both completed without diagnostics and matched again.
+- CPython 2.7.13 failed in both shells. Its Darwin configure branch expects
+  i386 or ppc from /usr/bin/arch, which printed arm64.
+- util-linux 2.40 with --disable-liblastlog2 produced identical 32,392-byte
+  config.h files with warnings about missing Linux headers and Python bindings.
+  The single runs took 39.53 s in Tonari and 35.38 s in Bash.
+
+M1 実機で順番を入れ替え、配布版を各 1 回予熱した。数値はプロセス起動込みの
+ミリ秒。関数出力の一時ファイル、構文確認の過大な先読み、固定幅置換の不要な
+再照合を削減した。入れ子の終端を頻繁に再確認する案は遅くなったため不採用。
+再帰するコマンド置換は変数の隔離を保ち、ksh93 との差を残した。UnixBench は
+子も対象シェルで起動するよう一時コピーを変更。Oils の CPython 2.7.13 は両シェルで arm64 の判定に失敗。
+OCaml と util-linux は生成物が一致した。Linux のカウンターは未計測。対象外や失敗した試行は上記に記録した。
+
 <a id="pnut-ci"></a>
 ## 2026-12-18 · Pnut as a regression suite / Pnut の継続計測
 

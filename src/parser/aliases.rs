@@ -762,7 +762,7 @@ impl Reader {
         protected: &[&str],
     ) -> Result<(), Error> {
         loop {
-            self.newlines();
+            self.check_newlines(false)?;
             self.alias_at(command_word, Some(protected))?;
             if !matches!(self.peek(), Some(Token::Newline)) {
                 return Ok(());

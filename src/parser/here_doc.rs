@@ -386,6 +386,10 @@ impl ReadWarnings {
         }
     }
 
+    pub(crate) fn pending(&self) -> bool {
+        WARNINGS.with_borrow(|warnings| warnings.len() > self.start)
+    }
+
     pub(crate) fn reset(&self) {
         WARNINGS.with_borrow_mut(|warnings| warnings.truncate(self.start));
     }

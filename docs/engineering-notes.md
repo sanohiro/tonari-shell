@@ -1,5 +1,173 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Wait for the next editor prompt / 次のプロンプトを待つ
+
+[Linux CI](https://github.com/sanohiro/tonari-shell/actions/runs/50287996039/job/155113820700)
+ran `bin/tonari` at 8789188d. After Ctrl-C in histverify the test sent
+`echo cancel-''verified` and observed `cho: command not found` on both attempts.
+On macOS arm64 the same PTY driver could mistake terminal echo for command
+output and match the old prompt before the cancel frame's ^C. The Linux
+trace also shows ^C after the test had advanced. The precise point of byte
+loss is unconfirmed. Wait for the verified line and the prompt following
+its cancellation. Check with `python3 tests/shell.py "$TONARI" -k cancel_histverify`.
+Ten runs per PTY read limit (1, 2, 5, 13, 4096 bytes) passed on both
+224b4fe7 and 8789188d. No editor code changed.
+
+上記 Linux CI で履歴展開の確認を Ctrl-C で取り消した直後、echo が再実行でも
+cho になった。macOS で試験が端末エコーを実行結果と誤認し、^C より前の
+プロンプトにも反応することを確認した。先頭文字が失われる正確な場所は
+未確認。確認対象の行と取り消し後のプロンプトを順に待つ。上記の試験で
+読み取り幅を5通りに変え、両版で各50回成功した。エディタ本体の変更はない。
+
+## 2026-12-18 · Command boundaries and lookup / コマンドの境界と検索順
+
+Reproduced on macOS arm64 with
+`/tmp/tonari027.2WyOQCTA/next/num/m/light/lines` (17e8bacc).
+Run `python3 tests/shell.py "$TONARI" -k split_esac -k current_capture_posix`
+with Bash 5.3.20 as reference.
+
+- After `case x in`, `*) read v; echo "$v";;`, and backslash-continued
+  `esac` split after `es`, the next lines were `: data` and `echo after`.
+  Tonari printed only `echo after` even on 224b4fe7. Bash printed `: data`
+  then `after`. When a synthetic case fragment parses without an appended
+  terminator, recheck the command before reading ahead.
+- Define a literal-output function named `eval`, then enable POSIX mode.
+  In `x=${ eval "a=set"; }`, the shortcut returned the function output
+  and left a unset. Bash set a and returned empty output. Leave special
+  builtins and slash-containing names to normal POSIX lookup.
+
+上記の macOS 実機で再現。行継続で es と ac に分かれると、変更前から
+read が `: data` を飛ばし、次の `echo after` を読んでいた。仮の終端を
+足さずに case が成立したら、次の行を読む前にコマンド全体を再確認する。
+また POSIX モードの現在シェルでの置換で eval 関数が優先され、代入が
+消える回帰があった。特殊組み込みとスラッシュを含む名前は通常の検索に
+任せる。上記の試験で Bash と出力および代入結果を照合できる。
+
+## 2026-12-18 · Reuse line numbers under -n / 構文検査の行番号を再利用
+
+The syntax reader already indexes the physical newlines in each input window.
+A nested substitution could trigger a second index over the same bytes.
+Lend the reader's vector to the lexer during each refill and restore both
+indexes before propagating errors. Run `cargo test syntax_refills_restore`
+and the [native comparisons](benchmarks.md#shared-newlines).
+
+構文検査では読み込み時に改行位置を記録している。コマンド置換があると同じ
+一覧をもう一つ作っていたため、字句解析の間だけ既存の一覧を貸し、エラーを
+返す前に元に戻す。`cargo test syntax_refills_restore` と
+[実機比較](benchmarks.md#shared-newlines)で確認する。
+
+## 2026-12-18 · Directory queries inside a child / 子シェルのディレクトリ照会
+
+The last three large ksh93 leads shared a directory change followed by a
+query. An ordinary `chdir` in the parent affects every thread. Instead, for
+a literal child directory on regular storage, open the logical destination
+once and perform a direct entry test relative to that descriptor. A successful
+lookup already required directory search permission. For captured `pwd`,
+check search permission explicitly. A failed open, lookup or permission
+check returns to normal execution, as do CDPATH, special PWD bindings,
+physical mode, overridden commands and directory symlinks. This keeps
+the real cwd and the parent's logical cache untouched. Run
+`tests/shell.py -k isolated_directory_queries` and the
+[repeated measurements](benchmarks.md#directory-query).
+
+ksh93 に大きく負けていた 3 件はいずれも、子シェルで cd の直後に照会していた。
+親で chdir すると別スレッドにも影響する。単純な子ディレクトリを一度開いて
+記述子を基準にファイルを調べ、pwd の出力を取る場合は検索権限を別途確認する。
+失敗時、CDPATH、特殊な PWD 代入、物理モード、コマンドの上書き、移動先が
+シンボリックリンクの場合は通常実行に戻す。親の作業ディレクトリと論理パスの
+キャッシュを変えない。`tests/shell.py -k isolated_directory_queries` と
+[反復計測](benchmarks.md#directory-query)で確認する。
+
+## 2026-12-18 · Bounded syntax reads / 構文検査のメモリ
+
+- Whole-script validation kept all the words and token spans live at once.
+  On the M1, the 1.76 MB Coreutils configure script reached 21 MB of peak
+  footprint. A file split alone retried incomplete compounds. A single
+  function in ltmain.sh covers 129,790 bytes. Refill tokens at lexical
+  newlines, including inside compounds. Retain the pending and/or chain and
+  a nonempty body witness. Only a complete top-level newline commits a
+  partial file read. Replay warnings and errors with the ordinary reader.
+  Check `tests/shell.py -k syntax_reader_refills` and the
+  [peak measurements](benchmarks.md#syntax-footprint).
+- Coreutils の 1.76 MB の configure では、全単語とトークン位置を一度に保持し、
+  M1 のピークは 21 MB に達した。ファイルの単純分割では複合コマンドを再解析し、
+  ltmain.sh には約 130 KB の関数もある。複合コマンドの途中でも字句上の改行で
+  トークンを補充し、未完の論理式と本体が空でないことを示す文を残す。ファイルの
+  途中では最上位のコマンドが完結した改行までを確定し、警告・エラーは通常の
+  読み込みで出す。`tests/shell.py -k syntax_reader_refills` と
+  [ピークの実測](benchmarks.md#syntax-footprint)で確認する。
+
+## 2026-12-18 · Integer helpers and syntax checks / 整数関数と構文検査
+
+- [ksh93's subshell implementation](https://github.com/ksh93/ksh/blob/c7d05538110c69ffa684cefb789ce611f7c6dee4/src/cmd/ksh93/sh/subshell.c)
+  saves state in `sh_subshell` and can fork later in `sh_subfork`. Recursive
+  integer helpers showed why that matters. Each nested capture in Tonari
+  could create another process just to return a number. Use private integer
+  slots and the existing arithmetic evaluator for one decimal argument,
+  local integers and a final numeric echo or printf. The speculative path
+  cannot write to the session. Discard it on an unsupported operation,
+  an observable frame, or a depth or work limit. Verify with
+  `tests/shell.py -k integer_output` and the recursive sum control.
+- Under `-n`, locating command boundaries repeatedly cost more than validating
+  the whole script on large generated inputs. Reuse `validate_tail` on bounded
+  regular UTF-8 files. Keep short dense lines on the incremental reader to
+  limit token storage. Replay errors through that reader for diagnostics.
+  Check `tests/shell.py -k syntax_check_requires` and the
+  [native time and footprint comparison](benchmarks.md#integer-checks).
+
+- ksh93 は `sh_subshell` で状態を保存し、必要になった時点で `sh_subfork`
+  を呼ぶ。Tonari では整数を返すだけの関数でも、再帰するコマンド置換のたびに
+  プロセスを作っていた。十進引数1個、ローカル整数、数値出力で完結する場合は
+  独立した変数領域と既存の算術評価器で計算する。親には書き込まず、未対応の
+  処理や呼び出しを観測できる設定、深さ・作業量の上限では通常実行に戻す。
+  `tests/shell.py -k integer_output` と再帰和で確認する。
+- 大きな生成スクリプトの `-n` ではコマンドの区切りを何度も探すコストが大きい。
+  サイズを制限した通常の UTF-8 ファイルでは `validate_tail` でまとめて検査する。
+  短い行が密集する場合はトークンの保持量を抑えるため従来の読み方を使い、
+  エラー時も通常の読み方で診断を出す。`tests/shell.py -k syntax_check_requires`
+  と[実機での時間・メモリ比較](benchmarks.md#integer-checks)で確認する。
+
+## 2026-12-18 · shbench and Oils / shbench と Oils
+
+- In `${ f; }`, a function that only prints literal text still paid for a
+  temporary file and stdout restoration on every call. Reuse the builtin
+  output buffer for a plain literal call to a single unredirected builtin
+  (`echo` or simple string `printf`). Resolve both names on each call, keep
+  the caller's last argument in `$_` and retain the frame for observers,
+  dynamic operands or state changes. Check `tests/shell.py -k current_output_function`.
+- The Oils Coreutils script embeds C conditionals. Counting their `if` tokens
+  as shell nesting made `compound_boundary` speculate far beyond the command.
+  On macOS arm64 the original 1.76 MB file triggered 12.88 MB of probes larger
+  than 5 KB. Try nearby lines first and suppress opener hints inside simple
+  here-documents. The ordinary parser still verifies the close. Run
+  `cargo test embedded_conditionals` and the [workload comparison](benchmarks.md#external-iterations).
+- A large shell conditional can also exceed the reader window. In util-linux
+  2.40, validation at line 1 of a temporary body fragment revisited 33.6 MB
+  across 1,796 parses of at least 2 KB. A wider read window moved the
+  boundary and made it worse. Retain one inner fragment after 4 KiB instead.
+  Always reparse the original unit before execution. Run
+  `tests/shell.py -k nested_fragment` to check the closing line, subsequent
+  input, syntax errors and `-n`.
+- Fixed-width replacement can reuse the two lengths considered by trimming.
+  The C locale may match three question marks against the bytes of one
+  character. Check both lengths at UTF-8 boundaries. A missing required
+  literal rules out the whole match. See `tests/shell.py -k fixed_width`.
+
+- `${ f; }` で固定文字列を出力するだけの関数でも、毎回一時ファイルを作って
+  標準出力を復元していた。引数がリテラルで、関数内の処理がリダイレクトのない
+  `echo` または単純な文字列の `printf` だけなら、組み込みの出力バッファを使う。
+  関数と組み込みは毎回解決し、`$_` は呼び出し側の最後の引数を保つ。
+  トラップや動的な展開、状態変更がある場合は通常実行する。
+- Oils の Coreutils ではヒアドキュメント内の C の `if` で入れ子の予測が外れた。
+  短い範囲から探し、単純なヒアドキュメントでは開始語の推測を抑える。
+  終端は従来どおりパーサーで確認する。
+- util-linux 2.40 では読み取り範囲をまたぐ条件文の内側を繰り返し解析していた。
+  バッファの拡大は逆効果だったため、4 KiB 以上の本体では未完の断片をもう一段
+  だけ保持する。実行前には元の入力全体を解析する。
+- 固定幅の置換でもトリムと同じく文字数とバイト数の両方を試す。C ロケールでは
+  `???` が 3 バイトの 1 文字に一致し得る。切れ目は UTF-8 境界に限定し、
+  必須のリテラルがなければ全体を省く。再現手順は上記と[計測記録](benchmarks.md#external-iterations)を参照。
+
 ## 2026-12-18 · Indirect IFS in command substitution / コマンド置換中の IFS 参照
 
 On macOS arm64, `/tmp/tonari027.2WyOQCTA/merge111/tonari` (998bb661,

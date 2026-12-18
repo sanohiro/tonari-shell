@@ -104,6 +104,45 @@ pub(crate) fn executable_header(bytes: &[u8]) -> bool {
     )
 }
 
+// Syntax checks have no effects between commands. Only the parser can
+// confirm a batch boundary. Retry incomplete commands with more input.
+fn check_file(file: &File, len: usize, session: &Session) -> bool {
+    let warnings = parser::ReadWarnings::begin();
+    const BLOCK: usize = 128 * 1024;
+    let _pages = crate::TransientPages::enter(true);
+    let mut bytes = Vec::with_capacity(BLOCK.min(len + 1));
+    let mut remaining = len;
+    let mut line = 1;
+    loop {
+        let n = (remaining + 1).min(bytes.len().max(BLOCK));
+        bytes.reserve_exact(n);
+        if read_spare(file, &mut bytes, n).ok() != Some(n.min(remaining))
+            || line == 1 && executable_header(&bytes)
+        {
+            return false;
+        }
+        let last = n > remaining;
+        remaining = remaining.saturating_sub(n);
+        let size = if last {
+            bytes.len()
+        } else {
+            memchr::memrchr(b'\n', &bytes).map_or(0, |i| i + 1)
+        };
+        let Ok(source) = std::str::from_utf8(&bytes[..size]) else {
+            return false;
+        };
+        let end = parser::check_prefix(source, session, line);
+        if last {
+            if end != size || warnings.pending() {
+                return false;
+            }
+            return true;
+        }
+        line += memchr::memchr_iter(b'\n', &bytes[..end]).count();
+        bytes.drain(..end);
+    }
+}
+
 pub fn file_script(
     session: &mut Session,
     mut file: File,
@@ -136,11 +175,20 @@ pub fn file_script(
     if let Some(meta) = &metadata
         && meta.is_file()
         && (session.source_depth > 0 && (1..128 * 1024).contains(&meta.len())
-            || check && (8192..=1024 * 1024).contains(&meta.len()))
+            || check && (8192..=2 * 1024 * 1024).contains(&meta.len()))
     {
         // This regular script starts at offset zero. Read one byte beyond
         // the advertised length so a changed file still takes the stream path.
         let len = meta.len() as usize;
+        if check && !session.onecmd && !session.reads_aliases() {
+            if check_file(&file, len, session) {
+                observe_input(session);
+                return Flow::Continue(0);
+            }
+            if let Err(e) = file.rewind() {
+                return error(e, 1);
+            }
+        }
         // The text stays borrowed while the sourced file runs. A buffer sized
         // for the file avoids retaining a fixed stack array in every caller.
         let mut bytes = {
@@ -582,6 +630,7 @@ struct BodyFragment {
     inner: Option<parser::Incomplete>,
     here: Option<parser::HereDocHint>,
     in_case_arm: bool,
+    nested: Option<Box<BodyFragment>>,
 }
 impl BodyFragment {
     fn continues(
@@ -589,6 +638,16 @@ impl BodyFragment {
         reason: Option<parser::Incomplete>,
         line: &str,
         session: &Session,
+    ) -> bool {
+        self.extend(reason, line, session, true)
+    }
+
+    fn extend(
+        &mut self,
+        reason: Option<parser::Incomplete>,
+        line: &str,
+        session: &Session,
+        outer: bool,
     ) -> bool {
         let Some(parser::Incomplete::CompoundEnd(close)) = reason else {
             return still_open(reason, line, session);
@@ -602,6 +661,7 @@ impl BodyFragment {
         }
         if line.contains('\0') || session.reads_aliases() && session.aliases.may_occur(line) {
             self.text.clear();
+            self.nested = None;
             self.here = None;
             return false;
         }
@@ -629,8 +689,24 @@ impl BodyFragment {
             return true;
         }
         self.here = None;
-        if close != "esac" && self.inner.is_some() && still_open(self.inner, line, session) {
-            return true;
+        if close != "esac" && self.inner.is_some() {
+            // Keep one inner fragment for large nested commands. A nested
+            // header otherwise triggers a parse of the growing outer body.
+            if outer
+                && self.text.len() >= 4096
+                && matches!(self.inner, Some(parser::Incomplete::CompoundEnd(_)))
+            {
+                if self
+                    .nested
+                    .get_or_insert_with(Default::default)
+                    .extend(self.inner, line, session, false)
+                {
+                    return true;
+                }
+                self.nested = None;
+            } else if still_open(self.inner, line, session) {
+                return true;
+            }
         }
         if close == "esac"
             && self.in_case_arm
@@ -647,7 +723,9 @@ impl BodyFragment {
         }
         let mut candidate = self.text.as_str();
         let arm;
-        if close == "esac" && (line.trim_end().ends_with(";;") || line.trim_end().ends_with(";&")) {
+        let append_esac =
+            close == "esac" && (line.trim_end().ends_with(";;") || line.trim_end().ends_with(";&"));
+        if append_esac {
             arm = format!("{candidate}\nesac");
             candidate = &arm;
         }
@@ -655,7 +733,9 @@ impl BodyFragment {
         match parser::session_source_at(candidate, false, session, 1) {
             Ok(_) => {
                 self.text.clear();
-                true
+                // A real esac may span physical lines. Recheck the full command
+                // before consuming another line that belongs to read.
+                close != "esac" || append_esac
             }
             Err(parser::Error::HereDoc(hint)) => {
                 self.here = Some(hint);

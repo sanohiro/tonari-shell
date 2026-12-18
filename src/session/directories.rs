@@ -681,6 +681,33 @@ impl Session {
         Ok(false)
     }
 
+    // Resolve a simple logical cd exactly as change_directory would try it
+    // first. The caller must fall back if opening or searching this path fails.
+    pub(crate) fn isolated_directory(&self, target: &str) -> Option<PathBuf> {
+        if self.physical
+            || self.posix
+            || self.variables.contains_key("CDPATH")
+            || target.is_empty()
+            || target.starts_with('-')
+            || target.contains('/')
+            || matches!(target, "." | "..")
+            || ["PWD", "OLDPWD"].iter().any(|name| {
+                self.variables.get(*name).is_some_and(|v| {
+                    v.readonly
+                        || v.integer
+                        || v.dynamic
+                        || v.nameref
+                        || v.elements.is_some()
+                        || v.letter_case.is_some()
+                })
+            })
+        {
+            return None;
+        }
+        let base = self.query_directory(false).ok()?;
+        normalize_directory(&base.join(target)).ok()
+    }
+
     fn change_directory(
         &mut self,
         target: &Path,

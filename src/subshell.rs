@@ -1,4 +1,5 @@
 mod helper;
+mod integer;
 
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, IntoRawFd};
@@ -69,6 +70,52 @@ fn capture_arguments(
     Some(args)
 }
 
+// A literal output helper cannot observe a missing function frame. Its call
+// still determines $_, even if the helper takes no arguments.
+fn current_output<'a>(
+    session: &mut Session,
+    call: SimpleRef<'a>,
+    last: u8,
+) -> Option<(Vec<String>, Option<&'a str>)> {
+    let name = call.words().first()?.as_literal()?;
+    let Some(function) = session.functions.get(name) else {
+        if !session.disabled_builtins.contains(name)
+            && (name == "echo"
+                || name == "printf"
+                    && crate::session::printf::read_only_format(call.words().get(1)?.as_literal()?))
+        {
+            return Some((capture_arguments(call.words(), session, last)?, None));
+        }
+        return None;
+    };
+    if session.posix && (crate::execute::special_builtin(name) || name.contains('/'))
+        || session.shopt.extdebug
+        || session.traced_functions.contains(name)
+        || session.is_nameref("FUNCNEST")
+        || session.function_nesting_full()
+        || !call.words().iter().all(|w| w.as_literal().is_some())
+    {
+        return None;
+    }
+    let cmd = sole_plain_command(function.definition.body.statements())?;
+    let words = cmd.words();
+    let program = words.first()?.as_literal()?;
+    if session.keyword && cmd.has_keyword_args()
+        || session.functions.contains_key(program)
+        || session.disabled_builtins.contains(program)
+        || !(program == "echo"
+            || program == "printf"
+                && matches!(words.get(1)?.as_literal()?, "%s" | "%s\n" | "%s\\n"))
+    {
+        return None;
+    }
+    let args = words
+        .iter()
+        .map(|w| w.as_literal().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    Some((args, call.words().last()?.as_literal()))
+}
+
 pub(crate) fn current_substitution(
     session: &mut Session,
     body: &[parser::Statement],
@@ -78,34 +125,22 @@ pub(crate) fn current_substitution(
     if body.is_empty() {
         return Ok((String::new(), 0));
     }
-    // A single output builtin with inert operands can write to memory directly. Everything
-    // that can redirect stdout or observe traps still executes in a real fd scope.
     if !reply
-        && !session.traps.observes_commands()
+        && !session.noexec
         && !session.xtrace
+        && !session.traps.observes_commands()
         && let Some(cmd) = sole_plain_command(body)
         && (!session.keyword || !cmd.has_keyword_args())
-        && let Some(name @ ("echo" | "printf")) =
-            cmd.words().first().and_then(parser::Word::as_literal)
-        && !session.functions.contains_key(name)
-        && !session.disabled_builtins.contains(name)
-        && !session.noexec
-        && (name == "echo"
-            || cmd
-                .words()
-                .get(1)
-                .and_then(parser::Word::as_literal)
-                .is_some_and(crate::session::printf::read_only_format))
-        && let Some(words) = capture_arguments(cmd.words(), session, last)
+        && let Some((words, arg)) = current_output(session, cmd, last)
     {
         let mut output = Vec::new();
-        let code = if name == "echo" {
+        let code = if words[0] == "echo" {
             crate::builtins::echo_into(&words[1..], &mut output, session);
             0
         } else {
             crate::session::printf::run(session, &words[1..], Some(&mut output))
         };
-        session.remember_literal_argument(&words);
+        session.remember_argument(arg.unwrap_or_else(|| words.last().unwrap()));
         if code != 0
             && session.shopt.inherit_errexit
             && session.exit_on_error()
@@ -495,6 +530,9 @@ fn wrapped_capture(
     }
     let definition = function.definition.clone();
     let Some(cmd) = sole_command(definition.body.statements()) else {
+        if let Some(n) = integer::capture(session, name, arguments) {
+            return Some(Ok((n.to_string(), 0)));
+        }
         return helper::capture(session, definition.body.statements(), arguments, last);
     };
     let (program, operands) = cmd.words().split_first()?;
@@ -899,16 +937,37 @@ fn captured_file_test(op: &str, arg: &str) -> Option<bool> {
     {
         return None;
     }
-    let meta = std::fs::symlink_metadata(arg).ok()?;
-    match op {
-        "-L" | "-h" => Some(meta.is_symlink()),
-        _ if meta.is_symlink() => None,
-        "-e" => Some(true),
-        "-d" => Some(meta.is_dir()),
-        "-f" => Some(meta.is_file()),
-        "-s" => Some(meta.len() != 0),
-        _ => None,
+    entry_test(libc::AT_FDCWD, op, arg)
+}
+
+fn entry_test(fd: std::os::fd::RawFd, op: &str, arg: &str) -> Option<bool> {
+    if !matches!(op, "-e" | "-d" | "-f" | "-L" | "-h" | "-s") {
+        return None;
     }
+    let arg = std::ffi::CString::new(arg).ok()?;
+    let mut stat = std::mem::MaybeUninit::uninit();
+    if unsafe {
+        libc::fstatat(
+            fd,
+            arg.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return None;
+    }
+    let stat = unsafe { stat.assume_init() };
+    let kind = stat.st_mode & libc::S_IFMT;
+    Some(match op {
+        "-L" | "-h" => kind == libc::S_IFLNK,
+        _ if kind == libc::S_IFLNK => return None,
+        "-e" => true,
+        "-f" => kind == libc::S_IFREG,
+        "-d" => kind == libc::S_IFDIR,
+        "-s" => stat.st_size != 0,
+        _ => return None,
+    })
 }
 
 fn capture_simple(
@@ -1165,6 +1224,63 @@ fn input_only(cmd: &parser::SimpleCommand<parser::Word>) -> Option<&parser::Word
     .then_some(&redirect.word)
 }
 
+// A directory handle pins the same directory through a rename without
+// changing the process cwd. Keep failures and virtual files in a real child.
+fn directory_query(
+    session: &Session,
+    path: &str,
+    next: &parser::Statement,
+    capture: Option<&mut Vec<u8>>,
+) -> Option<u8> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if next.condition != parser::Condition::Success || next.negated {
+        return None;
+    }
+    let cmd = SimpleRef::from_statement(next)?;
+    if !cmd.is_plain_stage()
+        || !cmd.redirects().is_empty()
+        || session.keyword && cmd.has_keyword_args()
+    {
+        return None;
+    }
+    let (program, args) = cmd.words().split_first()?;
+    let name = program.as_literal()?;
+    if !matches!(name, "pwd" | "test" | "[")
+        || session.functions.contains_key(name)
+        || session.disabled_builtins.contains(name)
+    {
+        return None;
+    }
+    let dir = session.isolated_directory(path)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&dir)
+        .ok()?;
+    let fd = file.as_raw_fd();
+    if !regular_storage(|info| unsafe { libc::fstatfs(fd, info) }) {
+        return None;
+    }
+    // A successful relative lookup already required directory search
+    // permission. pwd has no lookup, so check it explicitly.
+    if name == "pwd" {
+        if !args.is_empty()
+            || unsafe { libc::faccessat(fd, c".".as_ptr(), libc::X_OK, libc::AT_EACCESS) } != 0
+        {
+            return None;
+        }
+        let out = capture?;
+        out.extend_from_slice(dir.to_str()?.as_bytes());
+        out.push(b'\n');
+        return Some(0);
+    }
+    let (op, arg) = LocalWords::default().test(name, args)?;
+    if arg.contains('/') {
+        return None;
+    }
+    Some(u8::from(!entry_test(fd, op, arg)?))
+}
+
 // Buffer captured output privately. Only the final command may write to
 // stdout, so falling back to a real child cannot duplicate any output.
 fn isolated_list(
@@ -1239,6 +1355,12 @@ fn isolated_list(
         }
         let last = i + 1 == body.len();
         status = match name {
+            "cd" if i == 0 && body.len() == 2 && !status_only && can_elide_child(session) => {
+                let [dir] = operands else {
+                    return None;
+                };
+                return directory_query(session, dir.as_literal()?, &body[1], capture);
+            }
             ":" | "true" => 0,
             // With errexit an earlier failure may skip the remaining list.
             "false" if last || !session.errexit => 1,
