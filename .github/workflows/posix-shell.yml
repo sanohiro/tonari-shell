@@ -87,6 +87,9 @@ jobs:
 
       - name: Check Pnut compiler and generated scripts
         if: matrix.reference == 'system'
+        # Reproduce the package job's environment before tagging.
+        env:
+          TARGET: x86_64-unknown-linux-musl
         run: python3 tools/bench_pnut.py smoke bin/tonari /bin/bash
 
   compare:

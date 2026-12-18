@@ -1,5 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-18 · Release environment / 配布時の環境変数
+
+The v0.2.8 tag did not publish. The amd64 job exported
+`TARGET=x86_64-unknown-linux-musl` and Pnut 1193e7e rejected it at
+Makefile line 62 before building the sh backend. The earlier PR smoke
+run lacked that variable. Remove it only from make's environment so
+Pnut can detect the host. Run
+`TARGET=x86_64-unknown-linux-musl python3 tools/bench_pnut.py smoke "$binary" /bin/bash`
+on Linux x64 and use the same environment for the full pre-publication
+check. The macOS integration job timed out once after building Bash
+and passed unchanged on retry. The cause is unconfirmed. Print each
+test name so a subsequent stall can be located.
+
+v0.2.8 はタグ作成後の amd64 検査で止まり、未公開。Rust 用の TARGET を
+Pnut が自分のターゲット指定と解釈し、sh 版の生成前に拒否した。make の
+子プロセス環境からだけ除き、PR でも配布時の値を渡して上記の試験を行う。
+macOS の統合試験は Bash のビルド後に一度時間切れになり、同じ版の再試行で
+通過した。原因未確認。再発時に停止箇所が分かるよう試験名を出力する。
+
 ## 2026-12-18 · Linux arm64 distribution / Linux arm64 配布
 
 The generic arm64 musl release exceeded the packaging limit on PR #113.
