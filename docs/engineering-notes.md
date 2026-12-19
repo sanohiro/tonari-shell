@@ -1,5 +1,11 @@
 # Engineering notes / 開発知見
 
+## 2026-12-19 · Homebrew Bash path checks / Homebrew 版 Bash のパス判定
+
+On macOS arm64, a shared `~/.bashrc` skipped its Pay Respects setup in Tonari 0.2.9, because `[[ $BASH -ef /opt/homebrew/bin/bash ]]` tests file identity. With the version check in the [README](../README.md#macos-with-homebrew), Homebrew Bash 5.3.20 and Tonari run the block and macOS Bash 3.2.57 skips it.
+
+macOS arm64 の Tonari 0.2.9 で、共用の `~/.bashrc` にある Pay Respects の設定が省かれた。`[[ $BASH -ef /opt/homebrew/bin/bash ]]` は同じファイルかを調べるためである。[README の版判定](../README.ja.md#macos-で-homebrew-を使っている場合)に替えると、Homebrew 版 Bash 5.3.20 と Tonari は中のコマンドを実行し、標準の Bash 3.2.57 は省く。
+
 ## 2026-12-19 · Raised size limits / 配布サイズ上限の引き上げ
 
 The owner raised the size limits on 2026-12-19, because speed has priority over size. The Linux x86-64 executable of [PR #116](https://github.com/sanohiro/tonari-shell/actions/runs/50417410903) was 2,983,480 B, 16,520 B under the 3,000,000 B hard limit, and the macOS arm64 release was 2,199,424 B. Both were above their guidelines, so every PR carried the size advisory.

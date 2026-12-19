@@ -21,6 +21,23 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 **Many tools work with your existing Bash setup.** For example, [nvm, bash-completion and Starship](docs/guide.md#starship) work without Tonari-specific changes.
 
+### macOS with Homebrew
+
+A `~/.bashrc` check for Homebrew Bash by path is false in Tonari. Look for one:
+
+```sh
+grep -n 'bin/bash' ~/.bashrc
+```
+
+If you find a line like the first one below, check the version instead. Tonari reports Bash 5.2, and the macOS system Bash 3.2 still skips the block.
+
+```diff
+-if [[ $BASH -ef /opt/homebrew/bin/bash ]]; then
++if (( BASH_VERSINFO[0] >= 5 )); then
+```
+
+To keep the path check, copy the commands in the block to [`~/.config/tonari/rc`](docs/guide.md#settings).
+
 ## Install and try it
 
 [macOS](docs/install.md#macos) · [Debian / Ubuntu / WSL2](docs/install.md#apt) · [Fedora / openSUSE](docs/install.md#rpm) · [Build from source](docs/install.md#source)
