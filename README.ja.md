@@ -23,17 +23,17 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ### macOS で Homebrew を使っている場合
 
-`~/.bashrc` で Homebrew 版 Bash をパスで判定していると、Tonari ではその条件が偽になります。バージョンで判定してください。Tonari は Bash 5.2 として通り、macOS 標準の Bash 3.2 は対象外のままです。
+`~/.bashrc` で Homebrew 版 Bash をパスで判定していると、Tonari ではその条件が偽になります。次のコマンドで探せます。
+
+```sh
+grep -n 'bin/bash' ~/.bashrc
+```
+
+下の 1 行目のような行があれば、バージョンでの判定に書き換えてください。Tonari は Bash 5.2 として通り、macOS 標準の Bash 3.2 は対象外のままです。
 
 ```diff
 -if [[ $BASH -ef /opt/homebrew/bin/bash ]]; then
 +if (( BASH_VERSINFO[0] >= 5 )); then
-```
-
-次のコマンドでこの書き換えができます。元のファイルは `~/.bashrc.bak` に残ります。
-
-```sh
-sed -i.bak 's|\[\[ $BASH -ef /opt/homebrew/bin/bash \]\]|(( BASH_VERSINFO[0] >= 5 ))|' ~/.bashrc
 ```
 
 パスの判定を残す場合は、`if` の中のコマンドを [`~/.config/tonari/rc`](docs/guide.ja.md#settings) にも書きます。

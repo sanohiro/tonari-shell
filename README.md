@@ -23,17 +23,17 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 ### macOS with Homebrew
 
-A `~/.bashrc` check for Homebrew Bash by path is false in Tonari. Check the version instead: Tonari reports Bash 5.2, and the macOS system Bash 3.2 still skips the block.
+A `~/.bashrc` check for Homebrew Bash by path is false in Tonari. Look for one:
+
+```sh
+grep -n 'bin/bash' ~/.bashrc
+```
+
+If you find a line like the first one below, check the version instead. Tonari reports Bash 5.2, and the macOS system Bash 3.2 still skips the block.
 
 ```diff
 -if [[ $BASH -ef /opt/homebrew/bin/bash ]]; then
 +if (( BASH_VERSINFO[0] >= 5 )); then
-```
-
-This command makes that change and keeps the original as `~/.bashrc.bak`:
-
-```sh
-sed -i.bak 's|\[\[ $BASH -ef /opt/homebrew/bin/bash \]\]|(( BASH_VERSINFO[0] >= 5 ))|' ~/.bashrc
 ```
 
 To keep the path check, copy the commands in the block to [`~/.config/tonari/rc`](docs/guide.md#settings).
