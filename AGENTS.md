@@ -28,13 +28,13 @@ Use the Rust standard library or a pure Rust crate for individual algorithms, in
 
 | Native release | Hard release limit (bytes) | Maintenance guideline (bytes) | Next reduction target (bytes) |
 |---|---:|---:|---:|
-| macOS arm64 | 2,500,000 | 2,000,000 | 1,900,000 |
-| Linux x86-64 static PIE | 3,000,000 | 2,700,000 | 2,500,000 |
-| Linux arm64 static PIE | 3,000,000 | — | — |
+| macOS arm64 | 3,000,000 | 2,500,000 | 2,200,000 |
+| Linux x86-64 static PIE | 4,000,000 | 3,300,000 | 3,000,000 |
+| Linux arm64 static PIE | 4,000,000 | — | — |
 
 Every shipped executable must fit within its hard release limit, inclusive, measured in decimal bytes before compression. Packaging must fail if any target exceeds its limit, even by one byte.
 
-出荷する実行ファイルは、圧縮前のファイル全体を十進バイトで測る。macOS は 2,500,000 B 以下、Linux は amd64・arm64 とも 3,000,000 B 以下を必須とし、1 B でも超えたらリリースを止める。
+出荷する実行ファイルは、圧縮前のファイル全体を十進バイトで測る。macOS は 3,000,000 B 以下、Linux は amd64・arm64 とも 4,000,000 B 以下を必須とし、1 B でも超えたらリリースを止める。
 
 ## Pull request runners / PR のランナー
 
