@@ -27,8 +27,7 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ```diff
 -if [[ $BASH -ef /opt/homebrew/bin/bash ]]; then
-+if (( BASH_VERSINFO[0] > 4 ||
-+      (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
++if (( BASH_VERSINFO[0] >= 5 )); then
 ```
 
 パスの判定を残す場合は、`if` の中のコマンドを [`~/.config/tonari/rc`](docs/guide.ja.md#settings) にも書きます。

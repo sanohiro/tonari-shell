@@ -27,8 +27,7 @@ A `~/.bashrc` check for Homebrew Bash by path is false in Tonari. Check the vers
 
 ```diff
 -if [[ $BASH -ef /opt/homebrew/bin/bash ]]; then
-+if (( BASH_VERSINFO[0] > 4 ||
-+      (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
++if (( BASH_VERSINFO[0] >= 5 )); then
 ```
 
 To keep the path check, copy the commands in the block to [`~/.config/tonari/rc`](docs/guide.md#settings).
