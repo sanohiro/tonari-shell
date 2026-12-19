@@ -30,6 +30,12 @@ A `~/.bashrc` check for Homebrew Bash by path is false in Tonari. Check the vers
 +if (( BASH_VERSINFO[0] >= 5 )); then
 ```
 
+This command makes that change and keeps the original as `~/.bashrc.bak`:
+
+```sh
+sed -i.bak 's|\[\[ $BASH -ef /opt/homebrew/bin/bash \]\]|(( BASH_VERSINFO[0] >= 5 ))|' ~/.bashrc
+```
+
 To keep the path check, copy the commands in the block to [`~/.config/tonari/rc`](docs/guide.md#settings).
 
 ## Install and try it

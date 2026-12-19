@@ -30,6 +30,12 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 +if (( BASH_VERSINFO[0] >= 5 )); then
 ```
 
+次のコマンドでこの書き換えができます。元のファイルは `~/.bashrc.bak` に残ります。
+
+```sh
+sed -i.bak 's|\[\[ $BASH -ef /opt/homebrew/bin/bash \]\]|(( BASH_VERSINFO[0] >= 5 ))|' ~/.bashrc
+```
+
 パスの判定を残す場合は、`if` の中のコマンドを [`~/.config/tonari/rc`](docs/guide.ja.md#settings) にも書きます。
 
 ## インストールして試す
