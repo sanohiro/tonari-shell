@@ -41,7 +41,7 @@ impl Terminal {
         watch_resize();
         let bracketed = session.bindings.paste();
         let mut old = unsafe { std::mem::zeroed::<libc::termios>() };
-        if unsafe { libc::tcgetattr(0, &mut old) } < 0 {
+        if unsafe { crate::sys::tcgetattr(0, &mut old) } < 0 {
             return Err(io::Error::last_os_error());
         }
         let mut new = old;
@@ -56,7 +56,7 @@ impl Terminal {
         } else {
             Some(crate::traps::TerminalSignals::new(0, old, bracketed)?)
         };
-        if unsafe { libc::tcsetattr(0, libc::TCSANOW, &new) } < 0 {
+        if unsafe { crate::sys::tcsetattr(0, libc::TCSANOW, &new) } < 0 {
             return Err(io::Error::last_os_error());
         }
         let term = Self {
@@ -76,7 +76,7 @@ impl Drop for Terminal {
             let _ = io::stderr().write_all(b"\x1b[?2004l");
         }
         unsafe {
-            libc::tcsetattr(0, libc::TCSANOW, &self.original);
+            crate::sys::tcsetattr(0, libc::TCSANOW, &self.original);
         }
     }
 }

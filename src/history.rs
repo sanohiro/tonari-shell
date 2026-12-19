@@ -262,18 +262,60 @@ pub(crate) fn finish_interactive(session: &mut Session) {
     }
 }
 
+// Another shell rewriting a large history file holds the lock for longer than
+// one append. Wait long enough for that, so that the line is not lost, but
+// only once: while that file's lock stays held, later writes to it give up
+// almost at once. Other files still get the full wait.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const HELD_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+thread_local! {
+    // A few files at most: HISTFILE, the journal and explicit history -w FILE.
+    static LOCK_HELD: std::cell::RefCell<Vec<(u64, u64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 // A writer can open the old inode before waiting on the replacing writer.
 fn lock_if_current(
     file: &fs::File,
     path: &std::path::Path,
 ) -> std::io::Result<Option<fs::Metadata>> {
+    // Any process that can open the file for reading can hold this lock.
+    // Writers hold it for one append or rewrite, so wait for a bounded time
+    // and then skip this write instead of stalling the prompt.
+    let id = file.metadata().map(|m| (m.dev(), m.ino())).ok();
+    let held = |id: (u64, u64)| LOCK_HELD.with_borrow(|files| files.contains(&id));
+    let limit = if id.is_some_and(held) {
+        HELD_LOCK_WAIT
+    } else {
+        LOCK_WAIT
+    };
+    let started = std::time::Instant::now();
+    let mut pause = std::time::Duration::from_micros(500);
     loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            if let Some(id) = id {
+                LOCK_HELD.with_borrow_mut(|files| files.retain(|&file| file != id));
+            }
             break;
         }
         let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted {
-            return Err(error);
+        match error.kind() {
+            std::io::ErrorKind::Interrupted => continue,
+            std::io::ErrorKind::WouldBlock if started.elapsed() < limit => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(16));
+            }
+            std::io::ErrorKind::WouldBlock => {
+                if let Some(id) = id.filter(|&id| !held(id)) {
+                    LOCK_HELD.with_borrow_mut(|files| {
+                        if files.len() == 16 {
+                            files.remove(0);
+                        }
+                        files.push(id);
+                    });
+                }
+                return Err(error);
+            }
+            _ => return Err(error),
         }
     }
     let opened = file.metadata()?;
@@ -1147,7 +1189,7 @@ impl Session {
         let h = self.history_mut();
         h.append_line(text.into_owned(), policy.erase_duplicates, true, true);
         h.timestamps
-            .push(unsafe { libc::time(std::ptr::null_mut()) });
+            .push(unsafe { crate::sys::time(std::ptr::null_mut()) });
         h.trim_to(limit);
         h.replay_context = None;
         h.current = current.then(|| h.lines.len() - 1);
@@ -1828,7 +1870,7 @@ impl History {
             }
             if timed {
                 let timestamp = if timestamp == UNKNOWN_TIME {
-                    unsafe { libc::time(std::ptr::null_mut()) }
+                    unsafe { crate::sys::time(std::ptr::null_mut()) }
                 } else {
                     timestamp
                 };

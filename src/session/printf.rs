@@ -561,6 +561,12 @@ impl Spec {
             flags |= flag_bit(b'-');
             width = width.checked_abs().ok_or("field width too large")?;
         }
+        // A width of INT_MAX is out of range in GNU Bash too, with either
+        // sign, except where the conversion ignores it. A precision of that
+        // size only means the whole argument.
+        if width == i32::MAX && conversion != b'n' {
+            return Err("field width too large");
+        }
         // Bash's %Q applies precision before quoting. An overflowing literal
         // leaves its input intact. The other shell string conversions use zero.
         let precision = precision
@@ -873,6 +879,7 @@ fn amount<'a>(
     overflow: i32,
     output: &[u8],
 ) -> Result<i32, &'a [u8]> {
+    let width = overflow == 0;
     if input.first() == Some(&b'*') {
         *input = &input[1..];
         return Ok(i32::try_from(args.signed(output)).unwrap_or_else(|_| {
@@ -892,6 +899,7 @@ fn amount<'a>(
         let Some(next) = amount
             .checked_mul(10)
             .and_then(|n| n.checked_add(i32::from(digit - b'0')))
+            .filter(|n| !width || *n != i32::MAX)
         else {
             let tail = rest.iter().take_while(|b| b.is_ascii_digit()).count();
             *input = &rest[tail..];
@@ -971,7 +979,7 @@ fn render<'args>(
                                 args.signed(out)
                             };
                             let seconds = match timestamp {
-                                -1 => unsafe { libc::time(std::ptr::null_mut()) },
+                                -1 => unsafe { crate::sys::time(std::ptr::null_mut()) },
                                 -2 => variables.read().started_at,
                                 t => t,
                             };

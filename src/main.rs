@@ -98,6 +98,7 @@ mod stack;
 mod startup;
 use stack::{stack_budget_exceeded, stack_budget_exceeded_at};
 mod subshell;
+mod sys;
 mod temp;
 mod test_expression;
 mod thread_completion;
@@ -438,7 +439,7 @@ fn initialize_interactive_defaults(session: &mut Session) {
 
 fn run_invocation(session: &mut Session, mut invocation: cli::Invocation) -> u8 {
     use cli::Input;
-    session.started_at = unsafe { libc::time(std::ptr::null_mut()) };
+    session.started_at = unsafe { crate::sys::time(std::ptr::null_mut()) };
     session.privileged = invocation.options.privileged;
     let changed_ids = match startup::settle_credentials(session.privileged) {
         Ok(changed) => changed,

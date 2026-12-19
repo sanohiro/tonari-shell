@@ -112,12 +112,11 @@ pub(crate) fn launch(
     let reader = high(reader)?;
     let writer = high(writer)?;
     let mut launch = session.jobs.launch(true, false);
-    let pid = session.fork_shell()?;
+    let pid = session.fork_shell_then(|session| launch.pipeline_child(&mut session.traps))?;
     if pid == 0 {
         drop(reader);
         drop(writer);
         after_fork(session);
-        launch.pipeline_child(&mut session.traps);
         if super::duplicate(input.as_raw_fd(), 0).is_err()
             || super::duplicate(output.as_raw_fd(), 1).is_err()
         {

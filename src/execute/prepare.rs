@@ -1157,7 +1157,7 @@ pub(super) fn prepare_redirect(
                 if plain {
                     expanded
                 } else {
-                    exp.scalar(
+                    exp.subject(
                         crate::parser::here_word(exp.session, &body).map_err(|e| e.message())?,
                     )?
                 }

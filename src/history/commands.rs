@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[inline(never)]
@@ -331,7 +331,8 @@ fn create_temp_file(path: PathBuf) -> io::Result<(File, PathBuf)> {
     Ok((file, std::ffi::OsString::from_vec(name.into_bytes()).into()))
 }
 
-// Replace the target only after writing and restoring its permissions.
+// Replace the target only after writing and restoring its owner permissions.
+// Group and other access is dropped, as GNU Bash does when it rewrites history.
 fn replace_history(
     path: &Path,
     original: &std::fs::Metadata,
@@ -346,7 +347,7 @@ fn replace_history(
         {
             return Err(io::Error::last_os_error());
         }
-        copy.set_permissions(original.permissions())?;
+        copy.set_permissions(std::fs::Permissions::from_mode(original.mode() & 0o600))?;
         let published = copy.metadata()?;
         std::fs::rename(&temp, path)?;
         Ok(published)
@@ -752,7 +753,7 @@ fn read_history_file(
     let mut multiline = marked && timestamped;
     let mut recognize = marked || timestamped;
     let default_time = if timestamped || marked {
-        unsafe { libc::time(std::ptr::null_mut()) }
+        unsafe { crate::sys::time(std::ptr::null_mut()) }
     } else {
         super::UNKNOWN_TIME
     };

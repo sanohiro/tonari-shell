@@ -68,19 +68,19 @@ pub(crate) fn with_input<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
     let restore = !enabled
         && active()
         && terminal_available()
-        && unsafe { libc::tcgetattr(0, &mut saved) } == 0
+        && unsafe { crate::sys::tcgetattr(0, &mut saved) } == 0
         && saved.c_cc[libc::VMIN] == 0
         && {
             let mut blocking = saved;
             blocking.c_cc[libc::VMIN] = 1;
-            unsafe { libc::tcsetattr(0, libc::TCSANOW, &blocking) == 0 }
+            unsafe { crate::sys::tcsetattr(0, libc::TCSANOW, &blocking) == 0 }
         };
     let previous = ENABLED.replace(enabled && ENABLED.get());
     let result = run();
     ENABLED.set(previous);
     if restore {
         unsafe {
-            libc::tcsetattr(0, libc::TCSANOW, &saved);
+            crate::sys::tcsetattr(0, libc::TCSANOW, &saved);
         }
     }
     result
@@ -104,8 +104,8 @@ pub(crate) fn wants_keys() -> bool {
 
 // A function can redirect stdin or stderr around a nested command.
 fn terminal_available() -> bool {
-    let group = unsafe { libc::getpgrp() };
-    unsafe { libc::tcgetpgrp(0) == group && libc::tcgetpgrp(2) == group }
+    let group = unsafe { crate::sys::getpgrp() };
+    unsafe { crate::sys::tcgetpgrp(0) == group && crate::sys::tcgetpgrp(2) == group }
 }
 
 pub(crate) fn can_wait() -> bool {
@@ -113,11 +113,14 @@ pub(crate) fn can_wait() -> bool {
 }
 
 // Capture helpers may produce more than a pipeful. Prefer draining output
-// when both descriptors are ready and continue through EOF before waitpid.
+// when both descriptors are ready. `received` sees each addition. Return
+// whether EOF was reached; once keys are no longer wanted the caller drains
+// the rest before waitpid.
 pub(crate) fn read_capture<R: std::io::Read + std::os::fd::AsRawFd>(
     reader: &mut R,
     output: &mut Vec<u8>,
-) -> std::io::Result<()> {
+    mut received: impl FnMut(&mut Vec<u8>),
+) -> std::io::Result<bool> {
     let mut buf = [0u8; 8192];
     while wants_keys() {
         let mut fds = [
@@ -141,8 +144,11 @@ pub(crate) fn read_capture<R: std::io::Read + std::os::fd::AsRawFd>(
         }
         if fds[0].revents != 0 {
             match reader.read(&mut buf) {
-                Ok(0) => return Ok(()),
-                Ok(n) => output.extend_from_slice(&buf[..n]),
+                Ok(0) => return Ok(true),
+                Ok(n) => {
+                    output.extend_from_slice(&buf[..n]);
+                    received(output);
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
             }
@@ -151,7 +157,7 @@ pub(crate) fn read_capture<R: std::io::Read + std::os::fd::AsRawFd>(
             tty_event(fds[1].revents);
         }
     }
-    reader.read_to_end(output).map(|_| ())
+    Ok(false)
 }
 
 pub(crate) fn statement() {

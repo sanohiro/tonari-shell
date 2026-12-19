@@ -9,7 +9,7 @@ pub(crate) struct SignalMask(pub(crate) libc::sigset_t);
 impl SignalMask {
     pub(crate) fn block(set: &libc::sigset_t) -> io::Result<Self> {
         let mut previous = unsafe { std::mem::zeroed() };
-        if unsafe { libc::sigprocmask(libc::SIG_BLOCK, set, &mut previous) } < 0 {
+        if unsafe { crate::sys::sigprocmask(libc::SIG_BLOCK, set, &mut previous) } < 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(Self(previous))
@@ -19,7 +19,7 @@ impl SignalMask {
 impl Drop for SignalMask {
     fn drop(&mut self) {
         unsafe {
-            libc::sigprocmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+            crate::sys::sigprocmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
         }
     }
 }
@@ -28,7 +28,7 @@ impl Drop for SignalMask {
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     #[link_name = "pselect$DARWIN_EXTSN"]
-    fn pselect_input(
+    pub(crate) fn pselect_input(
         nfds: libc::c_int,
         readfds: *mut libc::fd_set,
         writefds: *mut libc::fd_set,
@@ -38,7 +38,7 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 #[cfg(not(target_os = "macos"))]
-use libc::pselect as pselect_input;
+pub(crate) use libc::pselect as pselect_input;
 
 pub(crate) fn wait_readable(
     fd: i32,
@@ -91,7 +91,7 @@ pub(super) fn wait_readable_after(
     });
     let mask = if watch.is_some() || child_generation.is_some() {
         let mut all = unsafe { std::mem::zeroed() };
-        unsafe { libc::sigfillset(&mut all) };
+        unsafe { crate::sys::sigfillset(&mut all) };
         let mask = SignalMask::block(&all)?;
         if watch.is_some_and(|traps| traps.terminal_pending() || crate::INTERRUPTED.load(Relaxed))
             || child_generation.is_some_and(|old| old != CHILD_GENERATION.load(Relaxed))
@@ -168,7 +168,7 @@ impl WaitMask {
 
     pub(crate) fn for_children(running: u64) -> io::Result<Self> {
         let mut mask = unsafe { std::mem::zeroed() };
-        unsafe { libc::sigfillset(&mut mask) };
+        unsafe { crate::sys::sigfillset(&mut mask) };
         let previous = SignalMask::block(&mask)?;
         let current = disposition(libc::SIGCHLD)?;
         let child = if matches!(current.sa_sigaction, libc::SIG_DFL | libc::SIG_IGN) {
@@ -206,7 +206,7 @@ impl WaitMask {
             libc::FD_ZERO(&mut fds);
             libc::FD_SET(0, &mut fds);
             let mut mask = self.previous.0;
-            libc::sigdelset(&mut mask, libc::SIGCHLD);
+            crate::sys::sigdelset(&mut mask, libc::SIGCHLD);
             let result = pselect_input(
                 1,
                 &mut fds,
@@ -234,7 +234,7 @@ impl WaitMask {
         TerminalSignals::stop_pending();
         unsafe {
             let mut mask = self.previous.0;
-            libc::sigdelset(&mut mask, libc::SIGCHLD);
+            crate::sys::sigdelset(&mut mask, libc::SIGCHLD);
             libc::sigsuspend(&mask);
         }
     }

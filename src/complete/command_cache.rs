@@ -25,7 +25,7 @@ impl Stamp {
     pub(super) fn can_cache(&self) -> bool {
         self.modified.1 != 0
             || self.changed.1 != 0
-            || !self.recent_coarse_time(unsafe { libc::time(std::ptr::null_mut()) })
+            || !self.recent_coarse_time(unsafe { crate::sys::time(std::ptr::null_mut()) })
     }
 
     fn recent_coarse_time(&self, now: i64) -> bool {

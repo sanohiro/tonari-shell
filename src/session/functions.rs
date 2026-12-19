@@ -159,7 +159,7 @@ impl Session {
             cached.clone()
         });
         let function = Function { definition, source };
-        if self.allexport || self.function_exported(&name) {
+        if (self.allexport || self.function_exported(&name)) && !name.contains('=') {
             self.set_function_export(&name, Some(function.export_value()));
         }
         self.functions.insert(name, function);
@@ -172,7 +172,12 @@ impl Session {
         let Ok(rest) = std::str::from_utf8(rest) else {
             return;
         };
-        let Some((name, value)) = rest.split_once("%%=") else {
+        // The key ends at the first `=`. A later `%%=` belongs to the value of
+        // an ordinary variable such as `BASH_FUNC_a`.
+        let Some((name, value)) = rest
+            .split_once('=')
+            .and_then(|(key, value)| Some((key.strip_suffix("%%")?, value)))
+        else {
             return;
         };
         if !is_function_name(name) || !value.starts_with("() {") {
@@ -211,6 +216,10 @@ impl Session {
 
     pub fn export_function(&mut self, name: &str, on: bool) -> Result<(), &'static str> {
         let function = self.functions.get(name).ok_or("not a function")?;
+        // An environment key cannot carry `=`.
+        if on && name.contains('=') {
+            return Err("cannot export");
+        }
         let value = on.then(|| function.export_value());
         self.set_function_export(name, value);
         Ok(())

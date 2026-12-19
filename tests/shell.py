@@ -13,6 +13,7 @@ import select
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,12 @@ from pathlib import Path
 
 
 TONARI = Path(sys.argv.pop(1)).resolve()
+
+# With -c and a socket on standard input, Bash and Tonari act as a remote shell:
+# they read the interactive rc file and skip BASH_ENV. Children inherit this
+# descriptor, so a driver started by an agent or over rsh must not pass it on.
+if stat.S_ISSOCK(os.fstat(0).st_mode):
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
 
 
 def reference_bash():
@@ -118,6 +125,292 @@ a=(
             for source, stdout in cases:
                 with self.subTest(shell=shell, source=source):
                     self.assertEqual(self.command(shell, source).stdout, stdout)
+
+    def test_untrusted_names_cannot_control_the_terminal_or_environment(self):
+        # A directory or command name is data. GNU Bash 5.3 shows the same forms.
+        source = r"""HOME=$PWD d=$'a\e]0;T\a\rb'; mkdir "$d"; cd "$d"; p='[\w|\W]'; echo "${p@P}"
+$'x\e[1m\ay' 2>&1; cd $'n\e[1m' 2>&1; /nonexistent/$'a\rb' 2>&1; plain-missing 2>&1"""
+        proc = self.command(TONARI, source)
+        self.assertEqual(proc.stdout, b"""[~/a^[]0;T^G^Mb|a^[]0;T^G^Mb]
+tonari: $'x\\E[1m\\ay': command not found
+tonari: cd: $'n\\E[1m': No such file or directory
+tonari: $'/nonexistent/a\\rb': No such file or directory
+tonari: plain-missing: command not found
+""")
+        # The environment key ends at the first `=`.
+        self.env["BASH_FUNC_a"] = "b%%=() { echo injected; }"
+        self.env["BASH_FUNC_ok%%"] = "() { echo fine; }"
+        for shell in (BASH, TONARI):
+            with self.subTest(shell=shell):
+                proc = self.command(shell, """declare -F; ok; eval 'function a=b { :; }'
+export -f a=b 2>/dev/null; echo $?""")
+                self.assertEqual(proc.stdout, b"declare -fx ok\nfine\n1\n")
+
+    def test_hostile_time_zone_file_and_nested_arithmetic_fail_cleanly(self):
+        # TZ once read an endless device into memory. GNU Bash prints UTC.
+        for zone in ("/dev/zero", ":/dev/zero"):
+            self.env["TZ"] = zone
+            for shell in (BASH, TONARI):
+                with self.subTest(shell=shell, zone=zone):
+                    proc = self.command(shell, "printf '%(%Y %H %Z)T\\n' 0")
+                    # GNU Bash on glibc leaves the zone name empty.
+                    expected = (b"1970 00 UTC\n",) if shell == TONARI or sys.platform == "darwin" else \
+                        (b"1970 00 UTC\n", b"1970 00 \n")
+                    self.assertIn(proc.stdout, expected)
+        self.env["TZ"] = "Asia/Tokyo"
+        self.assertEqual(self.command(TONARI, "printf '%(%H %Z)T\\n' 0").stdout, b"09 JST\n")
+        # 10,500 nested arithmetic expansions once overflowed the native stack.
+        depth = 12000
+        (self.cwd / "deep.sh").write_text("echo " + "$((" * depth + "1" + "))" * depth + "\n")
+        proc = subprocess.run([TONARI, "-n", "deep.sh"], cwd=self.cwd, env=self.env,
+                              capture_output=True, timeout=60)
+        # A larger native stack, as on Linux, can parse it all.
+        self.assertIn(proc.returncode, (0, 2), proc.stderr[-200:])
+        if proc.returncode:
+            self.assertIn(b"nesting limit exceeded", proc.stderr)
+
+    def test_history_writer_does_not_wait_for_a_held_lock(self):
+        # Any reader of the file can hold the advisory lock.
+        path = self.cwd / "h"
+        path.write_text("old\n")
+        with path.open() as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            started = time.monotonic()
+            # The first writer allows for a long rewrite. Later ones give up at once.
+            proc = self.command(TONARI, "set -o history; HISTFILE=$PWD/h; history -s a; history -w; echo $?; "
+                                "for i in 1 2 3 4 5 6 7 8; do history -w; done 2>/dev/null; echo $?")
+            self.assertLess(time.monotonic() - started, 4)
+            self.assertEqual(proc.stdout, b"1\n1\n")
+        self.assertEqual(path.read_text(), "old\n")
+        proc = self.command(TONARI, "set -o history; HISTFILE=$PWD/h; history -s a; history -w; echo $?")
+        self.assertEqual((proc.stdout, path.read_text()), (b"0\n", "a\n"))
+        # After that timeout, another file still gets the full wait.
+        other = self.cwd / "other"
+        other.write_text("old\n")
+        with path.open() as holder, other.open() as busy:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            def release():
+                deadline = time.monotonic() + 10
+                while not (self.cwd / "go").exists():
+                    if time.monotonic() > deadline:
+                        return
+                    time.sleep(0.005)
+                fcntl.flock(busy, fcntl.LOCK_EX)
+                time.sleep(0.15)
+                fcntl.flock(busy, fcntl.LOCK_UN)
+            thread = threading.Thread(target=release, daemon=True)
+            thread.start()
+            started = time.monotonic()
+            proc = self.command(TONARI, "set -o history; history -s a; history -w h; echo $?; : >go; sleep .05; "
+                                "history -w other; echo $?; history -w h; echo $?; history -w h; echo $?")
+            elapsed = time.monotonic() - started
+            thread.join(10)
+        self.assertLess(elapsed, 3.5)
+        # The first file keeps its short wait after the second one is used.
+        self.assertEqual((proc.stdout, other.read_text()), (b"1\n0\n1\n1\n", "a\n"))
+
+    def test_unbounded_inputs_are_rejected_or_stay_small(self):
+        def peak(source):
+            # The children's high-water mark covers the whole suite. Read this child's own.
+            out = self.cwd / "peak.out"
+            with out.open("wb") as stdout:
+                proc = subprocess.Popen([TONARI, "-c", source], cwd=self.cwd, env=self.env,
+                                        stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.DEVNULL)
+                _, _, usage = os.wait4(proc.pid, 0)
+                proc.returncode = 0
+            return out.read_bytes(), usage.ru_maxrss
+        # NUL bytes are dropped while a large capture arrives. GNU Bash stays small too.
+        proc = self.command(TONARI, """x=$(head -c 200000000 /dev/zero; echo tail); echo "${#x} $x"
+y=$(printf 'a\\0b'; head -c 3000000 /dev/zero | tr '\\0' q; printf '\\0c'); echo "${#y} ${y:0:3} ${y: -2}"
+z=$(printf 'a\\0b'); echo "$z" """)
+        self.assertEqual(proc.stdout, b"4 tail\n3000003 abq qc\nab\n")
+        self.assertEqual(proc.stderr.count(b"ignored null byte"), 3)
+        limit = 64 * 1024 * (1024 if sys.platform == "darwin" else 1)
+        # Compare two sizes: the baseline differs between builds and runners.
+        stdout, small = peak("x=$(head -c 100000000 /dev/zero); echo ${#x}")
+        self.assertEqual(stdout, b"0\n")
+        stdout, grown = peak("x=$(head -c 400000000 /dev/zero); echo ${#x}")
+        self.assertEqual(stdout, b"0\n")
+        self.assertLess(grown - small, limit // 2, (small, grown))
+        # A NUL on the first line marks a binary file, as in GNU Bash.
+        (self.cwd / "nul.sh").write_bytes(b"echo \0no\n")
+        for args in (["/dev/zero"], ["nul.sh"]):
+            for shell in (BASH, TONARI):
+                with self.subTest(shell=shell, args=args):
+                    proc = subprocess.run([shell, *args], cwd=self.cwd, env=self.env,
+                                          capture_output=True, timeout=10)
+                    self.assertEqual((proc.returncode, proc.stdout), (126, b""))
+                    self.assertIn(b"cannot execute binary file", proc.stderr)
+        self.assertEqual(self.command(TONARI, ". /dev/zero; echo $?").stdout, b"126\n")
+        # Nested alternatives once held a copy of the word per level.
+        depth = 5000
+        (self.cwd / "brace.sh").write_text("echo " + "{a," * depth + "b" + "}" * depth + "\n")
+        proc = subprocess.run([TONARI, "brace.sh"], cwd=self.cwd, env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 1, proc.stderr[-200:])
+        self.assertIn(b"brace expansion nested too deeply", proc.stderr)
+        # One wide list and a moderately deep one are within the word limit.
+        (self.cwd / "wide.sh").write_text("echo {" + ",".join(f"a/{i}" for i in range(600000)) + "} | wc -w\n"
+                                          "echo " + "{" * 900 + "a,b" + ",c}" * 900 + "/{1..3} | wc -c\n")
+        proc = subprocess.run([TONARI, "wide.sh"], cwd=self.cwd, env=self.env, capture_output=True, timeout=30)
+        self.assertEqual(proc.stdout.split(), [b"600000", b"10824"], proc.stderr[-200:])
+        self.assertEqual(self.command(TONARI, "echo " + "{a," * 200 + "b" + "}" * 200 + " | wc -w").stdout.strip(),
+                         b"201")
+        # Each level also copied the text after it.
+        (self.cwd / "text.sh").write_text("set -- " + "{1..1}" * 128 + "b" * 1048576 + '; echo "$#"\n')
+        with (self.cwd / "text.out").open("wb") as stdout:
+            proc = subprocess.Popen([TONARI, "text.sh"], cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL,
+                                    stdout=stdout, stderr=subprocess.PIPE)
+            with proc.stderr:
+                stderr = proc.stderr.read()
+            _, _, usage = os.wait4(proc.pid, 0)
+            proc.returncode = 0
+        self.assertIn(b"brace expansion exceeds byte limit", stderr)
+        self.assertLess(usage.ru_maxrss, 2 * limit)
+        # INT_MAX is out of range for a width in GNU Bash as well, on macOS. On
+        # glibc, Bash can build the 2 GiB field.
+        compare = bash_version() >= (5, 3) and sys.platform == "darwin"
+        for shell in (BASH, TONARI) if compare else (TONARI,):
+            with self.subTest(shell=shell):
+                proc = self.command(shell, """printf -v v '%2147483647s' 1; echo "$? ${#v}"
+printf -v w '%*s' 2147483647 1; echo "$?"; printf '%5s|%-*s|%.2s\\n' a 3 b cde""")
+                self.assertEqual(proc.stdout, b"1 0\n1\n    a|b  |cd\n")
+                # A precision of that size selects the whole argument.
+                proc = self.command(shell, "printf '%.*s|%.2147483647s|%.2147483647q|' 2147483647 abc def ghi; echo $?; "
+                                    "printf -v v '%*s' -2147483647 1; echo $?")
+                self.assertEqual(proc.stdout, b"abc|def|ghi|0\n1\n")
+                # A rejected width ends the format. %n ignores the width.
+                proc = self.command(shell, """printf -v v 'A%*sB%n' -2147483648 X n; echo "$?/$v/${n-unset}"
+printf 'A%*nB' 2147483647 n; echo /$?/$n""")
+                self.assertEqual(proc.stdout, b"1/A/unset\nAB/0/1\n")
+
+    def test_signal_sent_to_a_new_background_shell_is_not_lost(self):
+        # The child once cleared a signal that its inherited handler had recorded.
+        source = """trap 'rm -f x' EXIT
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 5 & p=$!; kill $p; wait $p; printf '%s ' $?; done
+{ sleep 5; } >/dev/null 2>&1 & p=$!; kill -HUP $p; wait $p; echo $?"""
+        # GNU Bash 5.3 loses the signal about once in ten runs of the first line.
+        # A signal can also reach the group after it started sleep, as in Bash.
+        # That sleep must not hold the captured output open.
+        started = time.monotonic()
+        proc = self.command(TONARI, source)
+        self.assertEqual(proc.stdout, b"143 " * 12 + b"129\n", proc.stderr)
+        self.assertLess(time.monotonic() - started, 4)
+        # An asynchronous child ignores SIGQUIT from the moment it exists.
+        proc = self.command(TONARI, """ulimit -c 0; trap : QUIT
+for i in 1 2 3 4 5 6 7 8; do (sleep .02; exit 7) & p=$!; kill -QUIT $p; wait $p; printf '%s ' $?; done
+cat <(sleep .02; echo sub) & p=$!; kill -QUIT $p; wait $p; echo $?""")
+        self.assertEqual(proc.stdout, b"7 " * 8 + b"sub\n0\n", proc.stderr)
+
+    def test_redirected_compound_command_keeps_pipeline_statuses(self):
+        source = """{ false | true; } 2>/dev/null; echo "${PIPESTATUS[*]}"
+while read l; do false | true; done <<< x; echo "${PIPESTATUS[*]}"
+if (exit 2) | (exit 3); then :; fi </dev/null; echo "${PIPESTATUS[*]}"
+for i in 1; do false | true; done 2>/dev/null; echo "${PIPESTATUS[*]}"
+case x in x) (exit 2)|(exit 3);; esac 2>/dev/null; echo "${PIPESTATUS[*]}"
+(exit 4)|(exit 5); for i in; do :; done 2>/dev/null; echo "${PIPESTATUS[*]}"
+(exit 4)|(exit 5); { false; } 2>/dev/null; echo "${PIPESTATUS[*]}"
+(exit 4)|(exit 5); (exit 7) 2>/dev/null; echo "${PIPESTATUS[*]}"
+(exit 4)|(exit 5); [[ a == b ]] 2>/dev/null; echo "${PIPESTATUS[*]}"
+(exit 4)|(exit 5); { (exit 9); } 2>/dev/null | cat; echo "${PIPESTATUS[*]}"
+"""
+        expected = b"1 0\n1\n2 3\n1 0\n2 3\n4 5\n1\n7\n1\n9 0\n"
+        for shell in (BASH, TONARI):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.command(shell, source).stdout, expected)
+
+    def test_extra_operands_drop_the_rest_of_the_line(self):
+        # GNU Bash 5.3 then reports status 2 in a script but 1 in a command
+        # substitution or a builtin pipeline stage. Tonari reports 1.
+        (self.cwd / "many.sh").write_text("""shift 1 2; echo no
+f() { return 1 2; echo in; }; f; echo no
+for i in 1; do break 1 2; done; echo no
+echo end
+""")
+        for shell in (BASH, TONARI):
+            with self.subTest(shell=shell):
+                proc = subprocess.run([shell, "many.sh"], cwd=self.cwd, env=self.env, capture_output=True,
+                                      stdin=subprocess.DEVNULL, timeout=10)
+                self.assertEqual(proc.stdout, b"end\n")
+                self.assertEqual(self.command(shell, "shift 1 2; echo no").returncode, 1)
+
+    def test_time_after_a_pipe_is_an_ordinary_command(self):
+        (self.cwd / "time").write_text("#!/bin/sh\necho timed \"$@\"\n[ \"$1\" = -p ] && shift\nexec \"$@\"\n")
+        (self.cwd / "time").chmod(0o755)
+        source = """PATH=$PWD:$PATH
+echo p | time cat; echo "st=$?"
+echo q |& time -p cat
+if echo r | time cat; then echo ok; fi
+x=$(echo t |
+  time cat); echo "$x"
+"""
+        expected = b"timed cat\np\nst=0\ntimed -p cat\nq\ntimed cat\nr\nok\ntimed cat\nt\n"
+        for shell in (BASH, TONARI):
+            with self.subTest(shell=shell):
+                proc = self.command(shell, source)
+                self.assertEqual((proc.stdout, proc.stderr), (expected, b""))
+
+    def test_indirection_through_a_declared_variable_without_a_value(self):
+        source = """f() { local l; echo "[${!l-noref}][${!l:+set}][${!l}]"; }; f
+declare -x b; echo "[${!b-noref}]"
+c[2]=x; echo "[${!c:-noref}][${!c[1]-none}]"
+(unset nx; echo "[${!nx-noref}]") 2>/dev/null; echo "unset=$?"
+"""
+        # Under set -u, Tonari still reports these as invalid indirect expansions.
+        expected = b"[noref][][]\n[noref]\n[noref][none]\nunset=1\n"
+        for shell in (BASH, TONARI):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.command(shell, source).stdout, expected)
+
+    def test_current_shell_substitution_leaves_the_condition_with_inherit_errexit(self):
+        source = "if x=${ false; echo cont; }; then echo \"then [$x]\"; fi; echo end"
+        for shell in (BASH, TONARI) if bash_version() >= (5, 3) else (TONARI,):
+            with self.subTest(shell=shell):
+                proc = self.command(shell, "set -e; shopt -s inherit_errexit\n" + source)
+                self.assertEqual((proc.stdout, proc.returncode), (b"", 1))
+                for prefix in ("set -e\n", "shopt -s inherit_errexit\n"):
+                    proc = self.command(shell, prefix + source)
+                    self.assertEqual((proc.stdout, proc.returncode), (b"then [cont]\nend\n", 0))
+                # So does a body that is a lone printf, inside || as well.
+                body = "set -e; shopt -s inherit_errexit; x=${ printf %d x; } || echo or; echo end"
+                self.assertEqual(self.command(shell, body).stdout, b"")
+
+    def test_modified_list_joins_like_the_plain_list(self):
+        source = """a=(x1 y2); set -- x1 y2
+IFS=; z="${a[@]:0}"; echo "[$z]"; z="${a[@]#x}"; echo "[$z]"; z="${a[*]:0}"; echo "[$z]"
+IFS=:; z="${a[@]:0}"; echo "[$z]"
+case "${@:1}" in *' '*) echo space;; *:*) echo colon;; esac
+case "${a[*]#x}" in *' '*) echo space;; *:*) echo colon;; esac
+[[ "${a[@]#x}" == '1 y2' ]] && echo space || echo other
+[[ ${a[@]#x} == '1 y2' ]] && echo space || echo other
+cat <<E
+${a[@]#x} ${@:1}
+E
+[[ "${@:1}" == "${@:1}" && 'x1 y2' == "${@:1}" && 'x1 y2' =~ "${@:1}" ]] && echo both
+[[ "${u:-${@:1}}" == 'x1 y2' ]] && echo nested
+"""
+        expected = b"[x1 y2]\n[1 y2]\n[x1y2]\n[x1:y2]\nspace\ncolon\nspace\nspace\n1 y2 x1 y2\nboth\nnested\n"
+        for shell in (BASH, TONARI):
+            with self.subTest(shell=shell):
+                self.assertEqual(self.command(shell, source).stdout, expected)
+
+    def test_prompt_directory_is_trimmed_before_control_characters_are_shown(self):
+        source = """HOME=$PWD; mkdir -p $'a\\eb/c/d' $'t\\tb/x' long/er/path/here; p='\\w|\\W'
+for d in $'a\\eb/c/d' $'t\\tb/x' long/er/path/here; do
+    cd "$HOME/$d"; for t in 0 2; do PROMPT_DIRTRIM=$t; echo "${p@P}" | od -An -c | tr -s ' \\n' ' '; echo; done
+done"""
+        results = [self.command(shell, source).stdout for shell in (BASH, TONARI)]
+        self.assertEqual(results[0], results[1])
+        self.assertIn(b"~ / a ^ [ b / c / d | d", results[1])
+        self.assertIn(b"~ / . . . / p a t h / h e r e", results[1])
+
+    def test_history_rewrite_drops_group_and_other_access(self):
+        (self.cwd / "h").write_text("old\n")
+        (self.cwd / "h").chmod(0o644)
+        for shell in (BASH, TONARI):
+            with self.subTest(shell=shell):
+                (self.cwd / "h").chmod(0o644)
+                self.command(shell, "umask 0; set -o history; HISTFILE=$PWD/h; history -s a; history -w")
+                self.assertEqual((self.cwd / "h").stat().st_mode & 0o777, 0o600)
 
     def test_writer_racing_a_constant_pipeline_stage(self):
         # The writer can finish before the reader exits, or receive SIGPIPE.

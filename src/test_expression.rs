@@ -279,6 +279,8 @@ fn condition(expr: &Expr, session: &mut Session, status: &mut u8) -> Result<bool
                         e.report("");
                         e.flow(env.session)
                     })?;
+                    // Like the subject, a list joins with a space.
+                    right.join_lists_with_space();
                     let right = right.extended_pattern(
                         &|name| env.lookup(name),
                         env.session.positional.as_slice(),

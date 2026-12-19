@@ -427,9 +427,8 @@ pub(super) fn run(
         return command(cmd, session, status, replace, false);
     }
     let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
-    let pid = session.fork_shell()?;
+    let pid = session.fork_shell_then(|session| launch.pipeline_child(&mut session.traps))?;
     if pid == 0 {
-        launch.pipeline_child(&mut session.traps);
         session.jobs.forked(false);
         let code = match command(cmd, session, status, replace, true) {
             Ok(flow) => flow.child_status(),

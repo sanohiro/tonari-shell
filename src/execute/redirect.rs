@@ -430,8 +430,8 @@ fn open_fifo_while_reaping(
     let relaxed = std::sync::atomic::Ordering::Relaxed;
     let mut child = unsafe { std::mem::zeroed() };
     unsafe {
-        libc::sigemptyset(&mut child);
-        libc::sigaddset(&mut child, libc::SIGCHLD);
+        crate::sys::sigemptyset(&mut child);
+        crate::sys::sigaddset(&mut child, libc::SIGCHLD);
     }
     std::thread::scope(|scope| {
         let finished = done.on_drop();

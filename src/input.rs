@@ -88,20 +88,25 @@ fn stdin_reader() -> io::Result<(BufReader<PrivateFile>, bool)> {
 }
 
 pub(crate) fn executable_header(bytes: &[u8]) -> bool {
-    matches!(
-        bytes.get(..4),
-        Some(
-            b"\x7fELF"
-                | b"\xcf\xfa\xed\xfe"
-                | b"\xfe\xed\xfa\xcf"
-                | b"\xce\xfa\xed\xfe"
-                | b"\xfe\xed\xfa\xce"
-                | b"\xca\xfe\xba\xbe"
-                | b"\xca\xfe\xba\xbf"
-                | b"\xbe\xba\xfe\xca"
-                | b"\xbf\xba\xfe\xca"
+    // Like GNU Bash, treat a NUL on the first line, within the first 80 bytes,
+    // as binary data. A device such as /dev/zero has no line to wait for.
+    let sample = &bytes[..bytes.len().min(80)];
+    let line = memchr::memchr(b'\n', sample).map_or(sample, |end| &sample[..end]);
+    line.contains(&0)
+        || matches!(
+            bytes.get(..4),
+            Some(
+                b"\x7fELF"
+                    | b"\xcf\xfa\xed\xfe"
+                    | b"\xfe\xed\xfa\xcf"
+                    | b"\xce\xfa\xed\xfe"
+                    | b"\xfe\xed\xfa\xce"
+                    | b"\xca\xfe\xba\xbe"
+                    | b"\xca\xfe\xba\xbf"
+                    | b"\xbe\xba\xfe\xca"
+                    | b"\xbf\xba\xfe\xca"
+            )
         )
-    )
 }
 
 // Syntax checks have no effects between commands. Only the parser can

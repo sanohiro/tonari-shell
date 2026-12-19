@@ -141,11 +141,7 @@ pub(crate) fn current_substitution(
             crate::session::printf::run(session, &words[1..], Some(&mut output))
         };
         session.remember_argument(arg.unwrap_or_else(|| words.last().unwrap()));
-        if code != 0
-            && session.shopt.inherit_errexit
-            && session.exit_on_error()
-            && session.tested_depth == 0
-        {
+        if code != 0 && session.shopt.inherit_errexit && session.exit_on_error() {
             return Err(crate::expansion::Error::control(Flow::Exit(code)));
         }
         return Ok(captured_output(output, code)?);
@@ -155,6 +151,11 @@ pub(crate) fn current_substitution(
     let restore_errexit =
         (!session.shopt.inherit_errexit).then(|| std::mem::take(&mut session.errexit));
     let verbose = std::mem::take(&mut session.verbose);
+    // With inherit_errexit the body starts outside the condition that holds
+    // the substitution, as the body of $(...) does. It runs in this shell,
+    // so a failure there ends the shell.
+    let tested = (session.shopt.inherit_errexit && session.errexit)
+        .then(|| std::mem::take(&mut session.tested_depth));
     session.enter_function(&mut Default::default());
     session.substitution_scopes += 1;
     if reply {
@@ -174,6 +175,9 @@ pub(crate) fn current_substitution(
     session.substitution_scopes -= 1;
     session.leave_function();
     session.verbose = verbose;
+    if let Some(saved) = tested {
+        session.tested_depth = saved;
+    }
     if let Some(saved) = restore_errexit {
         session.errexit = saved;
     }
@@ -349,12 +353,29 @@ pub(crate) fn capture_input(
 // Keep the standard short-read path for ordinary substitutions. A producer
 // that fills the first page can feed larger reads directly into spare capacity.
 #[cfg(not(target_os = "macos"))]
-fn drain_capture(read: &mut impl Read, output: &mut Vec<u8>) -> io::Result<()> {
-    read.read_to_end(output).map(|_| ())
+fn drain_capture(
+    read: &mut impl Read,
+    output: &mut Vec<u8>,
+    nuls: &mut DroppedNuls,
+) -> io::Result<()> {
+    // A capture below the squeeze interval keeps the single growing read.
+    while read
+        .by_ref()
+        .take(SQUEEZE_INTERVAL as u64)
+        .read_to_end(output)?
+        == SQUEEZE_INTERVAL
+    {
+        nuls.squeeze(output);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
-fn drain_capture(read: &mut (impl Read + AsRawFd), output: &mut Vec<u8>) -> io::Result<()> {
+fn drain_capture(
+    read: &mut (impl Read + AsRawFd),
+    output: &mut Vec<u8>,
+    nuls: &mut DroppedNuls,
+) -> io::Result<()> {
     let first = read.take(8192).read_to_end(output)?;
     if first == 8192 {
         loop {
@@ -368,6 +389,7 @@ fn drain_capture(read: &mut (impl Read + AsRawFd), output: &mut Vec<u8>) -> io::
             if crate::input::read_spare(read, output, 1024 * 1024)? == 0 {
                 break;
             }
+            nuls.squeeze(output);
         }
     }
     Ok(())
@@ -380,8 +402,13 @@ pub(super) fn read_output(
     substitution_process: bool,
 ) -> Result<(String, u8), &'static str> {
     let mut output = Vec::new();
+    let mut nuls = DroppedNuls::default();
     let result = if crate::editor::preview::can_wait() {
-        crate::editor::preview::read_capture(&mut read, &mut output)
+        crate::editor::preview::read_capture(&mut read, &mut output, |out| nuls.squeeze(out))
+            .and_then(|eof| match eof {
+                true => Ok(()),
+                false => drain_capture(&mut read, &mut output, &mut nuls),
+            })
     } else if session.has_pending_children() {
         (|| {
             let mut buffer = [0; 8192];
@@ -394,15 +421,18 @@ pub(super) fn read_output(
                 }
                 match read.read(&mut buffer) {
                     Ok(0) => return Ok(()),
-                    Ok(n) => output.extend_from_slice(&buffer[..n]),
+                    Ok(n) => {
+                        output.extend_from_slice(&buffer[..n]);
+                        nuls.squeeze(&mut output);
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => return Err(e),
                 }
             }
-            drain_capture(&mut read, &mut output)
+            drain_capture(&mut read, &mut output, &mut nuls)
         })()
     } else {
-        drain_capture(&mut read, &mut output)
+        drain_capture(&mut read, &mut output, &mut nuls)
     };
     drop(read);
     let (code, signal) = crate::execute::wait_with_session(pid, session, false)
@@ -416,20 +446,60 @@ pub(super) fn read_output(
     if substitution_process && signal == Some(libc::SIGINT) && !session.posix {
         // A substitution killed by SIGINT interrupts its caller too. An
         // ordinary exit 130 has the same numeric status but leaves it running.
-        unsafe { libc::raise(libc::SIGINT) };
+        unsafe { crate::sys::raise(libc::SIGINT) };
     }
     result.map_err(|_| "cannot read command substitution")?;
-    captured_output(output, code)
+    finish_capture(output, code, nuls.found)
 }
 
-fn captured_output(mut output: Vec<u8>, code: u8) -> Result<(String, u8), &'static str> {
+const SQUEEZE_INTERVAL: usize = 1024 * 1024;
+
+// NUL bytes never reach the value. Drop them as a large capture arrives, so
+// that a stream of them cannot grow the buffer without a bound.
+#[derive(Default)]
+struct DroppedNuls {
+    scanned: usize,
+    found: bool,
+}
+
+impl DroppedNuls {
+    fn squeeze(&mut self, output: &mut Vec<u8>) {
+        if output.len() - self.scanned < SQUEEZE_INTERVAL {
+            return;
+        }
+        if let Some(first) = memchr::memchr(0, &output[self.scanned..]) {
+            let mut kept = self.scanned + first;
+            for at in kept + 1..output.len() {
+                if output[at] != 0 {
+                    output[kept] = output[at];
+                    kept += 1;
+                }
+            }
+            output.truncate(kept);
+            self.found = true;
+        }
+        self.scanned = output.len();
+    }
+}
+
+fn captured_output(output: Vec<u8>, code: u8) -> Result<(String, u8), &'static str> {
+    finish_capture(output, code, false)
+}
+
+fn finish_capture(
+    mut output: Vec<u8>,
+    code: u8,
+    dropped_nul: bool,
+) -> Result<(String, u8), &'static str> {
     // On static musl the standard slice search wins for large pipe captures.
     #[cfg(target_os = "macos")]
     let contains_nul = memchr::memchr(0, &output).is_some();
     #[cfg(not(target_os = "macos"))]
     let contains_nul = output.contains(&0);
-    if contains_nul {
+    if contains_nul || dropped_nul {
         diagnostic!("warning: command substitution: ignored null byte in input");
+    }
+    if contains_nul {
         output.retain(|&b| b != 0);
     }
     while output.last() == Some(&b'\n') {
@@ -1406,7 +1476,7 @@ fn foreground_output() -> bool {
             }
         }
         libc::S_IFCHR => {
-            if unsafe { libc::tcgetpgrp(1) == libc::getpgrp() } {
+            if unsafe { crate::sys::tcgetpgrp(1) == crate::sys::getpgrp() } {
                 return true;
             }
             let mut null = unsafe { std::mem::zeroed::<libc::stat>() };
@@ -1475,7 +1545,7 @@ pub(crate) fn launch_list(
 ) -> Flow {
     let _interrupt = crate::traps::ForegroundInterrupt::new(session, !background);
     let mut launch = session.jobs.launch(background, false);
-    let pid = match session.fork_shell() {
+    let pid = match session.fork_shell_then(|session| launch.child(&mut session.traps)) {
         Ok(pid) => pid,
         Err(e) => {
             diagnostic!("fork: {e}");
@@ -1483,7 +1553,6 @@ pub(crate) fn launch_list(
         }
     };
     if pid == 0 {
-        launch.child(&mut session.traps);
         if background && launch.group.is_none() && (session.posix || !session.stdin_redirected) {
             let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) };
             if fd < 0 || unsafe { libc::dup2(fd, 0) } < 0 {

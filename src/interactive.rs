@@ -15,7 +15,7 @@ pub(crate) fn terminal_size(fd: std::os::fd::RawFd) -> Option<(u16, u16)> {
 pub(super) fn terminal_read(buf: &mut [u8], raw: bool, terminal: bool) -> io::Result<usize> {
     unsafe {
         let mut blocked = std::mem::zeroed();
-        libc::sigfillset(&mut blocked);
+        crate::sys::sigfillset(&mut blocked);
         let original = traps::SignalMask::block(&blocked)?;
         if INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
             || traps::input_interrupted()
@@ -27,7 +27,8 @@ pub(super) fn terminal_read(buf: &mut [u8], raw: bool, terminal: bool) -> io::Re
         libc::FD_ZERO(&mut read_set);
         libc::FD_SET(0, &mut read_set);
         let timeout = input_timeout();
-        let selected = libc::pselect(
+        // One symbol serves both terminal waits. See sys.rs for the launch cost.
+        let selected = traps::pselect_input(
             1,
             &mut read_set,
             std::ptr::null_mut(),
@@ -285,7 +286,7 @@ pub(super) fn interactive_loop(
                 source.clear();
                 paste_offset = paste.len();
                 if traps::pending().is_none() && session.traps.catches(libc::SIGINT) {
-                    unsafe { libc::raise(libc::SIGINT) };
+                    unsafe { crate::sys::raise(libc::SIGINT) };
                 }
                 if traps::pending().is_none() {
                     status = 130;

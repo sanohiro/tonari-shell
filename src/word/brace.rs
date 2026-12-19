@@ -180,6 +180,29 @@ fn parameter_names(parts: Vec<Part>) -> Vec<Part> {
 
 const MAX_WORDS: u64 = 1 << 20;
 const MAX_BYTES: usize = 64 << 20;
+const MAX_HELD_PARTS: usize = 1 << 22;
+
+// The text a copy of the word duplicates, beyond the parts themselves:
+// literals, names and range spellings.
+fn text_bytes(parts: &[Part]) -> usize {
+    parts
+        .iter()
+        .map(|part| match part {
+            Part::Text(text)
+            | Part::Pattern(text)
+            | Part::Tilde(text)
+            | Part::Unquoted(text)
+            | Part::BadSubstitution(text)
+            | Part::PrefixNames { prefix: text, .. } => text.len(),
+            Part::Parameter { name, .. } | Part::BraceParameter(name) => name.len(),
+            Part::Range(range) => range.spelling.len(),
+            Part::Elements { values, .. } | Part::ModifiedElements { values, .. } => {
+                values.iter().map(String::len).sum()
+            }
+            _ => 0,
+        })
+        .sum()
+}
 
 // Count alternatives with sums and adjacent expansions with products. An
 // unmatched opening brace leaves its commas literal, but ranges still expand.
@@ -495,10 +518,27 @@ pub fn append_fields(
         return Ok(());
     }
     let mut pending = Vec::new();
+    // The word as written is not a copy: a single wide list stays within the
+    // word limit however many parts it has.
+    let limit = MAX_HELD_PARTS.saturating_add(parts.len());
+    let text_limit = MAX_BYTES.saturating_add(text_bytes(&parts));
     let mut word = Some(parts);
     let mut bytes = 0usize;
+    // Each open choice keeps its own copy of the word, so nested alternatives
+    // hold a number of parts that grows with the square of their depth.
+    let (mut held, mut held_text) = (0usize, 0usize);
     loop {
         if let Some(mut parts) = word.take() {
+            held = held.saturating_add(parts.len());
+            if held > limit {
+                return Err("brace expansion nested too deeply".into());
+            }
+            let length = parts.len();
+            let text = text_bytes(&parts);
+            held_text = held_text.saturating_add(text);
+            if held_text > text_limit {
+                return Err("brace expansion exceeds byte limit".into());
+            }
             match choice(&parts) {
                 Some(Choice::Range(index)) => {
                     pending.push((parts, Siblings::Range { index, next: 0 }))
@@ -533,6 +573,8 @@ pub fn append_fields(
                     if bytes > MAX_BYTES {
                         return Err("brace expansion exceeds byte limit".into());
                     }
+                    held -= length;
+                    held_text -= text;
                 }
             }
         }
@@ -543,7 +585,10 @@ pub fn append_fields(
             Some(next) if !next.is_empty() => word = Some(next),
             Some(_) => {}
             None => {
-                pending.pop();
+                if let Some((parts, _)) = pending.pop() {
+                    held -= parts.len();
+                    held_text -= text_bytes(&parts);
+                }
             }
         }
     }

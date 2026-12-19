@@ -1324,6 +1324,8 @@ fn scan_subscript<'a>(
 }
 
 fn arithmetic_source(chars: &mut Chars<'_>) -> Result<String, Error> {
+    // A nested `$((` re-enters through dollar without passing another check.
+    super::check_expansion_stack()?;
     let source = chars.as_str();
     let mut depth = 0usize;
     while let Some(c) = chars.next() {
