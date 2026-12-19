@@ -15,7 +15,7 @@ class ReleaseSizeTests(unittest.TestCase):
     def test_package_limits_inclusive(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "bash"
-            for system, limit in (("Darwin", 2_500_000), ("Linux", 3_000_000)):
+            for system, limit in (("Darwin", 3_000_000), ("Linux", 4_000_000)):
                 for size in (limit - 1, limit, limit + 1):
                     with self.subTest(system=system, size=size):
                         with binary.open("wb") as output:

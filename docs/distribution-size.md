@@ -6,7 +6,7 @@
 
 ## Next native Linux size investigation (v0.2.4 baseline, 2026-12-06)
 
-Start with Linux amd64. The executable in the published deb is **2,823,768 B**. Recovering **123,768 B** would bring it back to the **2,700,000 B** maintenance guideline. Both Linux architectures have a **3,000,000 B** hard limit before compression. The amd64 package has 176,232 B of headroom, and arm64 has 231,016 B. [Six published releases and package boundary tests](benchmarks.md#published-size-gap)
+The limits below are those of 2026-12-06; they were raised on 2026-12-19 ([AGENTS.md](../AGENTS.md)). Start with Linux amd64. The executable in the published deb is **2,823,768 B**. Recovering **123,768 B** would bring it back to the **2,700,000 B** maintenance guideline. Both Linux architectures have a **3,000,000 B** hard limit before compression. The amd64 package has 176,232 B of headroom, and arm64 has 231,016 B. [Six published releases and package boundary tests](benchmarks.md#published-size-gap)
 
 For the same source, the M1 cross-build and the native Linux benchmark build differed by about 209 kB. Run the next comparison on a native x86-64 Linux host (packaging CI uses `ubuntu-24.04`). On the same machine, build the baseline and the candidate with the generic CPU setting used for the deb and fresh PGO training for each build. Run these commands in each checkout to record whole-file and `.text` bytes. [Package build configuration](../.github/workflows/packages.yml)
 

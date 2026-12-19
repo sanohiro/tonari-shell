@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-12-19 · Raised size limits / 配布サイズ上限の引き上げ
+
+The owner raised the size limits on 2026-12-19, because speed has priority over size. The Linux x86-64 executable of [PR #116](https://github.com/sanohiro/tonari-shell/actions/runs/50417410903) was 2,983,480 B, 16,520 B under the 3,000,000 B hard limit, and the macOS arm64 release was 2,199,424 B. Both were above their guidelines, so every PR carried the size advisory.
+
+| Native release (bytes) | Hard limit | Guideline | Next target |
+|---|---:|---:|---:|
+| macOS arm64 | 2,500,000 → 3,000,000 | 2,000,000 → 2,500,000 | 1,900,000 → 2,200,000 |
+| Linux x86-64 | 3,000,000 → 4,000,000 | 2,700,000 → 3,300,000 | 2,500,000 → 3,000,000 |
+| Linux arm64 | 3,000,000 → 4,000,000 | — | — |
+
+The file keeps growing: Linux x86-64 was 2,823,768 B in v0.2.4, so it gained 159,712 B in five releases. Removing repeated source would not offset that. In a host `cargo build --release` based on 3749f069, with symbols, 0.7% of code lines sat in a repeated run of six or more lines, and Tonari's own generic functions compiled for more than one type held about 26 kB beyond their largest copy. Most bytes are large functions that inline their callees for speed, such as `editor::line` at 85 kB. The PR size report still shows each change, and the advisory returns when a file passes its new guideline.
+
+速度をサイズより優先するため、2026-12-19 に所有者の判断で上限を引き上げた。[PR #116](https://github.com/sanohiro/tonari-shell/actions/runs/50417410903) の Linux x86-64 は 2,983,480 B で、絶対上限 3,000,000 B まで 16,520 B だった。macOS arm64 のリリースは 2,199,424 B だった。どちらも維持目安を超えていて、すべての PR にサイズの注意が出ていた。新旧の値は上の表のとおり。
+
+ファイルは増え続けている。Linux x86-64 は v0.2.4 で 2,823,768 B だったので、5 回のリリースで 159,712 B 増えた。ソースの重複を除いてもこの増加は埋まらない。3749f069 を基にシンボル付きで `cargo build --release` した版では、6 行以上の同じ並びに含まれるコード行は 0.7% で、複数の型でコンパイルされた Tonari 自身の汎用関数が最大の複製を超えて占めるのは約 26 kB だった。大半は、速度のために呼び出し先を展開した大きな関数で、`editor::line` は 85 kB ある。PR のサイズ報告は引き続き変更ごとの増減を示し、新しい目安を超えると注意が再び出る。
+
 ## 2026-12-19 · History fixture lifetime / 履歴テストの書き込み完了
 
 [macOS arm64 CI](https://github.com/sanohiro/tonari-shell/actions/runs/50323766821)
