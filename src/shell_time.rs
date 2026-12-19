@@ -256,7 +256,7 @@ pub(crate) fn valid_locale(name: &str) -> bool {
     }
 }
 
-pub(crate) fn format(session: &Session, format: &str, seconds: libc::time_t) -> String {
+pub(crate) fn format(session: &Session, format: &str, seconds: i64) -> String {
     try_format(session, format, seconds).unwrap_or_default()
 }
 

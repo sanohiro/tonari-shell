@@ -882,10 +882,14 @@ mod tests {
             "hi there"
         );
         assert!(matches!(parse("cat <<END\nsome\n"), Err(Error::HereDoc(_))));
+        // The final read warns about the missing delimiter. Hold the warning
+        // here instead of writing it to the test's stderr.
+        let warnings = ReadWarnings::begin();
         let Command::Pipeline(pipeline) = parse_final("cat <<END\nsome").unwrap().remove(0).command
         else {
             panic!()
         };
+        assert!(warnings.pending());
         assert_eq!(pipeline[0].redirects[0].word.as_literal(), Some("some\n"));
     }
 

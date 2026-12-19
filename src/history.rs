@@ -763,7 +763,7 @@ impl Read for PrefixReader<'_> {
 pub(crate) struct Entries {
     lines: LocalLines,
     erase_counts: Option<foldhash::HashMap<u64, usize>>,
-    timestamps: HistoryWindow<libc::time_t>,
+    timestamps: HistoryWindow<i64>,
     base: usize,
     // Absolute event numbers need the count outside the saved window.
     // Ordinary recall only uses indices within the window.

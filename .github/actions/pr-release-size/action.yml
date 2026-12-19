@@ -16,10 +16,9 @@ runs:
           Linux/X64) target=x86_64-unknown-linux-musl ;;
           *) echo "Unsupported shipping runner: $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
         esac
+        toolchain_of() { sed -n 's/^ *toolchain=//p' "$1/tools/build-release.sh"; }
         build() (
           cd "$1"
-          toolchain=$(sed -n 's/^ *toolchain=//p' tools/build-release.sh)
-          rustup toolchain install "$toolchain" --profile minimal --component rust-src --component llvm-tools-preview --target "$target"
           # Compare the generic amd64 executable installed by the Debian package.
           binary=$(TONARI_AMD64_BASELINE=generic tools/build-release.sh)
           mkdir -p "$RUNNER_TEMP/shell-$2"
@@ -29,7 +28,23 @@ runs:
         # the merge checkout so a PR's flags cannot affect the reference build.
         base="$RUNNER_TEMP/pr-size-base"
         mv .pr-base "$base"
-        build "$base" previous
-        build . current
+        for tree in "$base" .; do
+          rustup toolchain install "$(toolchain_of "$tree")" --profile minimal --component rust-src --component llvm-tools-preview --target "$target"
+        done
+        # Both builds stay on this machine, so its compiler and training host
+        # are the same for each. They run at the same time in their own trees.
+        build "$base" previous > "$RUNNER_TEMP/build-previous.log" 2>&1 &
+        previous=$!
+        build . current > "$RUNNER_TEMP/build-current.log" 2>&1 &
+        current=$!
+        failed=0
+        wait "$previous" || failed=1
+        wait "$current" || failed=1
+        for side in previous current; do
+          echo "::group::Build $side"
+          cat "$RUNNER_TEMP/build-$side.log"
+          echo "::endgroup::"
+        done
+        [[ $failed == 0 ]]
         python3 tools/ci/release-size.py report "$RUNNER_TEMP/shell-previous/tonari" "$RUNNER_TEMP/shell-current/tonari" \
           --base-sha "$(git -C "$base" rev-parse HEAD)" --merge-sha "$(git rev-parse HEAD)" --summary "$GITHUB_STEP_SUMMARY"

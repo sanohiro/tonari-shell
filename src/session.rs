@@ -993,7 +993,7 @@ pub struct Session {
     dir_stack: Vec<String>,
     visits: Option<Rc<DirectoryVisits>>,
     shell_pid: ShellPid,
-    pub(crate) started_at: libc::time_t,
+    pub(crate) started_at: i64,
     pub interactive: bool,
     pub(crate) interactive_invocation: bool,
     pub login: bool,
