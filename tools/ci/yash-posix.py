@@ -249,6 +249,8 @@ def main():
     parser.add_argument("--memory", action="store_true", help="prepare the controller to emit per-case native wait4 ru_maxrss in .trs reports")
     parser.add_argument("--require-bash-passes", action="store_true", help="fail when any Bash pass is missing in Tonari")
     parser.add_argument("--inventory", type=Path, help="published case table for validating each shell's coverage")
+    parser.add_argument("--skip-bash-without-passes", action="store_true",
+                        help="do not run Bash on fixtures where the inventory records no Bash pass")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--shard", default="0/1")
     parser.add_argument("--fixture", action="append", default=[])
@@ -266,11 +268,16 @@ def main():
         parser.error("invalid shard or run count")
     sources = fixtures(root)
     expected = {}
+    bash_passes = set()
+    if args.skip_bash_without_passes and not args.inventory:
+        parser.error("--skip-bash-without-passes needs --inventory")
     if args.inventory:
         with gzip.open(args.inventory, "rt", newline="") as stream:
             for record in csv.DictReader(stream, delimiter="\t"):
                 fixture, line, _ = record["upstream case"].split(":", 2)
                 expected.setdefault(fixture, set()).add(line)
+                if record["bash"] == "OK[PASSED]":
+                    bash_passes.add(fixture)
         if set(expected) != set(sources):
             raise ValueError("fixture files differ from the pinned case inventory")
     if set(args.fixture) - set(sources):
@@ -294,11 +301,15 @@ def main():
         for number, fixture in enumerate(sources):
             for trial in range(args.runs):
                 labels = list(shells)
+                # Without a Bash pass the fixture cannot require one of Tonari.
+                # Job-control fixtures there wait out the timeout for each case.
+                if args.skip_bash_without_passes and fixture not in bash_passes:
+                    labels.remove("bash")
                 offset = (trial + number) % len(labels)
                 for label in labels[offset:] + labels[:offset]:
                     subject.unlink(missing_ok=True)
                     subject.symlink_to(shells[label])
-                    keep = label == "bash" and trial == 0
+                    keep = label == ("bash" if "bash" in labels else "tonari") and trial == 0
                     before = set(tests.glob("tmp.*")) if keep else set()
                     argv_dir = tests / ".yash-argv"
                     if keep:
@@ -361,6 +372,7 @@ def main():
             print(f"{fixture} {len(obs)} cases", flush=True)
     for label in shells:
         dest = out / label
+        dest.mkdir(exist_ok=True)
         logs = sorted(dest.glob("*.trs"))
         with (dest / "summary.log").open("wb") as handle:
             subprocess.run(["/bin/sh", tests / "summarize.sh", *logs], cwd=tests, stdout=handle, check=True)

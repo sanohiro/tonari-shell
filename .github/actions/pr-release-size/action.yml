@@ -1,16 +1,24 @@
 name: Compare native shipping sizes
 description: Build the target branch and the proposed merge with their own release recipes.
+inputs:
+  side:
+    description: Build "previous" (the target branch), "current" (the proposed merge) or "both" and compare them.
+    default: both
 runs:
   using: composite
   steps:
-    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+    - if: inputs.side != 'current'
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       with:
         ref: ${{ github.event.pull_request.base.sha || github.event.inputs.base }}
         path: .pr-base
         persist-credentials: false
     - shell: bash
+      env:
+        SIDE: ${{ inputs.side }}
       run: |
         set -euo pipefail
+        case $SIDE in both|previous|current) ;; *) echo "Unknown side: $SIDE" >&2; exit 1 ;; esac
         case "$RUNNER_OS/$RUNNER_ARCH" in
           macOS/ARM64) target=aarch64-apple-darwin ;;
           Linux/X64) target=x86_64-unknown-linux-musl ;;
@@ -28,8 +36,14 @@ runs:
         # Cargo reads ancestor .cargo/config.toml files. Build the target outside
         # the merge checkout so a PR's flags cannot affect the reference build.
         base="$RUNNER_TEMP/pr-size-base"
-        mv .pr-base "$base"
-        build "$base" previous
-        build . current
-        python3 tools/ci/release-size.py report "$RUNNER_TEMP/shell-previous/tonari" "$RUNNER_TEMP/shell-current/tonari" \
-          --base-sha "$(git -C "$base" rev-parse HEAD)" --merge-sha "$(git rev-parse HEAD)" --summary "$GITHUB_STEP_SUMMARY"
+        if [[ $SIDE != current ]]; then
+          mv .pr-base "$base"
+          build "$base" previous
+        fi
+        if [[ $SIDE != previous ]]; then
+          build . current
+        fi
+        if [[ $SIDE == both ]]; then
+          python3 tools/ci/release-size.py report "$RUNNER_TEMP/shell-previous/tonari" "$RUNNER_TEMP/shell-current/tonari" \
+            --base-sha "$(git -C "$base" rev-parse HEAD)" --merge-sha "$(git rev-parse HEAD)" --summary "$GITHUB_STEP_SUMMARY"
+        fi

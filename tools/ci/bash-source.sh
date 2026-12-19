@@ -21,7 +21,12 @@ build_reference_bash() (
   shasum -a 256 -c "$manifest"
   for patchfile in bash53-???; do patch -s -d bash-5.3 -p0 < "$patchfile"; done
   cd bash-5.3
-  ./configure --without-bash-malloc --disable-nls
-  make -s -j"$(getconf _NPROCESSORS_ONLN)"
+  # GNU Bash's own compiler warnings are not ours to fix. Keep them in a log
+  # and show its end only when the build fails.
+  if ! { ./configure --without-bash-malloc --disable-nls &&
+    make -s -j"$(getconf _NPROCESSORS_ONLN)"; } > ../build.log 2>&1; then
+    tail -n 60 ../build.log >&2
+    exit 1
+  fi
   ./bash --version
 )

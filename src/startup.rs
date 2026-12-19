@@ -65,7 +65,7 @@ impl Environment {
             while !(*entry).is_null() {
                 let raw = *entry;
                 entry = entry.add(1);
-                if !matches!(*raw as u8, b'B' | b'P' | b'S' | b'I' | b'i') {
+                if !matches!(*raw.cast::<u8>(), b'B' | b'P' | b'S' | b'I' | b'i') {
                     continue;
                 }
                 let bytes = CStr::from_ptr(raw).to_bytes();

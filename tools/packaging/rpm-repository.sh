@@ -16,7 +16,9 @@ gpg --batch --armor --export "$key" > "$root/tonari.asc"
 rpm --dbpath "$work/keys" --import "$root/tonari.asc"
 for package in "$@"; do
     if [[ $mode == sign ]]; then
-        rpmsign --define "_gpg_name $key" --define "__gpg /usr/bin/gpg" \
+        # rpmsign looks up a terminal for GPG only when GPG_TTY is unset, and
+        # warns without one. Signing runs in batch mode and needs none.
+        GPG_TTY=${GPG_TTY-} rpmsign --define "_gpg_name $key" --define "__gpg /usr/bin/gpg" \
             --define "_gpg_digest_algo sha256" --addsign "$package"
     fi
     LC_ALL=C rpmkeys --dbpath "$work/keys" --checksig --verbose "$package" | grep -E 'Signature.*: OK$'
