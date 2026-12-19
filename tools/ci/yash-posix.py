@@ -276,7 +276,8 @@ def main():
             for record in csv.DictReader(stream, delimiter="\t"):
                 fixture, line, _ = record["upstream case"].split(":", 2)
                 expected.setdefault(fixture, set()).add(line)
-                if record["bash"] == "OK[PASSED]":
+                # A repeated measurement joins differing verdicts with "|".
+                if args.skip_bash_without_passes and "OK[PASSED]" in record["bash"].split("|"):
                     bash_passes.add(fixture)
         if set(expected) != set(sources):
             raise ValueError("fixture files differ from the pinned case inventory")
