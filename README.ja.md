@@ -21,6 +21,18 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 **多くのツールで Bash 用の設定をそのまま使えます。** たとえば [nvm、bash-completion、Starship](docs/guide.ja.md#starship) は、ツール側で Tonari に個別対応する必要がありません。
 
+### macOS で Homebrew を使っている場合
+
+`~/.bashrc` で Homebrew 版 Bash をパスで判定していると、Tonari ではその条件が偽になります。バージョンで判定してください。Tonari は Bash 5.2 として通り、macOS 標準の Bash 3.2 は対象外のままです。
+
+```diff
+-if [[ $BASH -ef /opt/homebrew/bin/bash ]]; then
++if (( BASH_VERSINFO[0] > 4 ||
++      (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+```
+
+パスの判定を残す場合は、`if` の中のコマンドを [`~/.config/tonari/rc`](docs/guide.ja.md#settings) にも書きます。
+
 ## インストールして試す
 
 [macOS](docs/install.ja.md#macos) · [Debian / Ubuntu / WSL2](docs/install.ja.md#apt) · [Fedora / openSUSE](docs/install.ja.md#rpm) · [ソースから](docs/install.ja.md#source)
