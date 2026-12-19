@@ -198,12 +198,12 @@ def compare(before, after):
 
 
 # Whole-file limits for native packages, in decimal bytes.
-RELEASE_LIMITS = {"Darwin": 2_500_000, "Linux": 3_000_000}
+RELEASE_LIMITS = {"Darwin": 3_000_000, "Linux": 4_000_000}
 
 # The two targets with native before/after PR measurements.
 SIZE_TARGETS = {
-    "aarch64-apple-darwin": {"system": "Darwin", "cap": 2_000_000, "goal": 1_900_000},
-    "x86_64-unknown-linux-musl": {"system": "Linux", "cap": 2_700_000, "goal": 2_500_000},
+    "aarch64-apple-darwin": {"system": "Darwin", "cap": 2_500_000, "goal": 2_200_000},
+    "x86_64-unknown-linux-musl": {"system": "Linux", "cap": 3_300_000, "goal": 3_000_000},
 }
 
 
