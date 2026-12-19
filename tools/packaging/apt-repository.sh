@@ -9,7 +9,7 @@ mkdir -p "$dist"
 for arch in amd64 arm64; do
     index="$dist/main/binary-$arch"
     mkdir -p "$index"
-    dpkg-scanpackages --multiversion --arch "$arch" pool /dev/null > "$index/Packages"
+    dpkg-scanpackages --multiversion --arch "$arch" pool > "$index/Packages"
     gzip -n -9 -c "$index/Packages" > "$index/Packages.gz"
 done
 # Keep temporary output outside dists/stable so Release does not index itself.
