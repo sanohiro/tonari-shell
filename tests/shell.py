@@ -266,14 +266,14 @@ z=$(printf 'a\\0b'); echo "$z" """)
             proc.returncode = 0
         self.assertIn(b"brace expansion exceeds byte limit", stderr)
         self.assertLess(usage.ru_maxrss, 2 * limit)
-        # INT_MAX is out of range for a width in GNU Bash as well.
-        for shell in (BASH, TONARI) if bash_version() >= (5, 3) else (TONARI,):
+        # INT_MAX is out of range for a width in GNU Bash as well, on macOS. On
+        # glibc, Bash can build the 2 GiB field.
+        compare = bash_version() >= (5, 3) and sys.platform == "darwin"
+        for shell in (BASH, TONARI) if compare else (TONARI,):
             with self.subTest(shell=shell):
                 proc = self.command(shell, """printf -v v '%2147483647s' 1; echo "$? ${#v}"
 printf -v w '%*s' 2147483647 1; echo "$?"; printf '%5s|%-*s|%.2s\\n' a 3 b cde""")
-                # Bash on glibc can build the 2 GiB field; macOS libc refuses it.
-                if shell == TONARI or sys.platform == "darwin":
-                    self.assertEqual(proc.stdout, b"1 0\n1\n    a|b  |cd\n")
+                self.assertEqual(proc.stdout, b"1 0\n1\n    a|b  |cd\n")
                 # A precision of that size selects the whole argument.
                 proc = self.command(shell, "printf '%.*s|%.2147483647s|%.2147483647q|' 2147483647 abc def ghi; echo $?; "
                                     "printf -v v '%*s' -2147483647 1; echo $?")
