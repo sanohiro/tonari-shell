@@ -7,15 +7,15 @@ In `PreparedCommand::literal_builtin`, classify the spelling of literal
 checks export state, references and variable attributes at each write.
 Keep the input offset check for other consumers and file edits. The direct
 top-level dispatch retains arithmetic status and substitution cleanup.
-Verify with `tests/shell.py -k raw_read_fields -k loop_read`.
+Verify with `python3 tests/shell.py "$T" -k raw_read_fields -k loop_read`.
 
 In `Matcher::matches_session` and `matches`, a simple `?` pattern with
 an ASCII subject prefix can reject a longer value without allocating a
 C string. Compiling that distinction once avoids scanning a long pattern
 for each short subject. The trial at `bdb8d90` scanned every time, which
 made the inverse workload slower. Keep the locale-aware fallback when
-the relevant bytes include non-ASCII text. Test `-k question_pattern_width`
-and `-k fixed_question_case`. See [measurements](benchmarks.md#linux-records).
+the relevant bytes include non-ASCII text. Test with
+`python3 tests/shell.py "$T" -k question_pattern_width -k fixed_question_case`. See [measurements](benchmarks.md#linux-records).
 
 リテラルの `read -r` では代入先の名前の種類を初回に判定する。変数の
 参照先、属性、export 状態は毎回確認し、他の読み手やファイルの変更を
