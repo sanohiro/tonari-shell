@@ -8,12 +8,35 @@ Tonari is a fast, lightweight Bash-compatible shell written in Rust. Use it as y
 
 I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the simplicity of Bash and fish-style completion without extra configuration.
 
+![Starship in Tonari shows an inline suggestion for ls src/ and the selection after two Tabs](docs/media/tonari.png)
+
+[Login, completion and history (MP4)](docs/media/vanilla.mp4) · [Starship (MP4)](docs/media/starship.mp4) · [Speed comparison (MP4)](docs/media/speed.mp4)
+
+## 1.0.0 preview
+
+With startup files disabled, Tonari reached the first login prompt in **0.931 ms** and Bash in **1.144 ms** on this WSL2 machine. The charts below measure separate processes running `true` or a shell loop, including launch and exit.
+
+[![Six shells launching and exiting, then five running 10,000 increments. Tonari took 0.902 ms and 3.104 ms respectively.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+
+[Measurements, versions and commands](docs/benchmarks.md#readme-preview) · [More benchmarks](#speed)
+
 ## Built-in fish-style completion and history search
 
 - **Suggestions as you type** — Type `cd Pr` where `Projects/` exists. Even with empty history, Tonari shows `ojects/` in dim text. Press → to accept the suggestion or Alt-F for just the next argument.
 - **Short paths** — Type `cat s/b/c/ker` and press Tab to complete a path like `cat src/backend/cuda/kernel.cu` in one step.
 - **Filter completions** — Press Tab to list matches, Tab again to select, [Ctrl-S to filter or Esc to cancel](docs/guide.md#completion).
 - **Search across sessions** — Press Ctrl-R, then Tab and type `ssh 15432` to find both terms in either order.
+
+![Accept a directory, expand a short path and search saved commands](docs/media/vanilla.gif)
+
+Keystrokes are paced for readability. The timings come from separate runs.
+
+<details>
+<summary>Replay the Starship demo</summary>
+
+![Filter 47 source entries to two matches and select the directory](docs/media/starship.gif)
+
+</details>
 
 ## A login shell for your Bash setup
 

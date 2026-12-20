@@ -1,5 +1,22 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · README demo / README のデモ
+
+On WSL2, `ls src/` in a 72-column PTY showed a dim suggestion. Tab
+replaced it with a list and a second Tab selected the first entry.
+The README pairs these two states. Replay with Starship 1.28.1 via
+`eval "$(starship init bash)"`, then Ctrl-S and `session` to narrow
+the list. Login prompt latency and a short command through exit cover
+different work. Keep their [measurements](benchmarks.md#readme-preview)
+separate when refreshing the clips.
+
+WSL2 の72桁の PTY で `ls src/` と打つと薄い候補が出て、Tab で一覧に
+切り替わり、もう一度 Tab で先頭を選択した。README では入力時と選択時を
+上下に並べた。Starship 1.28.1 を `eval "$(starship init bash)"` で読み込み、
+同じ操作の後に Ctrl-S、`session` で絞り込みも確認できる。ログイン時の
+初回表示と短いコマンドの終了までは処理が違うので、動画を更新する際も
+[計測結果](benchmarks.md#readme-preview)を区別する。
+
 <a id="darwin-small-blocks"></a>
 ## 2026-12-20 · Small blocks on macOS / macOS の小さなメモリブロック
 
