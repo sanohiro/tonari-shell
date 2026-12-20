@@ -28,7 +28,9 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ### 普段の操作
 
-**ログインシェルの起動から、ファイル名を補完して `echo` の結果が出るまで1.18ミリ秒。** パスを途中まで入力し、Tab で1,000ファイルから1件を選んで実行しました。表は Linux x86-64（WSL2）でキー入力の間に待ち時間を入れずに測った中央値です。動画では操作を追えるように入力を遅くしています。
+#### Linux (x86-64, WSL2)
+
+**ログインシェルの起動から、ファイル名を補完して `echo` の結果が出るまで1.18ミリ秒。** パスを途中まで入力し、Tab で1,000ファイルから1件を選んで実行しました。表はキー入力の間に待ち時間を入れずに測った中央値です。動画では操作を追えるように入力を遅くしています。
 
 | 結果が表示されるまでの時間 | Tonari | Bash |
 |---|---:|---:|
@@ -39,7 +41,19 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 PATH 上のコマンド名1万件の補完は **Bash の約7.2倍** の速さです。履歴10万件を読み込んだ状態では、`q` の入力から最も古い履歴が候補として表示されるまで **0.221 ms** でした。
 
-### スクリプトの実行
+#### macOS (Apple M1)
+
+以下は Apple M1 での過去の測定結果です。
+
+| 操作（中央値） | Tonari | GNU Bash 5.3.20 |
+|---|---:|---:|
+| [ログインからプロンプト表示まで（bash-completion あり）](docs/benchmarks.md#scalar-memory-20261216) | **32.8 ms** | 57.7 ms |
+| [Tab から候補 8 件目の表示まで（シンボリックリンク 4,000 件）](docs/benchmarks.md#completion-grid) | **2.68 ms** | 38.11 ms |
+| [nvm を読み込んで起動し、`node --version` を実行](docs/benchmarks.md#expansion-command-review) | **204 ms** | 259 ms |
+
+起動済みのシェルを比較した別の試験でも、[全25項目](docs/benchmarks.md#idle-memory-20261216)で Tonari の初回実行時間の中央値が Bash を下回りました。
+
+### スクリプトの実行（Linux）
 
 **Tonari プロジェクトのスクリプト試験では、Linux で測った125件すべてで Bash を上回りました。** うち109件は Bash の半分以下の時間で完了しました。グラフは [hyperfine](https://github.com/sharkdp/hyperfine) で別途測った2つの例です。
 
@@ -52,7 +66,7 @@ PATH 上のコマンド名1万件の補完は **Bash の約7.2倍** の速さで
 
 </details>
 
-### 公開ベンチマーク
+### 公開ベンチマーク（Linux）
 
 各シェルに対して Tonari が何倍の速さで処理したかを示します。5シェルで共通に実行できた項目ごとに倍率を求め、その中央値を取りました。**1.00倍はほぼ同速です。**
 
@@ -64,7 +78,7 @@ PATH 上のコマンド名1万件の補完は **Bash の約7.2倍** の速さで
 
 ShellBench は毎秒の処理回数、Koala はテキスト処理のパイプライン、UnixBench はシェルスクリプトの1・2・4・8並列実行を測りました。ほかのシェルが速い処理もあります。例えば `cut` の出力を30回取り込む処理は、ksh93 が19.52 ms、Tonari が22.81 ms でした。
 
-[Linux の測定結果・バージョン・再現手順](docs/benchmarks.md#preview-five) · [macOS の測定結果](#速度)
+[Linux の測定結果・バージョン・再現手順](docs/benchmarks.md#preview-five)
 
 ## fish 風の補完と履歴検索
 
@@ -117,16 +131,6 @@ Bash の構文と動作を Rust で一から実装しました。[CI](.github/wo
 | brainbash | Bash 製の Brainfuck 処理系 | 無改変で `A` を出力 |
 
 [テスト全体の結果](docs/compatibility.md#external-results) · [Bash との違い](docs/compatibility.md#intentional-differences)
-
-## 速度
-
-Apple M1 で起動済みのシェルを比較すると、[測定した 25 項目](docs/benchmarks.md#idle-memory-20261216)すべてで初回実行時間の中央値が Bash を下回りました。
-
-| 操作（Apple M1、macOS での中央値） | Tonari | GNU Bash 5.3.20 |
-|---|---:|---:|
-| [ログインからプロンプト表示まで（bash-completion あり）](docs/benchmarks.md#scalar-memory-20261216) | 32.8 ms | 57.7 ms |
-| [Tab から候補 8 件目の表示まで（シンボリックリンク 4,000 件）](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
-| [nvm を読み込んで起動し、`node --version` を実行](docs/benchmarks.md#expansion-command-review) | 204 ms | 259 ms |
 
 ## メモリ使用量
 
