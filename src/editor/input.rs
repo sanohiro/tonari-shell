@@ -37,6 +37,18 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
+    // The accepted line is the last frame. Emit the paste reset in that
+    // write, leaving Drop responsible for errors and all other exits.
+    pub(super) fn submit(&mut self, frame: &mut String) -> io::Result<()> {
+        frame.push_str("\r\n");
+        if self.bracketed_paste {
+            frame.push_str("\x1b[?2004l");
+        }
+        io::stderr().write_all(frame.as_bytes())?;
+        self.bracketed_paste = false;
+        Ok(())
+    }
+
     pub(super) fn enter(session: &Session) -> io::Result<Self> {
         watch_resize();
         let bracketed = session.bindings.paste();

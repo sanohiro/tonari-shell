@@ -23,7 +23,7 @@ pub(crate) struct PreparedCommand {
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
     refresh: std::ops::Range<usize>,
-    line_sizes: Option<Box<crate::session::LineSizes>>,
+    pub(super) line_sizes: Option<Box<crate::session::LineSizes>>,
 }
 
 // Compare long unchanged fields a block at a time. A bytewise libc
@@ -213,7 +213,15 @@ impl PreparedCommand {
             )
             .ok()?
         };
+        // Literal target spellings never change. Only cache their syntax and
+        // predicted byte counts. Values, attributes and IFS remain live.
+        let line_sizes = (name == "read"
+            && redirects.is_empty()
+            && matches!(&words[1..], [flag, targets @ ..] if flag == "-r"
+                && !targets.is_empty() && targets.iter().all(|s| crate::word::is_identifier(s))))
+        .then(Box::default);
         Some(Box::new(Self {
+            line_sizes,
             read_redirect_word: expands_read_redirect(raw_redirects),
             literal_has_keywords: has_keywords,
             literal_has_braces,
@@ -344,24 +352,17 @@ impl PreparedCommand {
             })));
         }
         let selected = selected?;
-        // A plain raw read with no callbacks sees the empty IFS only in
-        // the splitter. Keep predictions local to this loop command.
+        // The raw reader can elide a temporary empty IFS for one plain target.
         if matches!(selected, Builtin::Read)
+            && let Some(sizes) = &mut self.line_sizes
             && matches!(self.assignments.as_slice(), [(key, value)] if key == "IFS" && value.is_empty())
-            && self.redirects.is_empty()
+            && self.words.len() == 3
             && !session.interactive
             && !session.traps.active()
-            && let [_, flag, var] = self.words.as_slice()
-            && flag == "-r"
-            // A timeout reference can inspect the temporary IFS binding.
             && !session.is_nameref("TMOUT")
-            && session.plain_read_target(var)
+            && session.plain_read_target(&self.words[2])
         {
-            let flow = session.read_line(
-                &self.words[1..],
-                status,
-                self.line_sizes.get_or_insert_default(),
-            );
+            let flow = session.read_line(&self.words[1..], status, sizes);
             session.remember_literal_argument(&self.words);
             return Some(flow);
         }

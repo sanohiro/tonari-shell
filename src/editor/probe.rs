@@ -43,6 +43,13 @@ impl Worker {
         waiting: &dyn Fn() -> bool,
         lookup: impl FnOnce(&dyn Fn() -> bool) -> Option<T> + Send + 'static,
     ) -> Option<T> {
+        // Let a runnable terminal deliver the next packet before paying for
+        // a speculative directory scan. Explicit acceptance supplies its own
+        // waiting predicate and must ignore keys after the accepting motion.
+        #[cfg(target_os = "linux")]
+        if self == Self::Inline {
+            std::thread::yield_now();
+        }
         if !self.available(deadline, waiting) {
             return None;
         }

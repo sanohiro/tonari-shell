@@ -1936,8 +1936,7 @@ pub fn line(
                 } else {
                     screen.output.clear();
                 }
-                screen.output.push_str("\r\n");
-                io::stderr().write_all(screen.output.as_bytes())?;
+                term.as_mut().unwrap().submit(&mut screen.output)?;
                 text.push('\n');
                 session.editor_queue = std::mem::take(&mut keys.queued);
                 return Ok(Input::Line(text));
@@ -2041,8 +2040,7 @@ pub fn line(
                 } else {
                     screen.output.clear();
                 }
-                screen.output.push_str("\r\n");
-                io::stderr().write_all(screen.output.as_bytes())?;
+                term.as_mut().unwrap().submit(&mut screen.output)?;
                 text.push('\n');
                 session.editor_queue = std::mem::take(&mut keys.queued);
                 return Ok(Input::Line(text));

@@ -1837,6 +1837,21 @@ done < rows
 printf ':%s' "$line"
 """, 0, b"<a><b><c>[x]<longer><last>:partial")
 
+    def test_raw_read_fields_recheck_offsets_and_ifs(self):
+        (self.cwd / "rows").write_bytes(
+            b"a 1\nb 2\nc 3\nd 4\ne: 5\nf:6\ng:7\npartial:8")
+        self.compare(r"""
+while read -r k v; do
+    printf '<%s|%s>' "$k" "$v"
+    if [[ $k == c ]]; then
+        read -r child
+        printf '[%s]' "$child"
+        IFS=:
+    fi
+done < rows
+printf ':%s|%s' "$k" "$v"
+""", 0, b"<a|1><b|2><c|3>[d 4]<e| 5><f|6><g|7>:partial|8")
+
     def test_loop_read_switches_to_pipe_and_rechecks_target(self):
         (self.cwd / "rows").write_bytes(b"a\nb\nc\nx\nlonger\n")
         self.compare(r"""
@@ -15409,6 +15424,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             self.read_until(fd, b"\x1b[?2004h")
             self.assertEqual((self.cwd / "value").read_bytes(), b"mark@noevent")
             (self.cwd / "value").unlink()
+
+    def test_inline_completion_accept_before_queued_enter(self):
+        (self.cwd / "zebrazz").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo z")
+        self.read_until(fd, b"\x1b[2mebrazz\x1b[0m")
+        os.write(fd, b"e\x1b[C\r")
+        self.read_until(fd, b"zebrazz\r\n")
 
     def test_inline_completion_notification_and_split_accept(self):
         (self.cwd / "thing_old").touch()

@@ -1725,8 +1725,9 @@ impl Session {
         here: Option<(i32, &[u8])>,
         status: u8,
         redirect_word: bool,
+        sizes: Option<&mut LineSizes>,
     ) -> crate::Flow {
-        read::run(self, args, here, status, redirect_word, None)
+        read::run(self, args, here, status, redirect_word, sizes, false)
     }
 
     pub(crate) fn read_line(
@@ -1735,7 +1736,7 @@ impl Session {
         status: u8,
         sizes: &mut LineSizes,
     ) -> crate::Flow {
-        read::run(self, args, None, status, false, Some(sizes))
+        read::run(self, args, None, status, false, Some(sizes), true)
     }
 
     pub fn shift(&mut self, args: &[String], stage: bool) -> crate::Flow {
