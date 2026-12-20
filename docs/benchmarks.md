@@ -148,6 +148,68 @@ cut を30回呼び出す処理を各版で交互に実行し、出力と中央�
 先頭4案は変更前の学習データを流用。ksh93 は置換用の子プロセスを省ける。
 Tonari では Bash と同じ親 PID を維持しつつ、起動前の準備を親側へ移した。
 
+<a id="bare-decimal"></a>
+## 2026-12-20 · Decimal printf fields / printf の十進変換
+
+Pengwin 13 WSL2, Ryzen 9 5950X, Linux x86-64 static PIE. Compare
+`4c6592b` (2,986,904 B, same runtime as `d63ce56`) with `74607b4`
+(3,006,072 B), each trained by `sh tools/build-release.sh`. Bash 5.2.37,
+ksh93u+m 1.0.10. Rotate the executables, check output and exit status,
+then take median elapsed ms including startup after two warmups.
+Run the original script cases with 21 samples per shell.
+
+```sh
+PYTHONPATH=tools python3 docs/x64-20261218/run.py "$BEFORE" "$TONARI" "$KSH93" --runs 21 --case korn/fmt --case korn/subst --case continuations/fmt --case loops/format --case loops/plain --case reuse/plain --case portable/printf
+```
+
+| Case | Before | After | Bash | ksh93 |
+|---|---:|---:|---:|---:|
+| portable/printf | 11.9617 | 11.8474 | 94.7052 | 35.6999 |
+| korn/fmt | 9.5876 | 8.8382 | 41.3483 | 21.1052 |
+| korn/subst | 0.6956 | 0.6138 | 22.7136 | 1.5693 |
+| reuse/plain | 5.7293 | 5.5662 | 24.9202 | 12.7665 |
+| continuations/fmt | 9.5549 | 8.8266 | 39.5277 | 21.0192 |
+| loops/format | 27.5649 | 27.6062 | 119.5599 | 62.6330 |
+| loops/plain | 26.4453 | 26.2022 | 116.5854 | 61.1533 |
+
+For the first two rows below run `set -- {1..10000}` then
+`printf "%d\n" "$@"` or `printf "%d:%i:%u:%04d\n" "$@"`.
+For the loop run
+`for ((i=0;i<20000;i++)); do printf "%s:%d\n" item "$i"; done >/dev/null; echo "$i"`.
+The path control runs `file=src/session/read.rs; for ((i=0;i<30000;i++)); do x=${file##*/}; done; echo "$x"`.
+Use the same rotating subprocess method on CPU 4, 17 samples each,
+`LC_ALL=en_US.UTF-8`, `PATH=/usr/bin:/bin`.
+
+| Case | Before | After | Bash | ksh93 |
+|---|---:|---:|---:|---:|
+| decimal | 1.9143 | 1.7209 | 20.4672 | 4.0764 |
+| mix | 1.9243 | 1.7774 | 9.1398 | 3.8784 |
+| loop | 13.626 | 12.7829 | 56.9933 | 21.0344 |
+| path | 5.0491 | 5.347 | 64.6867 | 31.4902 |
+
+The path control was slower again on repeat (5.029 → 5.321 ms).
+It never calls printf. With the same training profile the control
+went from 5.054 to 4.875 ms, so the direction varies between builds.
+The decimal list improved again on repeat (1.910 → 1.708 ms).
+
+A first trial reusing the original profile (2,986,264 B, mismatched
+counters discarded) took 1.934 → 1.716 ms for the decimal list and
+13.706 → 12.910 ms for the loop. Keep the direct decimal conversion.
+A separate single-byte memchr/memrchr trial in `resolve_simple_rhs`
+(2,982,968 B, same profile) gave mixed results. With the script driver
+above, 15 runs against the decimal trial gave 3.806 → 3.868 ms for
+`portable/trim`, 5.976 → 5.925 for `reuse/basename` and 6.662 → 6.837
+for `reuse/mix`. Keep the original substring search.
+
+WSL2 実機で実行順を交代し、出力と終了状態を照合。予備2回の後、上の表は
+各21回、下は CPU 4 固定で各17回の中央値（起動込み、ms）。既に Bash より
+速い整数出力でも、単純な十進変換の書式解析を省くと一括出力と反復実行で
+効果が出た。幅付きの `%04d` と文字列だけの書式は対照用。パスの区切りを
+1バイト検索に変えた案は15回の比較で改善と悪化が混在したため撤回した。
+
+printf を呼ばないパス抽出の対照試験は個別学習版で再測定しても約6%遅く、
+学習データを揃えた版では逆に速かった。ビルドによって方向が変わる。
+
 <a id="field-read-preview"></a>
 ## 2026-12-20 · Field reads and editor work / 行の読み取りと編集
 

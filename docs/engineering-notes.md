@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Decimal output in printf / printf の十進出力
+
+In `session::printf::render`, bare `%d`, `%i` and `%u` were still parsing
+a field specification and formatting through `write!`. Reusing the operand
+parsers preserves octal, hex and character input and diagnostic ordering.
+Append the decimal digits from the existing itoa buffer directly. These
+fields consume no cache slot on any repetition. Keep widths, precision
+and flags on the general path. Check `tests/shell.py -k printf` and the
+[loop and bulk measurements](benchmarks.md#bare-decimal). ShellBench's
+literal `printf "test\n"` does not exercise numeric formatting.
+
+`session::printf::render` では、幅などの指定がない `%d`、`%i`、`%u` にも
+書式解析と `write!` が残っていた。引数の読み取りは共通にして、八進・
+十六進・文字入力と診断順を保ち、itoa の十進表現を出力に直接追加する。
+繰り返し時もこれらの変換にキャッシュ枠は使わない。幅・精度・フラグ付きは
+従来どおり。上記テストと[一括出力・反復実行](benchmarks.md#bare-decimal)
+で確認できる。ShellBench の printf は固定文字列なので対象外。
+
 ## 2026-12-20 · Here input in command substitution / コマンド置換の標準入力
 
 On Linux x86-64 WSL2, the trial executable `/tmp/wins/cached` printed
