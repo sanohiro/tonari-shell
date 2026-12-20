@@ -296,6 +296,28 @@ impl Highlight {
         draw_text(&text[offset..view.end], width, out, pos);
     }
 
+    fn known(word: &str, session: &crate::Session) -> bool {
+        crate::completion_spec::KEYWORDS.contains(&word)
+            || session.functions.contains_key(word)
+            || session.reads_aliases() && session.aliases.get(word).is_some()
+            || crate::execute::builtin_names().contains(&word)
+                && !session.disabled_builtins.contains(word)
+    }
+
+    // A full redraw can include names resolved entirely in memory. Leave
+    // filesystem probes until after the first frame, as for incremental edits.
+    pub(super) fn prime_command(&mut self, text: &str, session: &crate::Session) {
+        if self.enabled
+            && text.len() <= LIMIT
+            && let Some(word) = first_word(text)
+            && self.command.as_ref().is_none_or(|(prior, _)| prior != word)
+            && Self::known(word, session)
+        {
+            self.command = Some((word.into(), Style::Command));
+            self.source.clear();
+        }
+    }
+
     pub(super) fn verify(
         &mut self,
         text: &str,
@@ -310,12 +332,7 @@ impl Highlight {
         };
         let mut changed = false;
         if self.command.as_ref().is_none_or(|(prior, _)| prior != word) && !waiting() {
-            let known = crate::completion_spec::KEYWORDS.contains(&word)
-                || session.functions.contains_key(word)
-                || session.reads_aliases() && session.aliases.get(word).is_some()
-                || crate::execute::builtin_names().contains(&word)
-                    && !session.disabled_builtins.contains(word);
-            let found = if known {
+            let found = if Self::known(word, session) {
                 Some(true)
             } else if session.shopt.autocd {
                 // A directory can be a command. Leave ambiguous names neutral.

@@ -15082,6 +15082,21 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(fd, 'echo 猫雪'.encode() + b'\x1b[D\x7f' + '犬'.encode() + b'\x1b[F > unicode')
         self.assertEqual((self.cwd / "unicode").read_text(), "犬雪\n")
 
+    def test_recall_colors_builtin_in_first_frame(self):
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
+        self.env["HISTFILE"] = "/dev/null"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo recalled >saved\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "saved").read_bytes(), b"recalled\n")
+        (self.cwd / "saved").unlink()
+        os.write(fd, b"\x1b[A")
+        frame = self.read_until(fd, b"recalled")
+        self.assertIn(b"\x1b[0;32mecho\x1b[39;24m ", frame.split(b"recalled", 1)[0])
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "saved").read_bytes(), b"recalled\n")
+
     def test_syntax_colors_are_display_only_and_idle_lookups(self):
         self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
         self.env["HISTFILE"] = "/dev/null"

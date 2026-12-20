@@ -843,6 +843,7 @@ impl EditorState {
         hint: &str,
         searching: bool,
         replaying: bool,
+        session: &Session,
     ) -> io::Result<()> {
         let LineView {
             prompt,
@@ -972,6 +973,9 @@ impl EditorState {
                 std::fmt::Write::write_fmt(&mut screen.output, format_args!("\x1b[{cells}D\x1b[K"));
             io::stderr().write_all(screen.output.as_bytes())?;
         } else {
+            if !searching {
+                screen.syntax.prime_command(text, session);
+            }
             screen.draw(prompt, text, cursor, hint)?;
         }
         Ok(())
@@ -1209,6 +1213,7 @@ pub fn line(
             hint,
             search.is_some(),
             replaying,
+            session,
         )?;
         if std::mem::take(&mut blink)
             && keys.queued.is_empty()
