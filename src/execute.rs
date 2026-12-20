@@ -920,6 +920,7 @@ pub(super) fn prepare_here_capture(
     };
     if r.fd != 0
         || r.variable.is_some()
+        || session.noexec
         || session.interactive
         || session.xtrace
         || session.traps.debug_handler()
@@ -943,19 +944,50 @@ pub(super) fn prepare_here_capture(
     {
         return None;
     }
-    let stored = |name: &str| {
-        crate::subshell::inert_parameter(name, session)
-            && crate::word::is_identifier(name)
-            && session.stored_scalar(name).is_some()
+    // Bound speculative work before cloning any input. An oversized
+    // expansion must be performed only once, by the normal child evaluator.
+    let mut remaining = libc::PIPE_BUF;
+    let mut fits = |text: &str, name: Option<&str>| {
+        let n = match name {
+            None => 0,
+            Some(n)
+                if crate::word::is_identifier(n)
+                    && crate::subshell::inert_parameter(n, session) =>
+            {
+                let Some(v) = session.stored_scalar(n) else {
+                    return false;
+                };
+                v.len()
+            }
+            _ => return false,
+        };
+        let Some(left) = remaining.checked_sub(text.len() + n) else {
+            return false;
+        };
+        remaining = left;
+        true
     };
     match r.target {
-        Target::HereString
-            if r.word.as_literal().is_some() || r.word.single_parameter().is_some_and(stored) => {}
-        Target::HereDoc { expand }
-            if !expand || plain_here_parts(r.word.as_literal()?, |_, n| n.is_none_or(stored)) => {}
+        Target::HereString => {
+            let small = if let Some(text) = r.word.as_literal() {
+                text.len() < libc::PIPE_BUF
+            } else {
+                fits("\n", Some(r.word.single_parameter()?))
+            };
+            if !small {
+                return None;
+            }
+        }
+        Target::HereDoc { expand } => {
+            let body = r.word.as_literal()?;
+            if body.len() > libc::PIPE_BUF || expand && !plain_here_parts(body, fits) {
+                return None;
+            }
+        }
         _ => return None,
     }
-    if session.substitution_path
+    if session.has_dynamic_exports()
+        || session.substitution_path
         || !session.hashes.enabled
         || session.is_nameref("PATH")
         || session.is_nameref("EXECIGNORE")
@@ -973,9 +1005,7 @@ pub(super) fn prepare_here_capture(
         cmd.resolved = Some(hash::search(name, session).ok()??.path);
     }
     let exe = External::new(&cmd, session).ok()?;
-    if exe.env.has_dynamic {
-        return None;
-    }
+
     let input = here_input::open(data.as_bytes(), here_input::PIPE_LIMIT, session)
         .and_then(private_fd)
         .ok()?;

@@ -1242,12 +1242,19 @@ show""")
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{same}\n".encode(), b""))
 
     def test_here_capture_context(self):
+        for redirect in ["<<<hi", "<<EOF\nhi\nEOF\n"]:
+            self.compare('echo "${ set -n; }$(cat ' + redirect + ')"', 0, b"\n", minimum=(5, 3))
         self.compare('export LINENO\na=$(\n printenv LINENO <<<hi)\necho "$?:$a"', 0, b"0:3\n", minimum=5)
         for redirect in ['<<< "$value"', '<<EOF\n$value\nEOF\n']:
             source = ("value='a  b'; parent=$BASHPID; "
                       """result=$(/bin/sh -c 'read -r x; echo "$PPID:$x"; exit 7' """ + redirect +
                       '); status=$?; [[ ${result%%:*} = "$parent" ]]; echo "$?:$status:${result#*:}"')
             self.compare(source, 0, b"1:7:a  b\n", minimum=5)
+
+    def test_large_here_capture(self):
+        for redirect in ['<<< "$v"', '<<EOF\n$v$v\nEOF\n']:
+            source = ('printf -v v "%65536s" ""; n=$(wc -c ' + redirect + '); echo "$((n))"')
+            self.compare(source, 0, b"65537\n" if redirect.startswith("<<<") else b"131073\n", minimum=5)
 
     def test_nonfinal_wait_and_compound_negation(self):
         os.mkfifo(self.cwd / "gate")

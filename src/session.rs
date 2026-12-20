@@ -3666,6 +3666,31 @@ impl Session {
         }
     }
 
+    pub(crate) const DYNAMIC_ENV_NAMES: [&'static str; 6] = [
+        "BASHOPTS",
+        "SHELLOPTS",
+        "BASHPID",
+        "BASH_ARGV0",
+        "BASH_SUBSHELL",
+        "LINENO",
+    ];
+
+    // Sampling exported dynamic variables can also update the values shown
+    // by set. Keep those reads in the substitution shell, including outer
+    // exported bindings shadowed by a local.
+    pub(crate) fn has_dynamic_exports(&self) -> bool {
+        Self::DYNAMIC_ENV_NAMES.iter().any(|&name| {
+            self.variables.get(name).is_some_and(|v| v.exported)
+                || self.locals.iter().any(|scope| {
+                    scope
+                        .variables
+                        .get(name)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|v| v.exported)
+                })
+        })
+    }
+
     // Preserve arbitrary inherited environment bytes. Only shell-authored
     // changes and command-prefix assignments use the UTF-8 language model.
     pub fn environment_changes<'a>(

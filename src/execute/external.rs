@@ -6,7 +6,7 @@ pub(crate) struct Environment {
     buffer: String,
     entries: Vec<EntrySpan>,
     generation: Option<(u64, u64)>,
-    pub(super) has_dynamic: bool,
+    has_dynamic: bool,
     parent: Option<Rc<Environment>>,
 }
 
@@ -48,13 +48,6 @@ impl EntrySpan {
     fn text<'a>(&self, buffer: &'a str) -> &'a str {
         &buffer[self.start..self.end]
     }
-}
-
-fn is_dynamic_env_name(name: &str) -> bool {
-    matches!(
-        name,
-        "BASHOPTS" | "SHELLOPTS" | "BASHPID" | "BASH_ARGV0" | "BASH_SUBSHELL" | "LINENO"
-    )
 }
 
 struct LaunchPointers {
@@ -279,7 +272,7 @@ impl Environment {
         let mut entries = Vec::with_capacity(changes.len());
         let mut has_dynamic = false;
         for (k, v) in &changes {
-            has_dynamic |= is_dynamic_env_name(k);
+            has_dynamic |= Session::DYNAMIC_ENV_NAMES.contains(&k);
             entries.push(EntrySpan::push(&mut buffer, k, v.as_deref()));
         }
         let mut effective: Vec<_> = entries.to_vec();
