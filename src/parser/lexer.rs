@@ -928,12 +928,15 @@ fn double_quoted(
     inside_quoted_operand: bool,
 ) -> Result<(), Error> {
     let mut empty = true;
+    let first = word.next_index();
     loop {
         let start = chars.as_str();
         let Some(c) = chars.next() else { break };
         if c == '"' {
             if empty {
                 word.literal("");
+            } else {
+                word.quoted_group(first);
             }
             return Ok(());
         }
@@ -1781,6 +1784,12 @@ fn scan_word(
     let mut started = false;
     let mut pattern_context = false;
     let mut braces = 0usize;
+    // An apparent close with no comma can be literal in {a}a,b}1.
+    // Keep its index so an unmatched close never rescans the word.
+    let mut retry_close = None;
+    let mut retry_comma = false;
+    let mut group_comma = false;
+    let mut closed_brace = false;
     let mut assignment = None;
     let mut after_colon = false;
     let start = chars.as_str();
@@ -1894,6 +1903,13 @@ fn scan_word(
             }
             '$' => {
                 protected |= chars.as_str().starts_with(['\'', '"']);
+                *chars = joined(chars.as_str()).chars();
+                if braces > 0 && chars.as_str().starts_with([',', '}']) {
+                    word.part(Part::Brace("$"));
+                    pattern_context = true;
+                    started = true;
+                    continue;
+                }
                 let named = chars
                     .as_str()
                     .as_bytes()
@@ -1943,15 +1959,31 @@ fn scan_word(
                     word.part(Part::Range(Box::new(range)));
                     *chars = tail[end + 1..].chars();
                 } else {
+                    if braces == 0 {
+                        group_comma = false;
+                    }
                     word.part(Part::Brace("{"));
                     braces += 1;
                 }
             }
             '}' if braces > 0 => {
+                if braces == 1 && !group_comma && retry_close.is_none() {
+                    retry_close = Some(word.next_index());
+                }
                 word.part(Part::Brace("}"));
                 braces -= 1;
+                closed_brace = true;
             }
-            ',' if braces > 0 => word.part(Part::Brace(",")),
+            '}' if retry_comma => {
+                word.reopen_brace(retry_close.take().unwrap());
+                retry_comma = false;
+                word.part(Part::Brace("}"));
+            }
+            ',' if braces > 0 || retry_close.is_some() => {
+                group_comma |= braces == 1;
+                retry_comma |= braces == 0;
+                word.part(Part::Brace(","));
+            }
             '@' | '?' | '*' | '+' | '!' if extended && chars.as_str().starts_with('(') => {
                 pattern_parts(chars, &mut word, Some(c))?;
                 pattern_context = true;
@@ -1975,6 +2007,7 @@ fn scan_word(
                 word.push(c);
             }
             '~' if braces != 0
+                || closed_brace && start[..start.len() - rest.len()].ends_with('}')
                 || !started
                     && chars
                         .as_str()

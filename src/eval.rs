@@ -100,7 +100,8 @@ fn run_statements<'a>(
         let reports_failure = reports_failure(&statement.command);
         // Bash decides whether ERR applies before executing the simple command.
         // A function can install the first handler while that command runs.
-        let error_trapped = reports_failure && !tested && session.traps.error_handler();
+        let error_trapped =
+            reports_failure && !tested && !session.tested_eval && session.traps.error_handler();
         let flow = if let Some(flow) =
             literal.and_then(|cmd| cmd.run_literal(&statement, session, status))
         {

@@ -1052,6 +1052,8 @@ pub struct Session {
     pub(crate) pipeline_subshell: bool,
     pub(crate) private_line_input: bool,
     pub(crate) substitution_shell: bool,
+    // The outermost nested input reader determines the result of DISCARD.
+    pub(crate) discard_status: Option<u8>,
     pub histexpand: bool,
     pub emacs: bool,
     pub vi: bool,
@@ -1075,6 +1077,7 @@ pub struct Session {
     pub command_history_expansion: bool,
     pub stdin_script: bool,
     pub tested_depth: u32,
+    pub(crate) tested_eval: bool,
     pub errexit: bool,
     pub(crate) startup_errexit_suspended: bool,
     pub errtrace: bool,
@@ -1735,15 +1738,11 @@ impl Session {
         read::run(self, args, None, status, false, Some(sizes))
     }
 
-    pub fn shift(&mut self, args: &[String]) -> crate::Flow {
+    pub fn shift(&mut self, args: &[String], stage: bool) -> crate::Flow {
         let args = match args.split_first() {
             Some((flag, rest)) if flag == "--" => rest,
             _ => args,
         };
-        if args.len() > 1 {
-            diagnostic!("shift: too many arguments");
-            return crate::execute::discard_arguments(self);
-        }
         let count = args
             .first()
             .map_or(Some(1), |s| crate::builtins::integer_operand(s));
@@ -1751,6 +1750,10 @@ impl Session {
             diagnostic!("shift: {}: numeric argument required", args[0]);
             return crate::Flow::Continue(2);
         };
+        if args.len() > 1 {
+            diagnostic!("shift: too many arguments");
+            return crate::execute::discard_arguments(self, stage);
+        }
         if count < 0 || count as u64 > self.positional.len() as u64 {
             if count < 0 || self.shopt.shift_verbose {
                 diagnostic!("shift: {count}: shift count out of range");

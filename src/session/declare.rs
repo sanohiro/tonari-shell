@@ -91,7 +91,13 @@ fn declare_functions(
     let mut status = 0;
     for name in operands {
         if !session.functions.contains_key(name) {
-            if readonly {
+            if matches!(command, "declare" | "typeset")
+                && name
+                    .split_once('=')
+                    .is_some_and(|(lhs, _)| is_identifier(lhs))
+            {
+                diagnostic!("{command}: cannot use `-f' to make functions");
+            } else if readonly {
                 diagnostic!("{command}: {name}: not a function");
             }
             status = 1;

@@ -125,7 +125,13 @@ pub(crate) fn current_substitution(
     if body.is_empty() {
         return Ok((String::new(), 0));
     }
+    // A tested command substitution propagates its ignore-return flag.
+    // Tested eval/source also suppress inherited errexit and ERR.
+    let inherit_test =
+        session.substitution_shell || session.tested_eval && session.shopt.inherit_errexit;
     if !reply
+        && !session.tested_eval
+        && !(inherit_test && session.tested_depth > 0)
         && !session.noexec
         && !session.xtrace
         && !session.traps.observes_commands()
@@ -151,11 +157,7 @@ pub(crate) fn current_substitution(
     let restore_errexit =
         (!session.shopt.inherit_errexit).then(|| std::mem::take(&mut session.errexit));
     let verbose = std::mem::take(&mut session.verbose);
-    // With inherit_errexit the body starts outside the condition that holds
-    // the substitution, as the body of $(...) does. It runs in this shell,
-    // so a failure there ends the shell.
-    let tested = (session.shopt.inherit_errexit && session.errexit)
-        .then(|| std::mem::take(&mut session.tested_depth));
+    let tested = (!inherit_test).then(|| std::mem::take(&mut session.tested_depth));
     session.enter_function(&mut Default::default());
     session.substitution_scopes += 1;
     if reply {
@@ -291,6 +293,8 @@ pub(crate) fn capture_input(
         // fork already isolated the complete session, including shell variables.
         session.enter_subshell();
         session.substitution_shell = true;
+        session.discard_status.get_or_insert(1);
+        crate::traps::shell_quit_mode(true);
         session.jobs.quiet = true;
         session.trace_depth += 1;
         session.verbose = false;

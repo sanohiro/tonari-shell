@@ -287,6 +287,7 @@ pub struct Expansion<'a> {
     pub session: &'a mut Session,
     assignments: &'a mut [(String, String)],
     persistent: bool,
+    pub(crate) braceexpand: bool,
     outer_prefix: Option<(&'a mut crate::session::Bindings, &'a mut PrefixSettings)>,
     initial: u8,
     captured: &'a Cell<Option<u8>>,
@@ -305,6 +306,7 @@ impl<'a> Expansion<'a> {
         persistent: bool,
     ) -> Self {
         Self {
+            braceexpand: session.shopt.braceexpand,
             session,
             assignments,
             persistent,
@@ -1053,17 +1055,19 @@ impl<'a> Expansion<'a> {
         glob: bool,
         fields: &mut Vec<String>,
     ) -> Result<(), Error> {
-        if self.session.shopt.braceexpand
-            && let Word::Expanded(parts) = &word
+        let declaration = matches!(word, Word::Declaration(_));
+        if self.braceexpand
+            && let Word::Expanded(parts) | Word::Declaration(parts) = &word
             && parts.iter().any(|p| {
                 matches!(
                     p,
                     crate::word::Part::Brace("{") | crate::word::Part::Range(_)
                 )
             })
-            && let Word::Expanded(parts) = word
+            && let Word::Expanded(parts) | Word::Declaration(parts) = word
         {
             return crate::word::brace::append_fields(
+                declaration,
                 parts.into_iter().collect(),
                 self,
                 glob,

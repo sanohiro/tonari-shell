@@ -211,7 +211,7 @@ export -f a=b 2>/dev/null; echo $?""")
 
     def test_unbounded_inputs_are_rejected_or_stay_small(self):
         def peak(source):
-            # The children's high-water mark covers the whole suite. Read this child's own.
+            # Linux wait4 can include the forked parent's RSS before exec.
             out = self.cwd / "peak.out"
             with out.open("wb") as stdout:
                 proc = subprocess.Popen([TONARI, "-c", source], cwd=self.cwd, env=self.env,
@@ -227,11 +227,16 @@ z=$(printf 'a\\0b'); echo "$z" """)
         self.assertEqual(proc.stderr.count(b"ignored null byte"), 3)
         limit = 64 * 1024 * (1024 if sys.platform == "darwin" else 1)
         # Compare two sizes: the baseline differs between builds and runners.
+        _, baseline = peak(":")
         stdout, small = peak("x=$(head -c 100000000 /dev/zero); echo ${#x}")
         self.assertEqual(stdout, b"0\n")
         stdout, grown = peak("x=$(head -c 400000000 /dev/zero); echo ${#x}")
         self.assertEqual(stdout, b"0\n")
-        self.assertLess(grown - small, limit // 2, (small, grown))
+        if sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS"):
+            parent = next(row for row in Path("/proc/self/status").read_text().splitlines()
+                          if row.startswith("VmRSS:"))
+            print(f"RSS KiB, parent {parent}, wait4 no-op {baseline}, 100 MB {small}, 400 MB {grown}")
+        self.assertLess(grown - min(baseline, small), limit // 2, (baseline, small, grown))
         # A NUL on the first line marks a binary file, as in GNU Bash.
         (self.cwd / "nul.sh").write_bytes(b"echo \0no\n")
         for args in (["/dev/zero"], ["nul.sh"]):
@@ -318,9 +323,152 @@ case x in x) (exit 2)|(exit 3);; esac 2>/dev/null; echo "${PIPESTATUS[*]}"
             with self.subTest(shell=shell):
                 self.assertEqual(self.command(shell, source).stdout, expected)
 
+    def test_audit117_discard_routes(self):
+        for cmd in ("shift 1 2", "exit 1 2", "return 1 2", "history 1 2",
+                    "for i in 1; do break 1 2; done"):
+            for form, script_status in (("@", 2), ("(@)", 2), ("v=$(@)", 1),
+                                        ("v=$( (@) )", 1), ("eval '@'; echo bad", 2),
+                                        ("set -e; @; echo bad", 2),
+                                        ("@ & wait $!", 2 if cmd.startswith("for ") else 1),
+                                        ("{ @; } & wait $!", 2),
+                                        ("@ | cat; exit ${PIPESTATUS[0]}", 2 if cmd.startswith("for ") else 1),
+                                        ("{ @; } | cat; exit ${PIPESTATUS[0]}", 2)):
+                source = form.replace("@", cmd)
+                (self.cwd / "args.sh").write_text(source + "\n")
+                for sh in self.shells_for((5, 3)):
+                    with self.subTest(shell=sh, source=source):
+                        p = subprocess.run([sh, "args.sh"], cwd=self.cwd, env=self.env,
+                                           capture_output=True, timeout=5)
+                        self.assertEqual(p.returncode, script_status)
+                        self.assertEqual(self.command(sh, source).returncode, 1)
+
+    def test_audit117_nested_readers(self):
+        for sh in self.shells_for((5, 3)):
+            for cmd in ("shift 1 2", "history 1 2"):
+                (self.cwd / "nested").write_text(f"v=$( ( {cmd} ) )\n")
+                source = (f"eval 'v=$( ( {cmd} ) )'; echo $?\n"
+                          ". ./nested; echo $?\n"
+                          f"v=$(eval '{cmd}'); echo $?\n"
+                          f"v=$( ( {cmd} ) ); echo $?\n")
+                p = subprocess.run([sh], cwd=self.cwd, env=self.env,
+                                   input=source.encode(), capture_output=True, timeout=5)
+                self.assertEqual(p.stdout, b"2\n2\n1\n1\n")
+                self.assertEqual(self.command(sh, source).stdout, b"1\n" * 4)
+
+    def test_audit117_conditions(self):
+        (self.cwd / "body").write_text("x=${| false; echo continued; }\n")
+        for sh in self.shells_for((5, 3)):
+            for src, code, out in [
+                ("if x=${| set -e; false; }; then :; fi; echo after", 1, b""),
+                ("trap 'exit 7' ERR; x=${| false; } || echo fallback", 7, b""),
+                ('v=$(x=${| set -e; false; echo ok; }) || :; echo "$v"', 0, b"ok\n"),
+                ("set -e; shopt -s inherit_errexit; eval 'x=${| false; echo continued; }' || :", 0, b"continued\n"),
+                ("set -e; shopt -s inherit_errexit; . ./body || :", 0, b"continued\n"),
+                ("trap 'exit 7' ERR; . ./body || :; false", 7, b"continued\n"),
+                ("echo ${| set +B; } {a,b}; echo {a,b}", 0, b"a b\n{a,b}\n"),
+            ]:
+                with self.subTest(shell=sh, source=src):
+                    p = self.command(sh, src)
+                    self.assertEqual((p.returncode, p.stdout), (code, out))
+
+    def test_audit117_expansions_and_builtins(self):
+        for sh in self.shells_for((5, 3)):
+            for src, out in [
+                ('unset u; set -- "$u$@"; echo $#; set -- "$u""$@"; echo $#', b"0\n1\n"),
+                ('u="x y"; set -- a b; printf "<%s>" "$u$@"', b"<x ya><b>"),
+                ("HOME=/t; echo {,x}~/q; a=ok; echo {x,$}a {x,\\$}a", b"/t/q x~/q\nxa ok xa $a\n"),
+                ("va=ok; echo {$\\\nv,x}a {a}a,b}1 {a}a,b", b"ok xa a}a1 b1 {a}a,b\n"),
+                ('declare l={a,b}; echo "$l"; declare -fx "a=b"; echo $?', b"b\n1\n"),
+                ("shift bad 2; echo $?; (break 1 2); echo $?", b"2\n0\n"),
+                ("compgen x; echo $?; v=$(compgen -- x); echo $?; compgen -W a x; echo $?", b"0\n0\n1\n"),
+                ("mkdir d; cd d; rmdir ../d; cd ..; echo $?", b"0\n"),
+                ("ulimit -c 0; v=$(kill -QUIT $BASHPID; echo bad); echo \"$?/$v\"", b"131/\n"),
+                ("ulimit -c 0; (trap - QUIT; kill -QUIT $BASHPID; echo ok) & wait $!", b"ok\n"),
+            ]:
+                with self.subTest(shell=sh, source=src):
+                    p = self.command(sh, src)
+                    self.assertEqual(p.stdout, out)
+                    if "declare -fx" in src:
+                        self.assertIn(b"cannot use", p.stderr)
+            for topic in ("if", "for", "while", "[[", "(("):
+                p = self.command(sh, "help -s '" + topic + "'")
+                self.assertTrue(p.stdout.startswith(topic.encode()), p)
+            p = self.command(sh, "sleep .05 && true & jobs; wait")
+            self.assertIn(b"sleep .05 && true", p.stdout)
+            for name in ("read line", "/bin/cat"):
+                p = self.command(sh, 'coproc C { echo ok; read ack; }; pid=$C_PID; fd=${C[0]}; '
+                                 + name + ' <&$fd | cat; echo "${PIPESTATUS[*]}"; '
+                                 'read -r v <&$fd; echo "$v"; echo stop >&"${C[1]}"; wait "$pid"')
+                self.assertEqual(p.stdout, b"1 0\nok\n")
+
+    def test_audit117_intentional_differences(self):
+        (self.cwd / "nul").write_bytes(b"echo a\0b\n")
+        for src, bash, tonari in [
+            ('set --; x=; set -- "$x$@"; echo $#', b"0\n", b"1\n"),
+            ("for i in 1; do (break 1 2); echo $?; done", b"0\n", b"1\n"),
+            (". ./nul; echo $?", b"ab\n0\n", b"126\n"),
+            ('set -- "a:b"; IFS=:; [[ ${@#z} == "a:b" ]]; echo $?', b"1\n", b"0\n"),
+            ('read x <<< "a b\\ "; echo "<$x>"', b"<a b>\n", b"<a b >\n"),
+            ('declare -n r=no; readonly no=1; printf xyz%n r; echo "$?"', b"xyz0\n", b"xyz1\n"),
+            ('echo "$(\necho "$LINENO"\n)"', b"1\n", b"2\n"),
+            ('set -E; trap "echo ERR" ERR; true | (false)', b"ERR\n" * 3, b"ERR\n" * 2),
+        ]:
+            with self.subTest(src=src):
+                self.assertEqual(self.command(TONARI, src).stdout, tonari)
+                if bash_version()[:2] == (5, 3):
+                    self.assertEqual(self.command(BASH, src).stdout, bash)
+
+    def test_audit117_terminated_stopped_job(self):
+        fd = self.terminal_session()
+        os.write(fd, b"/bin/sh -c 'echo job\"\"READY; exec sleep 5'\n")
+        self.read_until(fd, b"jobREADY\r\n")
+        os.write(fd, b"\x1a")
+        self.read_until(fd, PROMPT)
+        os.write(fd, b"kill %1; fg; echo job''STATUS=$?\n")
+        data = self.read_until(fd, PROMPT)
+        self.assertIn(b"jobSTATUS=143\r\n", data)
+
+    def test_audit117_review(self):
+        (self.cwd / "toggle").write_text("x=${| set +e; }\n")
+        for sh in self.shells_for((5, 3)):
+            for src, out in [
+                ("set -e; shopt -s inherit_errexit; eval 'x=${| set +e; }' || :; false; echo ok", b"ok\n"),
+                ("set -e; shopt -s inherit_errexit; . ./toggle || :; false; echo ok", b"ok\n"),
+                ("history bad 2; echo $?", b"2\n"),
+                ("function a=b { :; }; declare -F 'a=b'; echo $?", b"a=b\n0\n"),
+                ("set -o posix; ulimit -c 0; (trap - QUIT; kill -QUIT $BASHPID; echo bad) & "
+                 "wait $!; echo $?", b"131\n"),
+                ("ulimit -c 0; (trap - QUIT; /bin/sh -c 'kill -QUIT $$; echo bad'; echo $?) & wait $!",
+                 b"131\n"),
+                ("set -- one; echo {x,$}1", b"x1 one\n"),
+            ]:
+                with self.subTest(shell=sh, source=src):
+                    p = self.command(sh, src)
+                    self.assertEqual((p.stdout, p.returncode), (out, 0))
+            p = self.command(sh, "declare -fx '1=2'")
+            self.assertNotIn(b"cannot use", p.stderr)
+
+    def test_audit117_terminal(self):
+        for sh in (BASH, TONARI):
+            with self.subTest(shell=sh):
+                fd = self.terminal_session(editing=True, shell=sh)
+                os.write(fd, b"fg -x; a=$?; bg -x; echo options''=$a/$?\r")
+                self.read_until(fd, b"options=2/2\r\n")
+                os.write(fd, b"echo hello\r")
+                self.read_until(fd, b"hello\r\n")
+                os.write(fd, b'echo "[!!:1]"\r')
+                self.read_until(fd, b"[hello]\r\n")
+                os.write(fd, b"\x1b[200~echo one\necho got''=!$\x1b[201~\r")
+                self.read_until(fd, b"got=one\r\n")
+                os.write(fd, b"PS0='$(history 1 > ps0)'\r")
+                self.read_until(fd, PROMPT)
+                os.write(fd, b"echo cmd''SEEN\r")
+                self.read_until(fd, b"cmdSEEN\r\n")
+                self.assertIn("cmd''SEEN", (self.cwd / "ps0").read_text())
+
     def test_extra_operands_drop_the_rest_of_the_line(self):
         # GNU Bash 5.3 then reports status 2 in a script but 1 in a command
-        # substitution or a builtin pipeline stage. Tonari reports 1.
+        # substitution or a builtin pipeline stage.
         (self.cwd / "many.sh").write_text("""shift 1 2; echo no
 f() { return 1 2; echo in; }; f; echo no
 for i in 1; do break 1 2; done; echo no

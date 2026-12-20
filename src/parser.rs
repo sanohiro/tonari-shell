@@ -1425,8 +1425,16 @@ impl Reader {
                 }
                 Some(Token::Background) => {
                     let group = statements.split_off(and_or_start);
+                    let mut location = group[0].location.clone();
+                    let last = &group.last().unwrap().location;
+                    if group.len() > 1
+                        && std::rc::Rc::ptr_eq(&location.unit.text, &last.unit.text)
+                        && last.range().end > location.range().end
+                    {
+                        location.set_range(location.range().start..last.range().end);
+                    }
                     statements.push(Statement {
-                        location: group[0].location.clone(),
+                        location,
                         condition: Condition::Always,
                         negated: false,
                         command: Command::Background(exact_box(group)),

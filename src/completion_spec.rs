@@ -1332,16 +1332,23 @@ fn apply(
     Ok(status)
 }
 
+fn no_generator_options(args: &[String]) -> bool {
+    args.first()
+        .is_none_or(|a| !a.starts_with('-') || a == "-" || a == "--")
+}
+
 pub(crate) fn capture_candidates(
     session: &mut Session,
     args: &[String],
     last: u8,
     out: &mut Vec<u8>,
 ) -> Option<u8> {
+    if no_generator_options(args) {
+        return Some(0);
+    }
     let req = Request::parse(CompBuiltin::Compgen, args).ok()?;
     let spec = &req.spec;
-    if args.is_empty()
-        || req.destination.is_some()
+    if req.destination.is_some()
         || spec.function.is_some()
         || spec.command.is_some()
         || spec.glob.is_some()
@@ -1367,7 +1374,7 @@ pub(crate) fn capture_candidates(
 
 pub fn run(name: &str, args: &[String], last: u8, session: &mut Session) -> u8 {
     let builtin = CompBuiltin::from_name(name);
-    if builtin == CompBuiltin::Compgen && args.is_empty() {
+    if builtin == CompBuiltin::Compgen && no_generator_options(args) {
         return 0;
     }
     let request = match Request::parse(builtin, args) {

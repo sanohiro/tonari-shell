@@ -8,7 +8,7 @@ use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[inline(never)]
-pub(crate) fn run(session: &mut Session, words: &[String], status: u8) -> Flow {
+pub(crate) fn run(session: &mut Session, words: &[String], status: u8, stage: bool) -> Flow {
     let args = &words[1..];
     if let Some(snapshot) = session.initial_history.take() {
         if words[0] == "history" && args.len() == 1 && args[0] == "-c" {
@@ -28,8 +28,8 @@ pub(crate) fn run(session: &mut Session, words: &[String], status: u8) -> Flow {
             }
         }
     } else {
-        match history(session, args) {
-            Ok(status) => Flow::Continue(status),
+        match history(session, args, stage) {
+            Ok(flow) => flow,
             Err(e) => {
                 diagnostic!("history: {}", crate::builtins::os_message(&e));
                 Flow::Continue(if e.kind() == io::ErrorKind::InvalidInput {
@@ -61,7 +61,7 @@ fn discard_replaced_line(session: &mut Session) {
     }
 }
 
-fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
+fn history(session: &mut Session, mut args: &[String], stage: bool) -> io::Result<Flow> {
     let mut file_operation = None;
     let (mut clear, mut store, mut print) = (false, false, false);
     let mut position_arg = None;
@@ -116,7 +116,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
             ..Entries::default()
         };
         if args.is_empty() {
-            return Ok(0);
+            return Ok(Flow::Continue(0));
         }
     }
     let operation = if store {
@@ -180,7 +180,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                     };
                     let (first, last) = (endpoint(&arg[..i])?, endpoint(&arg[i + 1..])?);
                     if first > last {
-                        return Ok(1);
+                        return Ok(Flow::Continue(1));
                     }
                     (first, last)
                 }
@@ -190,7 +190,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
         }
         Some('p') => {
             if args.is_empty() {
-                return Ok(0);
+                return Ok(Flow::Continue(0));
             }
             session.history_mut().discard_current();
             let mut out = io::LineWriter::new(crate::builtins::StdoutFd(None));
@@ -204,7 +204,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                     }
                 }
             }
-            return Ok(status);
+            return Ok(Flow::Continue(status));
         }
         Some(op) => {
             if let Err(e) = history_file(session, op, args) {
@@ -220,15 +220,12 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                             crate::builtins::os_message(&e)
                         );
                     }
-                    return Ok(1);
+                    return Ok(Flow::Continue(1));
                 }
                 return Err(e);
             }
         }
         None => {
-            if args.len() > 1 {
-                return Err(error("too many arguments"));
-            }
             let count = match args.first() {
                 Some(value) => crate::builtins::integer_operand(value)
                     .map(i64::unsigned_abs)
@@ -240,6 +237,10 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
                     })? as usize,
                 None => usize::MAX,
             };
+            if args.len() > 1 {
+                diagnostic!("history: too many arguments");
+                return Ok(crate::execute::discard_arguments(session, stage));
+            }
             if let Some(h) = session.history.as_deref() {
                 let format = session.get("HISTTIMEFORMAT").filter(|s| !s.is_empty());
                 let mut out = io::BufWriter::new(crate::builtins::StdoutFd(None));
@@ -269,7 +270,7 @@ fn history(session: &mut Session, mut args: &[String]) -> io::Result<u8> {
             }
         }
     }
-    Ok(0)
+    Ok(Flow::Continue(0))
 }
 
 fn position(h: &Entries, arg: &str, end: usize) -> io::Result<usize> {

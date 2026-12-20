@@ -228,7 +228,7 @@ fn remember(memory: &mut Memory, mut old: String, new: String) -> io::Result<()>
 }
 
 pub(crate) fn expand<'a>(session: &mut Session, line: &'a str) -> io::Result<Expansion<'a>> {
-    expand_line(session, line, None)
+    expand_line(session, line, None, None)
 }
 
 // Select words from the borrowed event before allocating the transformed output.
@@ -345,8 +345,9 @@ pub(crate) fn expand_line<'a>(
     session: &mut Session,
     line: &'a str,
     quote: Option<char>,
+    previous: Option<&str>,
 ) -> io::Result<Expansion<'a>> {
-    expand_markers(session, line, quote, true)
+    expand_markers(session, line, quote, true, previous)
 }
 
 fn expand_markers<'a>(
@@ -354,6 +355,7 @@ fn expand_markers<'a>(
     line: &'a str,
     mut quote: Option<char>,
     allow_quick: bool,
+    previous: Option<&str>,
 ) -> io::Result<Expansion<'a>> {
     let chars = session.scalar_setting("histchars");
     let mut chars = chars.as_deref().unwrap_or("!^#").chars();
@@ -373,7 +375,7 @@ fn expand_markers<'a>(
         && let Some(rest) = line.strip_prefix(q)
     {
         let rewritten = format!("{event}{event}:s{q}{rest}");
-        let expanded = expand_markers(session, &rewritten, quote, false)?;
+        let expanded = expand_markers(session, &rewritten, quote, false, previous)?;
         return Ok(Expansion {
             text: Cow::Owned(expanded.text.into_owned()),
             print: expanded.print,
@@ -479,7 +481,7 @@ fn expand_markers<'a>(
             || input.is_empty()
             || input.starts_with(char::is_whitespace)
             || input.starts_with(['=', ';', '&', '|', '(', ')', '<', '>'])
-            || out.ends_with('[') && input.contains(']')
+            || out.ends_with('[') && !input.starts_with(event) && input.contains(']')
             || event == '!' && out.ends_with('$')
             || quote == Some('"') && (session.posix || input.starts_with('"'))
             || out.ends_with("${")
@@ -488,9 +490,13 @@ fn expand_markers<'a>(
             continue;
         }
         let hist = history.map_or(&[][..], |h| &h.lines[..]);
-        let prev = || hist.last().map(String::as_str);
+        let prev = || previous.or_else(|| hist.last().map(String::as_str));
         let event_start = input;
-        let mut words = saved_words;
+        let mut words = if previous.is_some() {
+            &transient_words
+        } else {
+            saved_words
+        };
         let value = if input.starts_with(['^', '$', '*', '%']) {
             prev()
         } else if input.starts_with(event) {

@@ -303,6 +303,7 @@ pub enum Part {
         quoted: bool,
     },
     Brace(&'static str),
+    QuotedWithAt(std::borrow::Cow<'static, str>),
     BraceParameter(std::borrow::Cow<'static, str>),
     BraceTilde(&'static str),
     Range(Box<brace::Range>),
@@ -663,6 +664,13 @@ impl Word {
                 } else {
                     crate::expansion::Error::discard(message)
                 });
+            }
+            let with_at = matches!(part, Part::QuotedWithAt(_));
+            if let Part::QuotedWithAt(name) = part {
+                *part = Part::Parameter {
+                    name: std::mem::take(name),
+                    quoted: true,
+                };
             }
             if let Part::BraceParameter(name) = part {
                 *part = Part::Parameter {
@@ -1167,6 +1175,12 @@ impl Word {
                         && array_elements_name(name).is_none() =>
                 {
                     let value = modifier::value(name, env)?;
+                    // Only an unset scalar can disappear with an empty "$@".
+                    // A bound empty value is an explicitly quoted argument.
+                    if with_at && value.is_none() && !env.session.nounset {
+                        *part = Part::Unquoted(String::new());
+                        continue;
+                    }
                     if env.session.nounset && value.is_none() {
                         return Err(env.missing(
                             indirect_shown
@@ -1418,7 +1432,7 @@ impl Word {
             };
             match part {
                 Part::ArrayReferenceArgument => {}
-                Part::BraceParameter(_) => unreachable!(),
+                Part::QuotedWithAt(_) | Part::BraceParameter(_) => unreachable!(),
                 Part::Modify(_) => {
                     unreachable!("parameter modifiers resolve before field splitting")
                 }
@@ -1896,6 +1910,32 @@ impl WordBuilder {
         }
         self.flush();
         self.parts.push(part);
+    }
+
+    pub fn next_index(&self) -> usize {
+        self.parts.len() + usize::from(self.literal)
+    }
+    pub fn quoted_group(&mut self, first: usize) {
+        if self.parts.len() <= first + 1 {
+            return;
+        }
+        let parts = &mut self.parts[first..];
+        if parts
+            .iter()
+            .any(|p| matches!(p,Part::Parameter{name,..} if name=="@"))
+        {
+            for p in parts {
+                if let Part::Parameter { name, quoted: true } = p
+                    && is_identifier(name)
+                {
+                    *p = Part::QuotedWithAt(std::mem::take(name));
+                }
+            }
+        }
+    }
+
+    pub fn reopen_brace(&mut self, close: usize) {
+        self.parts[close] = Part::Pattern("}".into());
     }
 
     pub fn brace_parameter(&mut self) {

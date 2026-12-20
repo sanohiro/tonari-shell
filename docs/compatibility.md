@@ -1,5 +1,31 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="audit-117-disposition"></a>
+## 2026-12-20 · Remaining cases from #117 / 残件の判定
+
+Run `REFERENCE_BASH=/path/to/bash-5.3 python3 tests/shell.py target/release/tonari -k audit117 -k wait_next_explicit_saved_pid`.
+Use Bash 5.3.20 for the new substitution syntax and operand status tests.
+Bash 5.2.37 returns 1 on the script form of `shift 1 2` where 5.3 returns 2.
+
+| Witness | GNU Bash 5.3.20 | Tonari and reason |
+|---|---|---|
+| `for i in 1; do (break 1 2); echo $?; done` | 0 | 1. Crossing the parent loop boundary is an error under [R3-EXEC-08](review-r3-runtime.md). Outside a loop both report 0. |
+| Source a file containing `echo a\0b` with an actual NUL | prints `ab`, status 0 | 126. Apply the binary input check to sourced files before running any command. |
+| `set -- a:b; IFS=:; [[ ${@#z} == "a:b" ]]` | 1 | 0. Conditional words preserve embedded separators. |
+| `read x <<< "a b\ "` | `a b` | `a b `. Preserve an escaped space even when one variable receives several words. |
+| `declare -n r=no; readonly no=1; printf xyz%n r` | prints `xyz`, diagnoses failure, returns 0 | Same output, status 1 because the write failed. |
+| `echo "$(` then `echo "$LINENO"` then `)"` on three lines | 1 | 2. Report the physical line of the expansion. |
+| `set -E; trap 'echo ERR' ERR; true \| (false)` | 3 calls | 2. Report the failing command in the child and its pipeline once in the parent. A second parent call would repeat trap side effects. |
+| `(exit 3) & p=$!; wait "$p"; wait -n "$p"` on one line | 127, or 3 after job cleanup | 3 once. See `test_wait_next_explicit_saved_pid_is_delivered_once` for the saved PID lifetime. |
+| Ctrl-Z during `sleep` then `kill %1; fg` | Stop or termination status depending on scheduling | Reap a disappearing process group instead of recording another stop. Linux PTY trials returned 143. |
+
+`REFERENCE_BASH` には 5.3.20 を指定する。5.2.37 ではスクリプトの `shift 1 2` が 1、5.3 では 2 になる。
+親のループへの制御移動は子の失敗、先頭行に NUL を含むファイルはバイナリとして扱う。
+`[[ ]]` の要素内の区切り文字と `read` でエスケープされた末尾空白を保持し、`%n` の書き込み失敗を終了値にも反映する。
+$LINENO` は実際の展開位置を返す。`ERR` は失敗した子と親のパイプラインで各 1 回とし、親で副作用を繰り返さない。
+`wait -n` は改行や無関係な外部コマンドの有無に左右されず、保存済みの結果を 1 回だけ返す。
+停止中のジョブが `fg` の直前に終了した場合は、停止状態を再登録せず終了結果を回収する。
+
 <a id="issue-117"></a>
 ## 2026-12-20 · Issue 117 / 展開と終了状態
 

@@ -142,6 +142,7 @@ pub(super) fn interactive_loop(
     let mut paste = String::new();
     let mut paste_offset = 0;
     let mut paste_recorded = false;
+    let mut previous_pasted = String::new();
     let mut previous_large_read = false;
     loop {
         if source.is_empty() {
@@ -169,6 +170,7 @@ pub(super) fn interactive_loop(
             crate::session::copy_text(&mut paste, "");
             paste_offset = 0;
             paste_recorded = false;
+            previous_pasted.clear();
         }
         let terminal_size = if queued {
             None
@@ -340,7 +342,12 @@ pub(super) fn interactive_loop(
                 }
                 here_doc = None;
             } else if session.histexpand {
-                match history::expand::expand_line(session, line, history_quote) {
+                match history::expand::expand_line(
+                    session,
+                    line,
+                    history_quote,
+                    (queued && !previous_pasted.is_empty()).then_some(previous_pasted.as_str()),
+                ) {
                     Ok(event) if event.print => {
                         stderr_text!("{}", event.text);
                         session.begin_history_line(&event.text);
@@ -434,10 +441,12 @@ pub(super) fn interactive_loop(
             }) {
                 Ok(program) if program.is_empty() => {}
                 Ok(program) => {
-                    if let Some(p) = session.get("PS0").filter(|p| !p.is_empty()) {
-                        stderr_text!("{}", prompt::render_text(session, p, status));
+                    if paste_offset < paste.len() && session.histexpand {
+                        crate::session::copy_text(
+                            &mut previous_pasted,
+                            text.trim_end_matches('\n'),
+                        );
                     }
-                    session.command_number += 1;
                     let record = if paste_offset != 0 {
                         if paste_recorded {
                             false
@@ -448,6 +457,10 @@ pub(super) fn interactive_loop(
                     } else {
                         session.begin_history_line(text)
                     };
+                    if let Some(p) = session.get("PS0").filter(|p| !p.is_empty()) {
+                        stderr_text!("{}", prompt::render_text(session, p, status));
+                    }
+                    session.command_number += 1;
                     let cwd = if record { session.get("PWD") } else { None };
                     session.command_watch = (direct_input
                         && session

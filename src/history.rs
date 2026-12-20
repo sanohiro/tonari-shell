@@ -2726,14 +2726,14 @@ mod tests {
             .write_all(b"-done\n")
             .unwrap();
         let read_new = ["history".into(), "-n".into()];
-        commands::run(&mut session, &read_new, 0);
+        commands::run(&mut session, &read_new, 0, false);
         assert_eq!(
             session.history_lines(),
             ["before\n雪", "local", "partial-done"]
         );
         fs::rename(&path, path.with_extension("old")).unwrap();
         fs::write(&path, b"1\t1\t0\t/\treplaced\n").unwrap();
-        commands::run(&mut session, &read_new, 0);
+        commands::run(&mut session, &read_new, 0, false);
         assert_eq!(
             session.history_lines(),
             ["local", "partial-done", "replaced"]

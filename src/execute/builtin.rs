@@ -266,12 +266,25 @@ fn status_value(args: &[String], previous: u8) -> Option<u8> {
     })
 }
 
-pub(crate) fn discard_arguments(session: &Session) -> Flow {
+pub(crate) fn discard_arguments(session: &Session, stage: bool) -> Flow {
     if session.command_string && !session.interactive {
         Flow::Exit(1)
     } else {
-        Flow::Discard(1)
+        Flow::Unwind(reader_status(session, stage))
     }
+}
+
+// A direct builtin stage catches DISCARD itself. A compound stage
+// re-enters the script reader. Preserve the first reader across nested
+// eval, source and substitutions, even through another pair of parentheses.
+fn reader_status(session: &Session, stage: bool) -> u8 {
+    session
+        .discard_status
+        .unwrap_or(if stage || session.command_string_option {
+            1
+        } else {
+            2
+        })
 }
 
 fn exit_builtin(args: &[String], last_status: u8) -> Builtin {
@@ -332,9 +345,11 @@ pub(super) fn eval_builtin(
             crate::builtins::control::help(&cmd.words[..1], session.shopt.glob.extglob);
             Flow::Continue(2)
         }
-        Builtin::History => crate::history::commands::run(session, &cmd.words, last_status),
+        Builtin::History => {
+            crate::history::commands::run(session, &cmd.words, last_status, in_stage_child)
+        }
         Builtin::Control if cmd.words[0] == "suspend" => {
-            crate::builtins::control::suspend(session, args)
+            crate::builtins::control::suspend(session, args, in_stage_child)
         }
         Builtin::Control => Flow::Continue(match cmd.words[0].as_str() {
             "bind" => crate::editor::bindings::builtin(session, args),
@@ -481,7 +496,7 @@ pub(super) fn eval_builtin(
         Builtin::Shopt => Flow::Continue(session.shopt(args)),
         Builtin::Getopts => session.getopts(args, &mut bindings),
         Builtin::Let => crate::arithmetic::let_builtin(args, session),
-        Builtin::Shift => session.shift(args),
+        Builtin::Shift => session.shift(args, in_stage_child),
         Builtin::Declare => session.declare(&cmd.words[0], args, None, last_status, &mut bindings),
         Builtin::Echo => Flow::Continue(crate::builtins::echo(args, session)),
         Builtin::Test => crate::builtins::test(&cmd.words, session),
@@ -501,9 +516,9 @@ pub(super) fn eval_builtin(
                     );
                 }
                 Flow::Continue(0)
-            } else if args.len() > 1 {
+            } else if args.len() > 1 && crate::builtins::integer_operand(&args[0]).is_some() {
                 write_error(cmd.words[0].as_bytes(), b": too many arguments");
-                discard_arguments(session)
+                discard_arguments(session, in_stage_child)
             } else {
                 let depth = args
                     .first()
@@ -553,14 +568,24 @@ pub(super) fn eval_builtin(
             status
         }
         Builtin::Directory => session.directory_builtin(&cmd.words[0], args),
-        Builtin::Source => crate::source_file(
-            session,
-            &cmd.words,
-            last_status,
-            !session.interactive && posix_special(cmd, session),
-        ),
-        Builtin::Eval => {
-            crate::input::eval_builtin(session, args, last_status, posix_special(cmd, session))
+        Builtin::Source | Builtin::Eval => {
+            let saved = session.tested_eval;
+            let reader = session.discard_status;
+            session.discard_status = Some(reader_status(session, in_stage_child));
+            session.tested_eval |= session.tested_depth > 0;
+            let flow = if matches!(builtin, Builtin::Source) {
+                crate::source_file(
+                    session,
+                    &cmd.words,
+                    last_status,
+                    !session.interactive && posix_special(cmd, session),
+                )
+            } else {
+                crate::input::eval_builtin(session, args, last_status, posix_special(cmd, session))
+            };
+            session.tested_eval = saved;
+            session.discard_status = reader;
+            flow
         }
         Builtin::Return(status) => {
             if status.is_none() {
@@ -571,7 +596,7 @@ pub(super) fn eval_builtin(
             }
             if status.is_some() && status_operands(args).len() > 1 {
                 write_error(b"return", b": too many arguments");
-                discard_arguments(session)
+                discard_arguments(session, in_stage_child)
             } else if session.source_depth == 0 && session.function_depth == 0 {
                 write_error(
                     b"return",
@@ -617,7 +642,7 @@ pub(super) fn eval_builtin(
         }
         Builtin::ExtraExitArgs => {
             write_error(b"exit", b": too many arguments");
-            discard_arguments(session)
+            discard_arguments(session, in_stage_child)
         }
     };
     if scope_prefix {

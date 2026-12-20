@@ -136,7 +136,7 @@ pub(super) fn is_os_signal(sig: i32) -> bool {
 fn shell_traps_alone_do_not_install_a_wait_mask() {
     let mut traps = Traps::default();
     for sig in [DEBUG, ERR, RETURN] {
-        traps.set(sig, ":", false).unwrap();
+        traps.set(sig, ":", false, false).unwrap();
     }
     assert!(WaitMask::new(&traps).unwrap().is_none());
 }
