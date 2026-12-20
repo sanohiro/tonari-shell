@@ -15110,7 +15110,9 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[0;31mzz_absent_xyz")
         os.write(fd, b"\x03")
         self.read_until(fd, b"\x1b[?2004h")
-        os.write(fd, b"""printf '%s' 'a | b' | cat >result # end""")
+        # Incremental writes may split a single color span. Request a full
+        # frame explicitly instead of relying on idle command verification.
+        os.write(fd, b"""printf '%s' 'a | b' | cat >result # end\x0c""")
         frame = self.read_until(fd, b"\x1b[0;90m# end")
         self.assertIn(b"\x1b[0;33m'a | b'", frame)
         self.assertIn(b"\x1b[0;35m|", frame)
