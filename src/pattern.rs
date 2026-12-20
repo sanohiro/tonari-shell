@@ -381,6 +381,22 @@ impl<T: AsRef<str>> Matcher<T> {
     }
 
     pub(crate) fn matches_session(&self, value: &str, session: &crate::Session) -> bool {
+        // On ASCII input a question mark consumes exactly one byte in
+        // every supported locale. Keep escapes, lists and stars on the
+        // native path, including the extra quoting for a trailing escape.
+        if let Self::Native(pattern) = self {
+            let bytes = pattern.as_bytes();
+            if bytes.len() == value.len()
+                && bytes.is_ascii()
+                && !bytes.iter().any(|b| matches!(b, b'*' | b'[' | b'\\'))
+                && value.is_ascii()
+            {
+                return bytes
+                    .iter()
+                    .zip(value.bytes())
+                    .all(|(&p, v)| v != 0 && (p == b'?' || p == v));
+            }
+        }
         if !matches!(self, Self::Bracket(..) | Self::Native(_)) {
             return self.matches(value);
         }

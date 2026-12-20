@@ -1860,6 +1860,32 @@ done < rows
 printf ':%s' "$line"
 """, 0, b"<a><b><c>[x]<longer><last>:partial")
 
+    def test_raw_read_fields_recheck_attributes(self):
+        self.compare(r"""
+while read -r key value; do
+    printf '[%s,%s]' "$key" "$value"
+    case $key in
+        a) unset value; declare -i value ;;
+        b) unset value; declare -n value=result ;;
+        c) unset -n value; declare -u value ;;
+    esac
+done <<'END'
+a 2+3
+b 3+4
+c snow
+d hello
+END
+echo ":$result"
+""", 0, b"[a,2+3][b,7][c,snow][d,HELLO]:snow\n", minimum=5)
+
+    def test_fixed_question_case(self):
+        self.compare(r"""
+for key in 500 503 50 5AA 5000 5/a '5?*' '5a ' 400; do
+    case "$key" in 5??) printf '<%s>' "$key";; esac
+done
+echo
+""", 0, b"<500><503><5AA><5/a><5?*><5a >\n")
+
     def test_raw_read_fields_recheck_offsets_and_ifs(self):
         (self.cwd / "rows").write_bytes(
             b"a 1\nb 2\nc 3\nd 4\ne: 5\nf:6\ng:7\npartial:8")

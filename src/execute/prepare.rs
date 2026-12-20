@@ -219,7 +219,7 @@ impl PreparedCommand {
             && redirects.is_empty()
             && matches!(&words[1..], [flag, targets @ ..] if flag == "-r"
                 && !targets.is_empty() && targets.iter().all(|s| crate::word::is_identifier(s))))
-        .then(Box::default);
+        .then(|| Box::new(crate::session::LineSizes::for_names(&words[2..])));
         Some(Box::new(Self {
             line_sizes,
             read_redirect_word: expands_read_redirect(raw_redirects),
@@ -378,10 +378,19 @@ impl PreparedCommand {
             return None;
         }
         let scope = session.substitutions.scope();
-        let flow = run_builtin(selected, self, session, status, false).unwrap_or_else(|e| {
-            diagnostic!("{e}");
-            Flow::Continue(1)
-        });
+        let flow = if matches!(selected, Builtin::Read)
+            && self.assignments.is_empty()
+            && session.function_depth == 0
+            && let Some(sizes) = self.line_sizes.as_deref_mut()
+        {
+            let _status = crate::ScopedCell::enter(&crate::arithmetic::DATA_STATUS, status);
+            session.read(&self.words[1..], None, status, false, Some(sizes))
+        } else {
+            run_builtin(selected, self, session, status, false).unwrap_or_else(|e| {
+                diagnostic!("{e}");
+                Flow::Continue(1)
+            })
+        };
         session.substitutions.finish(scope, &mut session.traps);
         if transfer_last && let Some(slot) = self.words.last_mut() {
             // This argument is rebuilt on every visit. Transfer it to $_
