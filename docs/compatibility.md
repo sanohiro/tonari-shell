@@ -12,7 +12,8 @@ Compare GNU Bash 5.2.37 and 5.3.20 with the examples in
   `${!v#p}` report `!v: unbound variable` (127 under `-c`, 1 inside a
   process substitution or coprocess). An undeclared pointer remains invalid.
 * An accepted multiline paste containing `/bin/sh -c 'exit 130'` followed
-  by `echo $?` prints 130. A foreground SIGINT cancels the pending lines.
+  by `echo $?` prints 130. A foreground SIGINT ending the command with 130 cancels pending lines
+  even with an INT trap.
   At an interactive syntax error both `$?` and `PIPESTATUS` become 2.
 * `false | true; { :; } <missing; echo "$? ${PIPESTATUS[*]}"` prints
   `1 1 0` in Bash because GNU execute_cmd.c returns before replacing the
@@ -23,8 +24,8 @@ Compare GNU Bash 5.2.37 and 5.3.20 with the examples in
 GNU Bash 5.2.37 と 5.3.20 で上記の入力を照合。ゼロ埋め幅が 65,535 を
 超えても既存の上限内なら符号と桁数を保つ。`set -u` で宣言のみの変数を
 間接参照したとき、既定値は使え、値が必要な場合は未設定を報告する。
-通常の終了値 130 では確定済みの貼り付けを続行し、前景の SIGINT では
-残りを破棄する。対話中の構文エラーでは両方の状態を 2 にする。
+通常の終了値 130 では確定済みの貼り付けを続行し、前景の SIGINT で 130 と
+なった場合は INT トラップがあっても残りを破棄する。対話中の構文エラーでは両方の状態を 2 にする。
 複合コマンドのリダイレクト失敗時は、Bash が直前の配列を残す一方、
 Tonari は今回の失敗を示す 1 を記録し、否定は終了値だけに適用する。
 曖昧な転送先でも同じ処理を通し、条件判定外では ERR と errexit を有効にする。

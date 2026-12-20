@@ -22,6 +22,16 @@ Local executable bytes were 3,891,664 at 7d3d556, 3,892,496 first and
 | 1,000 group redirects / 複合リダイレクト | 5.882 (5.808–6.057) | 5.864 (5.794–5.991) | 7.869 (7.774–7.967) |
 | Enter to visible CODE=130 / 確定から表示 | 0.885 (0.792–1.102) | 0.880 (0.782–0.974) | 0.856 (0.795–1.081) |
 
+After the INT trap fix, the same driver measured Enter to output at
+0.894 ms (0.800–1.082) versus 0.878 (0.807–0.988) first and 0.875
+(0.817–1.036) Bash. The final local executable was 3,892,400 B.
+The padded case repeated at 1.519 / 1.304 / 4.352 ms (first, final,
+Bash). The two 65,536-digit values took 1.254 / 1.314 / 2.709 ms.
+
+INT トラップ修正後に同じ条件で再測定。確定から表示まで初版 0.878、
+最終版 0.894、Bash 0.875 ms。最終版は 3,892,400 B。ゼロ埋め1万個は
+順に 1.519 / 1.304 / 4.352 ms、65,536 桁2個は 1.254 / 1.314 / 2.709 ms。
+
 The redirect loop misses two thirds of Bash with 1,000 opens and
 restorations. The PTY case includes launching /bin/sh. The intervals
 overlap. A preliminary driver with a subprocess timeout added variable

@@ -411,14 +411,20 @@ echo after""")
             fd = self.terminal_session(editing=True, shell=shell)
             os.write(fd, b"\x1b[200~/bin/sh -c 'exit 130'\necho paste''STATUS=$?\x1b[201~\r")
             self.read_until(fd, b"pasteSTATUS=130\r\n")
-        fd = self.terminal_session(editing=True)
-        os.write(fd, b"\x1b[200~/bin/sh -c 'echo job\"\"READY; exec sleep 5'\necho bad > ran\x1b[201~\r")
-        self.read_until(fd, b"jobREADY\r\n")
-        os.write(fd, b"\x03")
-        self.read_until(fd, PROMPT)
-        os.write(fd, b"echo next''STATUS=$?\r")
-        self.read_until(fd, b"nextSTATUS=130\r\n")
-        self.assertFalse((self.cwd / "ran").exists())
+        for setup, pipe in ((b"", b""), (b"trap : INT; ", b""), (b"trap : INT; ", b" | cat")):
+            with self.subTest(setup=setup, pipe=pipe):
+                fd = self.terminal_session(editing=True)
+                job = b"/bin/sh -c 'echo job\"\"READY; exec sleep 5'"
+                os.write(fd, b"\x1b[200~" + setup + job + pipe + b"\necho bad > ran\x1b[201~\r")
+                self.read_until(fd, b"jobREADY\r\n")
+                os.write(fd, b"\x03")
+                self.read_until(fd, PROMPT)
+                os.write(fd, b"echo next''STATUS=$?\r")
+                self.read_until(fd, b"nextSTATUS=130\r\n")
+                self.assertFalse((self.cwd / "ran").exists())
+                # A trapped interrupt must not cancel the next independent paste.
+                os.write(fd, b"\x1b[200~/bin/sh -c 'exit 130'\necho fresh''STATUS=$?\x1b[201~\r")
+                self.read_until(fd, b"freshSTATUS=130\r\n")
 
     def test_interactive_parse_failure_updates_pipeline(self):
         for shell in (BASH, TONARI):

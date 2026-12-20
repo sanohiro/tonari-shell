@@ -8,8 +8,13 @@ zeros separately. For indirect expansion, GNU subst.c distinguishes an
 undeclared pointer from a declared variable without a value. Preserve
 that distinction through default operators, transforms and child shells.
 Handle compound redirect expansion and installation errors in the same
-scope so ERR observes the current failure. In the interactive loop use
-the unwind flow to identify SIGINT and refresh PIPESTATUS on parse errors.
+scope so ERR observes the current failure. In the interactive loop refresh
+PIPESTATUS on parse errors. An initial fix checked only Flow::Unwind.
+With an INT trap, the evaluator can consume the foreground signal and
+resume with 130. Remember the interruption for this input, including
+when the trap dispatcher receives it directly. Check a single job, a
+pipeline and a subsequent ordinary exit 130 with
+`test_pasted_exit_130_and_interrupt`.
 These changes address accepted input. The [terminal paste issue](https://github.com/sanohiro/tonari-shell/issues/124)
 remains open. See [witnesses](compatibility.md#issue-117) and
 [measurements](benchmarks.md#audit-117).
@@ -18,8 +23,10 @@ Linux x86-64 で数値範囲の桁数が書式処理の上限を超えると、�
 許容範囲内でも異常終了した。符号とゼロを分けて出力する。間接参照では
 未宣言と宣言済みで値がない状態を区別する。複合コマンドの転送先の展開と
 適用の失敗を同じ経路にまとめ、ERR が今回の失敗を参照できるようにした。
-対話時には中断を示す制御フローで SIGINT を判別し、構文エラー時には
-PIPESTATUS も更新する。端末が貼り付け開始を失う問題は #124 に残る。
+対話時には構文エラーで PIPESTATUS も更新する。初版では Flow::Unwind
+だけを見たため、INT トラップで評価を再開すると中断を見落とした。
+前景処理またはトラップ処理で受けた中断を入力ごとに記録し、単独の
+コマンドとパイプラインの中断、その次の通常終了 130 をテストした。端末が貼り付け開始を失う問題は #124 に残る。
 [確認手順](compatibility.md#issue-117)・[実測](benchmarks.md#audit-117)。
 
 ## 2026-12-20 · Interrupted paste recheck / 貼り付け割り込みの再確認

@@ -1548,6 +1548,9 @@ pub fn dispatch(session: &mut Session, status: u8) -> Flow {
             continue;
         }
         if let Some(command) = session.traps.entries.get(sig).map(|e| e.command.clone()) {
+            if sig == libc::SIGINT {
+                session.input_interrupted = true;
+            }
             let count = if sig == libc::SIGCHLD {
                 session.jobs.poll();
                 session
