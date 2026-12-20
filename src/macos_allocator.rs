@@ -1,7 +1,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::cell::{Cell, UnsafeCell};
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 struct Heap;
 
@@ -70,10 +70,94 @@ fn transient_size(size: usize) -> bool {
     (TRANSIENT_MIN..MAPPED_MIN).contains(&size)
 }
 
+// Keep the thread-local read out of line. Inlined, LLVM hoists Darwin's
+// TLV lookup call above the size test, onto every small allocation.
+#[cold]
+#[inline(never)]
+fn transient_scope_active(layout: Layout) -> bool {
+    layout.align() <= unsafe { libc::vm_page_size } && TransientPages::active()
+}
+
+#[inline(always)]
 fn transient_scope(layout: Layout) -> bool {
-    transient_size(layout.size())
-        && layout.align() <= unsafe { libc::vm_page_size }
-        && TransientPages::active()
+    transient_size(layout.size()) && transient_scope_active(layout)
+}
+
+// Word expansion, parsing and function calls release and immediately request
+// the same small blocks. Darwin's malloc and free cost several times a push
+// or pop here, and a thread-local lookup is itself a call on this platform.
+// One bounded process-wide cache sits behind a try-lock: the interpreter
+// thread takes it uncontended, and a thread that loses the race, or a child
+// forked while another thread held it, uses malloc directly.
+const QUANTUM: usize = 16;
+const CLASSES: usize = 512 / QUANTUM;
+const DEPTH: usize = 16;
+
+struct Cache {
+    busy: AtomicBool,
+    used: UnsafeCell<[u8; CLASSES]>,
+    blocks: UnsafeCell<[[*mut u8; DEPTH]; CLASSES]>,
+}
+
+unsafe impl Sync for Cache {}
+
+static CACHE: Cache = Cache {
+    busy: AtomicBool::new(false),
+    used: UnsafeCell::new([0; CLASSES]),
+    blocks: UnsafeCell::new([[ptr::null_mut(); DEPTH]; CLASSES]),
+};
+
+impl Cache {
+    #[inline(always)]
+    fn take(&self, class: usize) -> *mut u8 {
+        if self.busy.swap(true, Ordering::Acquire) {
+            return ptr::null_mut();
+        }
+        let block = unsafe {
+            let used = &mut (*self.used.get())[class];
+            if *used == 0 {
+                ptr::null_mut()
+            } else {
+                *used -= 1;
+                (*self.blocks.get())[class][*used as usize]
+            }
+        };
+        self.busy.store(false, Ordering::Release);
+        block
+    }
+
+    #[inline(always)]
+    fn put(&self, class: usize, block: *mut u8) -> bool {
+        if self.busy.swap(true, Ordering::Acquire) {
+            return false;
+        }
+        let kept = unsafe {
+            let used = &mut (*self.used.get())[class];
+            if *used as usize == DEPTH {
+                false
+            } else {
+                (*self.blocks.get())[class][*used as usize] = block;
+                *used += 1;
+                true
+            }
+        };
+        self.busy.store(false, Ordering::Release);
+        kept
+    }
+}
+
+// Darwin's malloc rounds these sizes to the same 16-byte steps, so a class
+// reserves no more than the request did.
+#[inline(always)]
+fn class(layout: Layout) -> Option<usize> {
+    (layout.size() <= CLASSES * QUANTUM && layout.align() <= QUANTUM)
+        .then(|| layout.size().saturating_sub(1) / QUANTUM)
+}
+
+// Every block of a class has the class size, whichever thread requested it.
+#[inline(always)]
+fn rounded(class: usize) -> Layout {
+    unsafe { Layout::from_size_align_unchecked((class + 1) * QUANTUM, QUANTUM) }
 }
 
 fn transient_slot(addr: usize) -> Option<&'static AtomicUsize> {
@@ -141,6 +225,13 @@ fn forget_transient(slot: &AtomicUsize) {
 // which Darwin's malloc uses to separate allocation types.
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if let Some(i) = class(layout) {
+            let block = CACHE.take(i);
+            if !block.is_null() {
+                return block;
+            }
+            return unsafe { System.alloc(rounded(i)) };
+        }
         if mapped(layout) {
             map_pages(layout.size())
         } else if transient_scope(layout) {
@@ -151,6 +242,14 @@ unsafe impl GlobalAlloc for Heap {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if let Some(i) = class(layout) {
+            let block = CACHE.take(i);
+            if !block.is_null() {
+                unsafe { block.write_bytes(0, layout.size()) };
+                return block;
+            }
+            return unsafe { System.alloc_zeroed(rounded(i)) };
+        }
         if mapped(layout) {
             map_pages(layout.size())
         } else if transient_scope(layout) {
@@ -162,7 +261,11 @@ unsafe impl GlobalAlloc for Heap {
 
     #[inline(never)]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if mapped(layout) {
+        if let Some(i) = class(layout) {
+            if !CACHE.put(i, ptr) {
+                unsafe { System.dealloc(ptr, rounded(i)) };
+            }
+        } else if mapped(layout) {
             unsafe { libc::munmap(ptr.cast(), layout.size()) };
         } else if transient_size(layout.size())
             && let Some(slot) = transient_slot(ptr.addr())
@@ -177,6 +280,22 @@ unsafe impl GlobalAlloc for Heap {
     #[inline(never)]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let next_layout = unsafe { Layout::from_size_align_unchecked(size, layout.align()) };
+        match (class(layout), class(next_layout)) {
+            (Some(from), Some(to)) if from == to => return ptr,
+            (None, None) => {}
+            // A cached block must have its class size, so crossing a class
+            // boundary in either direction takes a fresh block.
+            _ => {
+                let next = unsafe { self.alloc(next_layout) };
+                if !next.is_null() {
+                    unsafe {
+                        ptr::copy_nonoverlapping(ptr, next, layout.size().min(size));
+                        self.dealloc(ptr, layout);
+                    }
+                }
+                return next;
+            }
+        }
         let transient = transient_size(layout.size())
             .then(|| transient_slot(ptr.addr()))
             .flatten();
