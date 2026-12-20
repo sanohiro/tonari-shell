@@ -1,5 +1,95 @@
 # Startup and execution / 起動と実行性能
 
+<a id="editor-input"></a>
+## 2026-12-21 · Input and completion / 入力と補完
+
+Ryzen 9 5950X, WSL2 Linux x86-64, CPU 4 unless specified, Bash 5.2.37,
+fish 4.0.2. The two local static PIEs used `sh tools/build-release.sh`
+with independent PGO training. 43686e1 → bc62cdb, 3,002,104 → 3,012,920
+bytes, .text 2,761,490 → 2,771,549. No native macOS run.
+
+Repeat the [previous preview](#linux-redraw) and its Tab-only control.
+The README gives the median of three blocks of 60 fresh PTYs for each
+action. In µs, Tonari / Bash were 555 / 1157 for login, 86 / 85 for the
+first character, 339 / 347 for Tab, 133 / 134 for Enter and 77 / 78 for
+Up. The few µs separating individual keys varied across runs. Tab p95
+reached 640 µs vs 424 for Bash in block 2.
+[Block 1](linux-20261221/preview1.csv) ·
+[Block 2](linux-20261221/preview2.csv) ·
+[Block 3](linux-20261221/preview3.csv) ·
+[10,000 matches](linux-20261221/single.txt)
+
+For the [interleaved check](linux-20261221/check.txt), use six warmups
+and 120 fresh PTYs per block. Also measure 120 cycles after five warmups
+inside one shell per block. Send e, Ctrl-U plus a distinct echo command
+and Enter, then Up and Enter. Verify both outputs. Range of three block
+medians in µs. Sum Tab and Enter from the same session before taking
+the median.
+
+| Action | 43686e1 | bc62cdb | Bash |
+|---|---:|---:|---:|
+| First key | 87.7–88.2 | 85.5–85.7 | 82.3–83.7 |
+| Tab | 346.2–351.7 | 337.8–338.6 | 344.3–350.3 |
+| Enter | 140.9–142.4 | 133.8–134.8 | 133.6–134.0 |
+| Up | 76.1–76.9 | 75.5–76.0 | 75.6–76.0 |
+| Paired Tab + Enter | 493.7–495.9 | 471.4–475.6 | 479.7–490.4 |
+| Warm key | 80.5–169.1 | 71.3–74.5 | 71.9–74.7 |
+| Warm Ctrl-U + command | 218.7–242.0 | 180.3–188.0 | 142.9–149.1 |
+| Warm Up | 78.1–78.9 | 73.6–87.8 | 74.6–77.9 |
+
+[CPUs 4–7](linux-20261221/fmulti.txt) also favored Tonari for paired
+Tab and Enter in all three blocks. Bash led on Enter and Up separately.
+[Individual glyphs](linux-20261221/glyph.txt) include argv checks.
+Tonari led Bash on quoted ASCII, variable start, a Japanese character
+and consecutive quoted keys. Bash led on plain ASCII and when a function
+name became valid. The glyph test overlapped a build on CPUs 14–23.
+
+```sh
+PYTHONPATH=tools taskset -c 4 python3 docs/linux-20261221/interactive.py "$BASE" "$T" /bin/bash
+taskset -c 4 python3 tools/bench_key_paint.py "$T" --previous "$BASE" --bash /bin/bash --fish /usr/bin/fish --runs 15 --case ASCII --case 'Japanese commit' --case 'command becomes valid' --case consecutive --case 'variable start'
+```
+
+- `Highlight::can_append` avoids a lexical scan for an initial simple word.
+  `Highlight::verify` skips unrelated operand polls. `update_paths` compares
+  displayed underlines, keeping metadata checks. In a fresh PTY with an
+  existing file named file, type cat followed by 1, 2, 4 or 8 copies of
+  `file `. After 10 ms of quiet, send x, y, DEL, y six times, draining
+  to the same idle boundary after each key. The first x took 52, 71, 109
+  or 185 output bytes before and one after. All 24 redundant full frames
+  disappeared. [Data](linux-20261221/fpath.txt) include median time to
+  first output in µs, the first four byte counts, total carriage returns
+  and whether the initial underline appeared. No uniform latency gain.
+- `Keys::append_burst` defers the 4 KiB buffer until a second literal byte.
+  `Bindings::lookup` uses a generated CSI table and keeps custom bindings.
+  `EditorState::render_frame` can append a new history suggestion. Linux
+  yields before speculative work for a prefix without a cached hint.
+  `inline::suffix` skips parsing an obvious empty trailing word. The
+  [directory and command scans](#linux-redraw) still check matches.
+- Trials with reused PGO (incompatible counters discarded) progressed
+  from paint changes (3,004,952 bytes, Enter 131–132 µs) through key
+  decoding (3,004,248), empty suffix and yield (3,004,856), incremental
+  hints and a worker yield (3,004,824) to a cancellable 1 ms wait before
+  speculative command coloring with a visible hint (3,004,152). The last
+  step reduced warm key medians from 143–165 to 73–74 µs vs Bash 72.
+  The wait is after the hint. The final build retains the prefix yield
+  and avoids an additional yield in the history worker. Painting the
+  first byte separately (3,012,952 bytes) saved under 1 µs but increased
+  paired time in two of three blocks. Keep burst coalescing.
+
+同じ WSL2 上で配布用の静的 PIE を個別に学習。README は60回ずつ3組の
+中央値の中央の値。表は旧版・新版・Bash を順に入れ替えて各120回測った
+3組の中央値の範囲で、単位は µs。Tab と Enter は同じ試行の所要時間を
+足してから集計した。CPU 4 と CPU 4–7 の計6組すべてで、この合計は
+Bash より短かった。初文字や Enter 単独は条件で順位が変わり、同じシェルで
+Ctrl-U と別コマンドをまとめて送る試験ではまだ Bash が速い。
+
+パスの存在確認を維持し、下線の範囲が変わらない場合の再描画を省いた。
+矢印キーの表引き、空の補完語の解析省略、履歴候補の差分表示も採用。
+候補を表示済みのコマンド名は外部探索の前に最大 1 ms だけ次のキーを待つ。
+連続入力時の初文字の中央値は 143–165 から 73–74 µs に短縮した。
+先頭1バイトだけを分離する試作は改善が 1 µs 未満で、一連の操作が
+3組中2組で遅くなったため見送った。Mac 実機は未計測。
+
 <a id="linux-redraw"></a>
 ## 2026-12-20 · First frame and Tab / 初回描画と Tab
 

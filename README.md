@@ -52,13 +52,13 @@ We ran the Linux x86-64 distribution build (musl) and Bash without profiles on W
 
 | Action | Tonari | Bash |
 |---|---:|---:|
-| Start a login shell and see the first prompt | 0.557 ms | 1.160 ms |
-| Display the first character | 0.087 ms | 0.087 ms |
-| Press Tab to complete one filename among 1,000 | 0.348 ms | 0.350 ms |
-| Press Enter to see the output of `echo` | 0.135 ms | 0.135 ms |
-| Press ↑ to recall the previous command | 0.078 ms | 0.078 ms |
+| Start a login shell and see the first prompt | 0.555 ms | 1.157 ms |
+| Display the first character | 0.086 ms | 0.085 ms |
+| Press Tab to complete one filename among 1,000 | 0.339 ms | 0.347 ms |
+| Press Enter to see the output of `echo` | 0.133 ms | 0.134 ms |
+| Press ↑ to recall the previous command | 0.077 ms | 0.078 ms |
 
-With 10,000 matching names, Tab displayed the common prefix in **2.80 ms** for files (Bash 4.74 ms) and **17.72 ms** for commands on PATH (Bash 126.23 ms). [Medians over 15 sessions and test conditions](docs/benchmarks.md#linux-redraw)
+With 10,000 matching names, Tab displayed the common prefix in **2.76 ms** for files (Bash 4.68 ms) and **17.75 ms** for commands on PATH (Bash 125.78 ms). [Medians over 15 sessions and test conditions](docs/benchmarks.md#editor-input)
 
 ### Running scripts
 

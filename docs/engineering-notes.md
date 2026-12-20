@@ -1,5 +1,42 @@
 # Engineering notes / 開発知見
 
+## 2026-12-21 · Editor redraws and separate observations / 再描画と別件の観測
+
+`Highlight::update_paths` compares validated operands with the underlines
+in the rendered frame. Two spellings can occupy the same range. Verify
+with `cargo test --locked only_repaint_changed_underlines`. When a history
+hint is already on screen, an unfinished command can start a PATH worker
+for every keystroke. Give the next input up to 1 ms to cancel that work.
+An idle external name can therefore receive its color up to one polling
+interval later. See [Linux PTY measurements](benchmarks.md#editor-input).
+
+下線の更新は実際に描いた範囲と照合する。文字数が同じ別のパスへの
+置き換えも上記テストで確認できる。履歴候補を表示済みのとき、コマンド名の
+入力途中で毎回 PATH 探索を始めず、最大 1 ms の間に次の入力が来れば
+そちらを優先する。外部コマンドの色付け開始はその分遅れる場合がある。
+[Linux の計測](benchmarks.md#editor-input)を参照。
+
+Separate PTY observations on WSL2, reproduced on Tonari 0.2.9 at
+`/tmp/keys/final` (43686e1 source) and `/tmp/k2/quiet` (editor trial).
+`printf '%s\n' "${BASH_VERSION-}"` gave `5.2.0(1)-tonari`. Causes unconfirmed.
+These predate the redraw work.
+
+- After `bind '"xy": self-insert'`, typing `echo xy` prints x. Bash 5.3
+  inserts y. With `complete -W 'alphabet' echo` and `bind '"h": self-insert'`,
+  type `echo alp`, wait for the hint and send h, Right and Enter together.
+  It prints alph instead of accepting alphabet.
+- Underline an existing foo in `cat foo`, remove foo from another process,
+  then send x and DEL together. Ctrl-L still underlines the absent file.
+  With a private PATH containing zzabcdef, type zzab, create executable
+  zzabc externally and type c. The longer suffix remains visible although
+  typing zzabc at a fresh prompt offers none.
+
+上記2つの実行ファイルで再現した既存の別件で、原因は未確認。
+複数キーの self-insert は Bash の末尾文字と異なり先頭文字を挿入し、
+明示的に割り当てた h と右矢印を続けて送ると表示中の候補を受理しない。
+編集中に外部でファイルを削除すると下線が残る場合がある。完全一致する
+実行ファイルを追加した場合にも、以前の長い候補が残ることがある。
+
 ## 2026-12-20 · Command color on recall / 履歴呼び出し時のコマンド色
 
 On WSL2, a PTY trace showed a plain line followed by the same line with
