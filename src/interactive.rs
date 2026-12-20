@@ -478,7 +478,8 @@ pub(super) fn interactive_loop(
                     if let Some(miss) = &correction {
                         history.last_missing = Some(miss.name().into());
                     }
-                    if status == 128 + libc::SIGINT as u8 {
+                    // An ordinary exit 130 leaves subsequent pasted commands intact.
+                    if matches!(flow, Flow::Unwind(code) if code == 128 + libc::SIGINT as u8) {
                         paste_offset = paste.len();
                     }
                     if record {
@@ -502,6 +503,7 @@ pub(super) fn interactive_loop(
                     diagnostic!("{}", e.message());
                     paste_offset = paste.len();
                     status = 2;
+                    session.pipe_status.single(status);
                     if !paste_recorded && session.begin_history_line(text) {
                         session.persist_current_history(
                             session.get("PWD").as_deref(),

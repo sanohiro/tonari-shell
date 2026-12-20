@@ -349,13 +349,89 @@ x=$(echo t |
                 proc = self.command(shell, source)
                 self.assertEqual((proc.stdout, proc.stderr), (expected, b""))
 
+    def test_wide_padded_numeric_braces(self):
+        for shell in (BASH, TONARI):
+            for width in (65535, 65536, 65537):
+                with self.subTest(shell=shell, width=width):
+                    zero = "0" * width
+                    r = self.command(shell, "printf '%s\\n' {" + zero + "..-1}")
+                    self.assertEqual((r.returncode, r.stdout, r.stderr),
+                                     (0, (zero + "\n-" + zero[2:] + "1\n").encode(), b""))
+            r = self.command(shell, "echo {-002..2} {009..007} x{-02..1}y")
+            self.assertEqual(r.stdout, b"-002 -001 0000 0001 0002 009 008 007 x-02y x-01y x000y x001y\n")
+
+    def test_declared_indirection_with_nounset(self):
+        for shell in (BASH, TONARI):
+            for setup, ref in (("declare v", "v"), ("v[2]=x", "v[1]"),
+                               ("declare -a v", "v[@]"), ("declare v", "v[*]")):
+                with self.subTest(shell=shell, ref=ref):
+                    prefix = 'set -u; ' + setup + '; echo "'
+                    r = self.command(shell, prefix + '${!' + ref + '-ok}:${!' + ref + ':+no}"')
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"ok:\n", b""))
+                    for op in ("#p", "@A", ":1", "/p/q", "^^", ""):
+                        if not op and ref in ("v[@]", "v[*]"):
+                            continue  # A plain list of keys is valid.
+                        r = self.command(shell, prefix + '${!' + ref + op + '}"')
+                        self.assertEqual((r.returncode, r.stdout), (127, b""))
+                        self.assertIn(("!" + ref + ": unbound variable").encode(), r.stderr)
+            for child in ('(echo "${!v}")', 'x=$(echo "${!v}")',
+                          'cat <(echo "${!v}"); wait $!', 'coproc { echo "${!v}"; }; wait $!'):
+                with self.subTest(shell=shell, child=child):
+                    r = self.command(shell, 'set -u; declare v; ' + child + '; echo $?')
+                    self.assertEqual((r.returncode, r.stdout), (0, b'1\n'))
+                    self.assertIn(b"!v: unbound variable", r.stderr)
+            r = self.command(shell, 'set -u; unset v; echo "${!v-x}"')
+            self.assertIn(b"invalid indirect expansion", r.stderr)
+            r = self.command(shell, 'set -u; v=(""); echo "${!v[@]-x}"')
+            self.assertNotEqual(r.returncode, 0)
+
+    def test_compound_redirect_failure_records_status(self):
+        for shell in (BASH, TONARI):
+            for cmd, want in (("{ :; }", "4 5"), ("[[ x ]]", "4 5"), ("((1))", "4 5"),
+                              ("if true; then :; fi", "4 5"), ("( : )", "1"), (":", "1")):
+                for redir in ("<missing", '<"$file"', '< $many'):
+                    with self.subTest(shell=shell, cmd=cmd, redir=redir):
+                        r = self.command(shell, 'file=missing; many="a b"; (exit 4)|(exit 5); '
+                                         + cmd + ' ' + redir + '; echo "$? ${PIPESTATUS[*]}"')
+                        # Bash retains the earlier vector when no body ran.
+                        expected = "1" if shell == TONARI else want
+                        self.assertEqual(r.stdout, ("1 " + expected + "\n").encode())
+            r = self.command(shell, """set -e; unset z
+trap 'echo "ERR $? ${PIPESTATUS[*]}"' ERR
+false | true
+{ echo body; } >$z
+echo after""")
+            expected = b"ERR 1 1\n" if shell == TONARI else b"ERR 1 1 0\n"
+            self.assertEqual((r.returncode, r.stdout), (1, expected))
+        r = self.command(TONARI, 'false | true; ! { :; } <missing; echo "$? ${PIPESTATUS[*]}"')
+        self.assertEqual(r.stdout, b"0 1\n")
+
+    def test_pasted_exit_130_and_interrupt(self):
+        for shell in (BASH, TONARI):
+            fd = self.terminal_session(editing=True, shell=shell)
+            os.write(fd, b"\x1b[200~/bin/sh -c 'exit 130'\necho paste''STATUS=$?\x1b[201~\r")
+            self.read_until(fd, b"pasteSTATUS=130\r\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\x1b[200~/bin/sh -c 'echo job\"\"READY; exec sleep 5'\necho bad > ran\x1b[201~\r")
+        self.read_until(fd, b"jobREADY\r\n")
+        os.write(fd, b"\x03")
+        self.read_until(fd, PROMPT)
+        os.write(fd, b"echo next''STATUS=$?\r")
+        self.read_until(fd, b"nextSTATUS=130\r\n")
+        self.assertFalse((self.cwd / "ran").exists())
+
+    def test_interactive_parse_failure_updates_pipeline(self):
+        for shell in (BASH, TONARI):
+            fd = self.terminal_session(shell=shell)
+            os.write(fd, b'true | false\nif true; then\n)\necho "syntax=$? ${PIPESTATUS[*]}"\n')
+            self.read_until(fd, b"syntax=2 2\r\n")
+
     def test_indirection_through_a_declared_variable_without_a_value(self):
         source = """f() { local l; echo "[${!l-noref}][${!l:+set}][${!l}]"; }; f
 declare -x b; echo "[${!b-noref}]"
 c[2]=x; echo "[${!c:-noref}][${!c[1]-none}]"
 (unset nx; echo "[${!nx-noref}]") 2>/dev/null; echo "unset=$?"
 """
-        # Under set -u, Tonari still reports these as invalid indirect expansions.
         expected = b"[noref][][]\n[noref]\n[noref][none]\nunset=1\n"
         for shell in (BASH, TONARI):
             with self.subTest(shell=shell):

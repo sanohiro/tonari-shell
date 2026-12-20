@@ -1,5 +1,59 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Issue 117 follow-ups / 展開と終了状態の修正
+
+On Linux x86-64, the formatting width in `Range::append_value` could
+panic before the brace expansion byte limit applied. Write the sign and
+zeros separately. For indirect expansion, GNU subst.c distinguishes an
+undeclared pointer from a declared variable without a value. Preserve
+that distinction through default operators, transforms and child shells.
+Handle compound redirect expansion and installation errors in the same
+scope so ERR observes the current failure. In the interactive loop use
+the unwind flow to identify SIGINT and refresh PIPESTATUS on parse errors.
+These changes address accepted input. The [terminal paste issue](https://github.com/sanohiro/tonari-shell/issues/124)
+remains open. See [witnesses](compatibility.md#issue-117) and
+[measurements](benchmarks.md#audit-117).
+
+Linux x86-64 で数値範囲の桁数が書式処理の上限を超えると、展開サイズの
+許容範囲内でも異常終了した。符号とゼロを分けて出力する。間接参照では
+未宣言と宣言済みで値がない状態を区別する。複合コマンドの転送先の展開と
+適用の失敗を同じ経路にまとめ、ERR が今回の失敗を参照できるようにした。
+対話時には中断を示す制御フローで SIGINT を判別し、構文エラー時には
+PIPESTATUS も更新する。端末が貼り付け開始を失う問題は #124 に残る。
+[確認手順](compatibility.md#issue-117)・[実測](benchmarks.md#audit-117)。
+
+## 2026-12-20 · Interrupted paste recheck / 貼り付け割り込みの再確認
+
+[Issue #117](https://github.com/sanohiro/tonari-shell/issues/117), Pengwin
+WSL2 x86-64, Tonari 0.2.9 release at `0b653e8` (same runtime as
+`7d3d556`) and GNU Bash 5.2.37. In a fresh PTY per trial, start
+`--noprofile --norc -i` with TERM=xterm-256color. At the prompt send
+`ESC[200~draft`, Ctrl-C or Ctrl-\\, `printf '%s%s\n' LEFT RIGHT`, CR and
+`ESC[201~` in one write. Expect no execution before explicit acceptance.
+With Ctrl-\\ both shells printed the joined word in all five trials.
+With Ctrl-C neither printed it in five trials, but a separate trace showed
+Tonari trying to run the remaining arguments after canceling `printf`.
+Check diagnostics as well as output when verifying a fix.
+
+In Tonari, waiting for visible `draft` before sending the rest prevented
+the joined output in all five trials per key. Ctrl-\\ could still leave
+text in the editor. The existing split-marker test sends SIGINT after
+display, so it cannot establish behavior before the opener is decoded.
+The earlier workaround remains withdrawn. No macOS retest here.
+
+Pengwin WSL2 x86-64、Tonari 0.2.9 の上記リリースビルドと GNU Bash
+5.2.37 で、毎回新しい PTY を開き、上記の入力を一度に送った。明示的に
+確定するまでは実行しないのが期待値。Ctrl-\\ では両者とも5回すべてで
+連結した文字列を出力した。Ctrl-C では両者とも5回中出力なし。ただし
+別の記録で Tonari は `printf` を取り消した後、残りの引数をコマンドとして
+処理しようとした。修正確認では出力と診断の両方を調べる必要がある。
+
+Tonari で `draft` の表示を待って残りを送ると両キーとも5回ずつ連結出力は
+なかったが、Ctrl-\\ では編集行に文字列が残る場合がある。既存の
+`test_canceling_paste_preserves_split_end_marker_and_next_command` は
+表示後に SIGINT を送るので、開始記号の認識前は検証できない。以前の
+回避策は取り下げたまま。今回は macOS では再検証していない。
+
 ## 2026-12-20 · Inline demos / README 内での再生
 
 At `5d7c609`, GitHub rendered the three MP4 links as file anchors and

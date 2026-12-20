@@ -74,14 +74,27 @@ impl Range {
     }
 
     fn append_value(&self, index: u64, word: &mut String) {
-        use std::fmt::Write;
         let n = self.number(index);
         if self.letters {
             word.push(char::from(n as u8));
         } else if self.width == 0 {
             word.push_str(itoa::Buffer::new().format(n));
         } else {
-            write!(word, "{n:0width$}", width = self.width).expect("in-memory write");
+            // Dynamic fmt widths are bounded even when the result fits the expansion budget.
+            let mut buffer = itoa::Buffer::new();
+            let digits = buffer.format(n.unsigned_abs());
+            let sign = n < 0;
+            if sign {
+                word.push('-');
+            }
+            let padding = self.width.saturating_sub(digits.len() + usize::from(sign));
+            const ZEROS: &str = "00000000000000000000000000000000";
+            if let Some(zeros) = ZEROS.get(..padding) {
+                word.push_str(zeros);
+            } else {
+                word.push_str(&"0".repeat(padding));
+            }
+            word.push_str(digits);
         }
     }
 

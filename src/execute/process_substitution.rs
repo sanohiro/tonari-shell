@@ -318,6 +318,7 @@ pub(crate) fn launch(
         session.verbose = false;
         session.jobs.forked(true);
         session.interactive = false;
+        session.command_string = false;
         session.bind(assignments);
         let status = crate::execute_program(session, body, prior, true).child_status();
         crate::subshell::exit_child(session, status)

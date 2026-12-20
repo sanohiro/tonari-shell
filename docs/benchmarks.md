@@ -1,5 +1,40 @@
 # Startup and execution / 起動と実行性能
 
+<a id="audit-117"></a>
+## 2026-12-20 · Issue 117 / 数値範囲と対話入力
+
+Pengwin WSL2, x86-64 Ryzen 9 5950X CPU 4, local `cargo build --release --locked`,
+GNU Bash 5.3.20 built by `tools/ci/bash-source.sh`. Run
+`taskset -c 4 python3 tools/bench_audit_117.py FIRST FINAL BASH` with executable
+paths. Three warmups and 21 rotating runs, ms median (min–max).
+The first padded implementation converted the magnitude to a String and
+repeated zeros in a temporary String. The revision uses itoa and a shared
+32-zero string for common widths. A trial extending one zero at a time
+raised the 65,536-column median from 1.248 to 1.330 ms. Keep bulk padding.
+Local executable bytes were 3,891,664 at 7d3d556, 3,892,496 first and
+3,892,416 revised. These are development measurements of release builds.
+
+| Workload / 入力 | First / 初版 | Revised / 修正後 | Bash |
+|---|---:|---:|---:|
+| 10,000 padded numbers / ゼロ埋め1万個 | 1.513 (1.487–1.616) | 1.316 (1.288–1.404) | 4.363 (4.301–4.458) |
+| 65,536 digits × 2 / 2個 | 1.262 (1.224–1.333) | 1.260 (1.233–1.332) | 2.816 (2.730–2.923) |
+| 1,000 indirect defaults / 間接参照 | 1.324 (1.283–1.355) | 1.337 (1.304–1.486) | 2.667 (2.603–2.795) |
+| 1,000 group redirects / 複合リダイレクト | 5.882 (5.808–6.057) | 5.864 (5.794–5.991) | 7.869 (7.774–7.967) |
+| Enter to visible CODE=130 / 確定から表示 | 0.885 (0.792–1.102) | 0.880 (0.782–0.974) | 0.856 (0.795–1.081) |
+
+The redirect loop misses two thirds of Bash with 1,000 opens and
+restorations. The PTY case includes launching /bin/sh. The intervals
+overlap. A preliminary driver with a subprocess timeout added variable
+wait overhead, so use the checked-in driver for the table.
+
+上記環境で予備3回、順序を交替して21回。単位は ms、中央値（最小–最大）。
+初版は数値とゼロ列に一時文字列を作った。通常幅では itoa と固定のゼロ列を
+使う方が速い。1字ずつ追加する案では 65,536 桁が 1.248 から 1.330 ms に
+延びたため、一括書き込みを維持した。転送先を千回開いて復元する処理は
+Bash の 2/3 を超える。PTY は /bin/sh の起動を含み、測定範囲が重なる。
+予備試験ではタイムアウト付きプロセス待ちでばらつきが増え、表は同梱の
+計測スクリプトで取り直した。サイズはローカルの release ビルドで測定した。
+
 <a id="readme-preview"></a>
 ## 2026-12-20 · 1.0.0 preview / README 用の事前計測
 
