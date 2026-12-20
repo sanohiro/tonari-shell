@@ -1000,6 +1000,20 @@ pub(super) fn output_status(name: &str, result: io::Result<()>, status: u8) -> u
     }
 }
 
+// Both ends are closed at once, so they need no close-on-exec flags. Darwin
+// has no pipe2, and std sets each flag there with a further system call.
+fn pipe_available() -> bool {
+    let mut fds = [0; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    unsafe {
+        libc::close(fds[0]);
+        libc::close(fds[1]);
+    }
+    fds[0] > 2 && fds[1] > 2
+}
+
 pub(super) fn run_builtin(
     builtin: Builtin,
     cmd: &mut PreparedCommand,
@@ -1077,11 +1091,8 @@ fn run_redirected_builtin(
             bytes,
             cmd.read_redirect_word,
         )
-        && let Ok((reader, writer)) = io::pipe()
-        && reader.as_raw_fd() > 2
-        && writer.as_raw_fd() > 2
+        && pipe_available()
     {
-        drop((reader, writer));
         let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays, None);
         let result = input.run(session, &cmd.words[0], last_status);
         session.restore(bindings);

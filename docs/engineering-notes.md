@@ -1,5 +1,89 @@
 # Engineering notes / 開発知見
 
+<a id="darwin-small-blocks"></a>
+## 2026-12-20 · Small blocks on macOS / macOS の小さなメモリブロック
+
+Sampling a host build of 9dfd503d on an Apple M1 with `sample <pid> 2 1`,
+about a quarter of the samples in a loop of function calls with `local` were
+in Darwin's `malloc` and `free`. `_tlv_get_addr` held about 5% in every script
+loop. On macOS each thread-local read is a call. In `Heap::alloc`, LLVM had
+moved the read of `TRANSIENT_SCOPE` above the size test, so every allocation
+made that call.
+
+Three changes, measured in the [benchmark record](benchmarks.md#darwin-small-blocks):
+
+- The macOS allocator keeps up to 16 freed blocks for each 16-byte size up to
+  512 bytes in one process-wide table behind a try-lock. The interpreter
+  thread takes the lock uncontended. A thread that finds it held calls
+  `malloc` or `free` directly, and so does a child forked while another
+  thread held it. The classes match Darwin's own rounding, so a request
+  reserves no more than before. The table holds at most 132 KiB.
+- `Variables::insert` asked whether each new name came from the process
+  environment by binary search over the inherited names. A 256-bit filter over
+  length, first byte and last byte now rejects most names first. In the
+  `local` loop the search had been 7% of samples.
+- `read` from a short here-string probes for a free pipe and closes it at
+  once. The probe now calls `pipe` directly. `std::io::pipe` on macOS adds one
+  `ioctl` per end for close-on-exec.
+
+Verify with `cargo test --locked` (163 unit and 4 allocator fork tests),
+`REFERENCE_BASH=/opt/homebrew/bin/bash python3 tests/shell.py <binary> -q`
+(968 tests) and the `tests/review_*.py` suites. All passed on the release
+build. Linux builds were not run for this change. The allocator file is
+macOS only and the other two changes use no platform API beyond `pipe`.
+
+Still open, from the same profiles:
+
+- Other thread-local reads (`DATA_STATUS` on every builtin and arithmetic
+  command, the stack budget on every expanded word) are about 3% of script
+  loops on macOS. Unit tests run sessions on several threads, so these cannot
+  become process globals as they are.
+- `plan::Program` does not compile `?:`, `&&`, `||`, `,` or unary operators.
+  Such an expression runs the token parser on every evaluation. In a loop of
+  `$((i*3+1))`, `$((a%7))` and `$((a>b?a:b))`, that parser took 19% of samples.
+- `while read` from a regular file spends 83% of its time in one `read` and
+  one `lseek` per line. A loop of `echo` to one redirected file spends 84% in
+  one `write` per command. Deferring either needs a rule for every point where
+  another process or descriptor can observe the file.
+
+M1 上で 9dfd503d をプロファイルすると、`local` を含む関数呼び出しのループでは
+約 4 分の 1 が Darwin の `malloc` と `free`、どのスクリプトでも約 5% が
+`_tlv_get_addr` だった。macOS ではスレッドローカルの参照が毎回関数呼び出しに
+なる。`Heap::alloc` では LLVM がサイズ判定より前に `TRANSIENT_SCOPE` を
+読んでいたため、すべての確保でこの呼び出しが発生していた。
+
+変更は 3 点で、実測は[計測記録](benchmarks.md#darwin-small-blocks)にある。
+
+- macOS のアロケータは、512 バイトまでを 16 バイト刻みに分け、解放された
+  ブロックを各 16 個までプロセス全体の表に保持する。表は試行ロックで守り、
+  インタープリターのスレッドは競合なく取得する。ロック中に来た別スレッドと、
+  別スレッドがロック中に fork された子は `malloc` と `free` を直接呼ぶ。
+  刻みは Darwin の切り上げと同じなので、確保量は増えない。保持は最大 132 KiB。
+- `Variables::insert` は、新しい名前が環境変数由来かを継承名の二分探索で
+  調べていた。長さ・先頭・末尾のバイトによる 256 ビットのフィルタで先に除外
+  する。`local` のループではこの探索が 7% を占めていた。
+- 短い here-string を読む `read` は、空きパイプを確かめてすぐ閉じる。この確認
+  で `pipe` を直接呼ぶ。macOS の `std::io::pipe` は両端に `ioctl` を 1 回ずつ
+  追加する。
+
+上記のテストはリリースビルドですべて通過した。Linux のビルドは今回実行して
+いない。アロケータのファイルは macOS 専用で、残りの 2 点は `pipe` 以外に
+OS 固有の API を使わない。
+
+同じプロファイルで見つかり、未着手のもの。
+
+- ほかのスレッドローカル参照（組み込みコマンドと算術コマンドごとの
+  `DATA_STATUS`、単語の展開ごとのスタック残量）は macOS のスクリプトで約 3%。
+  単体テストが複数スレッドでセッションを動かすため、そのままプロセス全体の
+  変数にはできない。
+- `plan::Program` は `?:`、`&&`、`||`、`,`、単項演算子をコンパイルしない。
+  これらを含む式は評価のたびにトークンを解析する。`$((i*3+1))`、`$((a%7))`、
+  `$((a>b?a:b))` のループでは、この解析が 19% を占めた。
+- 通常ファイルからの `while read` は時間の 83% が 1 行ごとの `read` と
+  `lseek`、1 つのファイルに向けた `echo` のループは 84% がコマンドごとの
+  `write` である。まとめて行うには、ほかのプロセスや記述子からファイルが
+  見えるすべての箇所で同期する規則が要る。
+
 ## 2026-12-19 · Homebrew Bash path checks / Homebrew 版 Bash のパス判定
 
 On macOS arm64, a shared `~/.bashrc` skipped its Pay Respects setup in Tonari 0.2.9, because `[[ $BASH -ef /opt/homebrew/bin/bash ]]` tests file identity. With the version check in the [README](../README.md#macos-with-homebrew), Homebrew Bash 5.3.20 and Tonari run the block and macOS Bash 3.2.57 skips it.

@@ -358,11 +358,38 @@ fn is_collate_variable(name: &str) -> bool {
     matches!(name, "LC_ALL" | "LC_COLLATE" | "LANG")
 }
 
+// Sorted names from the process environment and the shell's own variables.
+// Most new bindings, such as function locals, match no environment name.
+// The filter rejects them without searching the list.
+struct InheritedNames {
+    names: Vec<Cow<'static, str>>,
+    environment: [u64; 4],
+}
+
+impl InheritedNames {
+    fn bit(name: &str) -> (usize, u64) {
+        let bytes = name.as_bytes();
+        let first = bytes.first().copied().unwrap_or(0) as usize;
+        let last = bytes.last().copied().unwrap_or(0) as usize;
+        let hash = (bytes.len() * 31 + first * 7 + last) & 255;
+        (hash / 64, 1 << (hash % 64))
+    }
+
+    fn in_environment(&self, name: &str) -> bool {
+        let (word, bit) = Self::bit(name);
+        self.environment[word] & bit != 0
+            && self
+                .names
+                .binary_search_by(|key| key.as_ref().cmp(name))
+                .is_ok_and(|i| matches!(self.names[i], Cow::Owned(_)))
+    }
+}
+
 // Any unrestricted mutation may change which bindings reach a child. Ordinary
 // scalar assignments only change membership when allexport is enabled.
 #[derive(Clone)]
 struct Variables {
-    inherited_names: std::cell::OnceCell<Rc<Vec<Cow<'static, str>>>>,
+    inherited_names: std::cell::OnceCell<Rc<InheritedNames>>,
     // A binding name is immutable, including while it is indexed for lookup.
     entries: HashMap<Box<str>, Variable>,
     environment_names: std::cell::OnceCell<Option<EnvironmentNames>>,
@@ -465,9 +492,11 @@ impl Variables {
         Self::inherited_names_in(&self.inherited_names)
     }
 
-    fn inherited_names_in<'a>(
-        cache: &'a std::cell::OnceCell<Rc<Vec<Cow<'static, str>>>>,
-    ) -> &'a [Cow<'static, str>] {
+    fn inherited_names_in(cache: &std::cell::OnceCell<Rc<InheritedNames>>) -> &[Cow<'static, str>] {
+        &Self::inherited_in(cache).names
+    }
+
+    fn inherited_in(cache: &std::cell::OnceCell<Rc<InheritedNames>>) -> &InheritedNames {
         // Only a fresh shell session changes the inherited process environment.
         // Shell bindings, tombstones and optional names remain live overlays.
         cache.get_or_init(|| {
@@ -533,7 +562,12 @@ impl Variables {
                     .then_with(|| matches!(a, Cow::Borrowed(_)).cmp(&matches!(b, Cow::Borrowed(_))))
             });
             names.dedup();
-            Rc::new(names)
+            let mut environment = [0; 4];
+            for name in names.iter().filter(|name| matches!(name, Cow::Owned(_))) {
+                let (word, bit) = InheritedNames::bit(name);
+                environment[word] |= bit;
+            }
+            Rc::new(InheritedNames { names, environment })
         })
     }
 
@@ -542,7 +576,7 @@ impl Variables {
     }
 
     fn reaches_child_with(
-        inherited_names: &std::cell::OnceCell<Rc<Vec<Cow<'static, str>>>>,
+        inherited_names: &std::cell::OnceCell<Rc<InheritedNames>>,
         name: &str,
         var: &Variable,
     ) -> bool {
@@ -551,10 +585,7 @@ impl Variables {
                 if !is_identifier(name) {
                     return std::env::var_os(name).is_some();
                 }
-                let names = Self::inherited_names_in(inherited_names);
-                names
-                    .binary_search_by(|key| key.as_ref().cmp(name))
-                    .is_ok_and(|i| matches!(names[i], Cow::Owned(_)))
+                Self::inherited_in(inherited_names).in_environment(name)
             })
     }
 

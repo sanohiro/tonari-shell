@@ -1,5 +1,86 @@
 # Startup and execution / 起動と実行性能
 
+<a id="darwin-small-blocks"></a>
+## 2026-12-20 · Small blocks on macOS / macOS の小さなメモリブロック
+
+Apple M1, macOS 27.2.1, nightly-2026-11-20, GNU Bash 5.3.20. `Before` is
+9dfd503d and `After` adds the three changes in the
+[notes](engineering-notes.md#darwin-small-blocks). Both are PGO builds from
+`sh tools/build-release.sh --target-dir <dir>` on the same machine.
+
+| Build / 版 | File B | `__text` B |
+|---|---:|---:|
+| Before | 2,215,216 | 2,006,656 |
+| After | 2,231,728 | 2,031,352 |
+
+The file grows 16,512 B and stays under the 2,500,000 B guideline.
+
+Median ms in a running shell, nine runs:
+`python3 tools/bench_scripts.py <after> --bash /opt/homebrew/bin/bash --previous <before> --timing started --runs 9 --case <name>`
+
+| Case / ケース | Before | After | Bash |
+|---|---:|---:|---:|
+| functions | 4.265 | 3.177 | 18.220 |
+| core-function | 3.624 | 2.829 | 28.635 |
+| local-ten | 3.284 | 2.698 | 8.287 |
+| field-split | 2.544 | 2.171 | 18.813 |
+| strings | 1.906 | 1.493 | 10.146 |
+| regex | 1.664 | 1.334 | 7.527 |
+| eval-fixed | 1.033 | 0.971 | 7.969 |
+| arithmetic | 1.741 | 1.675 | 15.181 |
+| read-lines | 2.900 | 2.780 | 10.725 |
+| here-string-builtin-read | 0.922 | 0.881 | 148.865 |
+| extended-patterns | 0.785 | 0.736 | 1.800 |
+| core-parse-functions | 0.706 | 0.697 | 1.107 |
+| array-slice-dense | 0.609 | 0.619 | 21.058 |
+| source-functions-repeat | 5.789 | 5.703 | 11.451 |
+
+Whole launches of one-line commands with `-c`, `PATH=/usr/bin:/bin`,
+`LC_ALL=en_US.UTF-8`, fastest of seven alternating runs. Of 62 commands, 26
+finished at least 4% sooner and none took more than 2% longer.
+
+| Command / コマンド | Before ms | After ms |
+|---|---:|---:|
+| `s="a:b:c:d:e:f:g:h"; IFS=:; for ((i=0;i<100000;i++)); do set -- $s; done` | 65.6 | 46.1 |
+| `a=({1..500}); for ((i=0;i<20000;i++)); do n=${#a[@]}; b=("${a[@]:10:5}"); done` | 30.1 | 22.5 |
+| `-n` on 20,000 one-line function definitions | 77.8 | 59.8 |
+| `for ((i=0;i<100000;i++)); do eval "v=$i"; done` | 33.0 | 26.0 |
+| `for ((i=0;i<50000;i++)); do read -r a b <<< "x $i"; done` | 105.2 | 83.0 |
+| `f(){ local a=$1 b=$2; r=$a$b; }; for ((i=0;i<100000;i++)); do f x "$i"; done` | 136.9 | 108.1 |
+| `f(){ local a b c d e; a=1 b=2 c=3 d=4 e=5; }; for ((i=0;i<100000;i++)); do f; done` | 158.3 | 127.6 |
+| `f(){ echo "v$1"; }; for ((i=0;i<20000;i++)); do x=$(f $i); done` | 18.4 | 14.9 |
+| `for ((i=0;i<300000;i++)); do :; done` | 24.3 | 24.2 |
+| `-c :` | 3.8 | 3.7 |
+
+`tools/bench.py` core cases, `bench_editing.py`, `bench_history.py` and
+`bench_completion.py --files 10000` stayed within run-to-run variation.
+
+Peak physical footprint from `/usr/bin/time -l`, KiB:
+
+| Command / コマンド | Before | After |
+|---|---:|---:|
+| `-c :` | 1,152 | 1,136 |
+| 50,000 `a+=("item$i")` | 3,344 | 3,200 |
+| 20,000 functions through `eval` | 18,672 | 18,496 |
+| 200,000 array elements of 71–76 bytes | 39,088 | 38,976 |
+
+Trials on a host `cargo build --release`, not kept:
+
+| Trial / 試作 | Result / 結果 |
+|---|---|
+| Ten rounded classes, as on Linux | Same speed. The array of 71–76-byte elements took 45,328 KiB against 39,152 KiB. |
+| 32 blocks per class | Within variation of 16. |
+| Owner thread read from `TPIDRRO_EL0` | 0–6% faster than the try-lock, within variation on most loops. |
+
+macOS の配布ビルド同士を同じ実機で比較した。ファイルは 16,512 B 増え、維持目安
+2,500,000 B の範囲内。起動済みシェルでの中央値は関数呼び出し・`local`・単語分割・
+文字列処理・正規表現で 15〜25% 短くなり、解析結果を再利用する読み込みと配列の
+スライスは変わらない。`-c` で起動から測った 62 種のコマンドでは 26 種が 4% 以上
+速くなり、2% を超えて遅くなったものはない。起動、キー入力、履歴、補完は誤差の
+範囲。最大メモリは同じか少し減った。Linux と同じ 10 段階に切り上げる試作は
+71〜76 バイトの要素の配列で 16% 多く使ったため、16 バイト刻みにした。1 段あたり 32 個の
+保持と、スレッドの判定をレジスタから読む方式は、差が誤差の範囲だったので見送った。
+
 <a id="linux-arm-outlining"></a>
 ## 2026-12-18 · Linux arm64 package / Linux arm64 配布サイズ
 
