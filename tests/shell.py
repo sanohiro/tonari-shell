@@ -1241,6 +1241,14 @@ show""")
                                  '); [[ $parent = "$id" ]]; echo "$?"')
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{same}\n".encode(), b""))
 
+    def test_here_capture_context(self):
+        self.compare('export LINENO\na=$(\n printenv LINENO <<<hi)\necho "$?:$a"', 0, b"0:3\n", minimum=5)
+        for redirect in ['<<< "$value"', '<<EOF\n$value\nEOF\n']:
+            source = ("value='a  b'; parent=$BASHPID; "
+                      """result=$(/bin/sh -c 'read -r x; echo "$PPID:$x"; exit 7' """ + redirect +
+                      '); status=$?; [[ ${result%%:*} = "$parent" ]]; echo "$?:$status:${result#*:}"')
+            self.compare(source, 0, b"1:7:a  b\n", minimum=5)
+
     def test_nonfinal_wait_and_compound_negation(self):
         os.mkfifo(self.cwd / "gate")
         for initial, final, stages, expected in [

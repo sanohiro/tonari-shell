@@ -6,7 +6,7 @@ pub(crate) struct Environment {
     buffer: String,
     entries: Vec<EntrySpan>,
     generation: Option<(u64, u64)>,
-    has_dynamic: bool,
+    pub(super) has_dynamic: bool,
     parent: Option<Rc<Environment>>,
 }
 

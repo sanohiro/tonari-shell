@@ -763,7 +763,7 @@ fn start(
         && output.is_none()
         && cmd.redirects.is_empty()
     {
-        match External::new(cmd, session)?.spawn_resolved(None, session, launch) {
+        match External::new(cmd, session)?.spawn_resolved(None, Some(session), launch) {
             Ok(pid) => {
                 #[cfg(target_os = "macos")]
                 launch.resume_spawned(pid);
@@ -899,6 +899,103 @@ fn fork_stage(
         crate::subshell::exit_child(session, code)
     }
     Ok(Stage::Child(pid))
+}
+
+pub(super) struct HereCapture {
+    exe: External,
+    _input: OwnedFd,
+    actions: spawn::FileActions,
+}
+
+// A redirected capture needs the substitution shell as the utility's
+// parent. Build inert arguments before fork so the child does not dirty
+// allocator pages cloning the syntax tree and expanding the input.
+pub(super) fn prepare_here_capture(
+    raw: &SimpleCommand<Word>,
+    session: &mut Session,
+    last: u8,
+) -> Option<HereCapture> {
+    let [r] = raw.redirects.as_slice() else {
+        return None;
+    };
+    if r.fd != 0
+        || r.variable.is_some()
+        || session.interactive
+        || session.xtrace
+        || session.traps.debug_handler()
+        || session.traps.error_handler()
+        || session.traps.in_action()
+        || session.nounset
+        || session.pending_path.is_some()
+        || session.keyword
+        || !raw.keyword_args.is_empty()
+        || !raw.words.iter().all(|w| w.as_literal().is_some())
+    {
+        return None;
+    }
+    let name = raw.words.first()?.as_literal()?;
+    if name.starts_with('%')
+        || !can_capture_external(name)
+        || session.functions.contains_key(name)
+        || session
+            .functions
+            .contains_key(PreparedCommand::MISSING_HOOK)
+    {
+        return None;
+    }
+    let stored = |name: &str| {
+        crate::subshell::inert_parameter(name, session)
+            && crate::word::is_identifier(name)
+            && session.stored_scalar(name).is_some()
+    };
+    match r.target {
+        Target::HereString
+            if r.word.as_literal().is_some() || r.word.single_parameter().is_some_and(stored) => {}
+        Target::HereDoc { expand }
+            if !expand || plain_here_parts(r.word.as_literal()?, |_, n| n.is_none_or(stored)) => {}
+        _ => return None,
+    }
+    if session.substitution_path
+        || !session.hashes.enabled
+        || session.is_nameref("PATH")
+        || session.is_nameref("EXECIGNORE")
+        || session.traps.child_ignores_chld()
+    {
+        return None;
+    }
+    let mut cmd = prepare(raw.clone(), session, last, CommandContext::Shell).ok()?;
+    cmd.environment = external::ChildEnvironment::Inherit;
+    let data = cmd.redirects.pop()?.word;
+    if data.len() > libc::PIPE_BUF {
+        return None;
+    }
+    if !name.contains('/') && cmd.cached_path(session, name).is_none() {
+        cmd.resolved = Some(hash::search(name, session).ok()??.path);
+    }
+    let exe = External::new(&cmd, session).ok()?;
+    if exe.env.has_dynamic {
+        return None;
+    }
+    let input = here_input::open(data.as_bytes(), here_input::PIPE_LIMIT, session)
+        .and_then(private_fd)
+        .ok()?;
+    let actions = spawn::FileActions::stdin(&input).ok()?;
+    Some(HereCapture {
+        exe,
+        _input: input,
+        actions,
+    })
+}
+
+impl HereCapture {
+    pub(super) fn launch(&self, session: &mut Session) -> Option<u8> {
+        let _interrupt = crate::traps::ForegroundInterrupt::new(session, true);
+        let pid = self.exe.spawn_image(&self.actions).ok()?;
+        Some(wait_foreground(pid, session).unwrap_or_else(|e| {
+            diagnostic!("{e}");
+            1
+        }))
+    }
 }
 
 // A single external process supplies both the captured bytes and the exit status.

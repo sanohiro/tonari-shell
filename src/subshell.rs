@@ -274,6 +274,12 @@ pub(crate) fn capture_input(
     }
     session.jobs.poll_changes(&mut session.traps);
     let (read, write) = std::io::pipe().map_err(|_| "cannot open command substitution pipe")?;
+    let prepared = match single {
+        Some(SimpleRef::Command(cmd)) if script.is_none() && !cmd.redirects.is_empty() => {
+            crate::execute::prepare_here_capture(cmd, session, last)
+        }
+        _ => None,
+    };
     let pid = session
         .fork_shell()
         .map_err(|_| "cannot fork command substitution")?;
@@ -334,6 +340,12 @@ pub(crate) fn capture_input(
             }
             unsafe { libc::_exit(i32::from(code.is_err())) }
         }
+        if let Some(plan) = &prepared
+            && let Some(code) = plan.launch(session)
+        {
+            crate::subshell::exit_child(session, code);
+        }
+        drop(prepared);
         let flow = match script {
             Some((source, line)) => crate::input::backquote_text(session, source, last, line),
             None if let Some(line) = site_line => {
@@ -350,6 +362,7 @@ pub(crate) fn capture_input(
     }
     // A writer can fill the pipe before it exits. Drain first, then reap even
     // when reading fails. The parent must drop its own writer to observe EOF.
+    drop(prepared);
     drop(write);
     read_output(read, pid, session, true)
 }
@@ -751,7 +764,7 @@ fn nested_output(word: &parser::Word, session: &Session, depth: usize) -> bool {
     }
 }
 
-fn inert_parameter(name: &str, session: &Session) -> bool {
+pub(crate) fn inert_parameter(name: &str, session: &Session) -> bool {
     matches!(name, "@" | "*" | "#")
         || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
         || (parser::is_identifier(name)

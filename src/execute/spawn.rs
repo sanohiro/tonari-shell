@@ -47,9 +47,25 @@ impl Drop for Attributes {
     }
 }
 
-struct FileActions(MaybeUninit<libc::posix_spawn_file_actions_t>);
+pub(super) struct FileActions(MaybeUninit<libc::posix_spawn_file_actions_t>);
 
 impl FileActions {
+    pub(super) fn stdin(input: &OwnedFd) -> io::Result<Self> {
+        let mut actions = Self::new()?;
+        actions.dup(input.as_raw_fd(), 0)?;
+        Ok(actions)
+    }
+
+    fn dup(&mut self, src: RawFd, dest: RawFd) -> io::Result<()> {
+        unsafe {
+            check(libc::posix_spawn_file_actions_adddup2(
+                self.0.as_mut_ptr(),
+                src,
+                dest,
+            ))
+        }
+    }
+
     fn new() -> io::Result<Self> {
         let mut raw = MaybeUninit::uninit();
         unsafe {
@@ -91,36 +107,33 @@ impl External {
         output: Option<&OwnedFd>,
     ) -> io::Result<libc::pid_t> {
         let mut actions = FileActions::new()?;
-        let mut dup = |src: RawFd, dest: RawFd| unsafe {
-            check(libc::posix_spawn_file_actions_adddup2(
-                actions.0.as_mut_ptr(),
-                src,
-                dest,
-            ))
-        };
         // The original pipe ends are close-on-exec and above fd 2.
         for (pipe, dest) in [(input, 0), (output, 1)] {
             if let Some(fd) = pipe {
-                dup(fd.as_raw_fd(), dest)?;
+                actions.dup(fd.as_raw_fd(), dest)?;
             }
         }
         let copies = if let Some((dest, fd)) = opened {
-            dup(fd.as_raw_fd(), dest)?;
+            actions.dup(fd.as_raw_fd(), dest)?;
             &redirects[1..]
         } else {
             redirects
         };
         for r in copies {
             let from = dup_source(r).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-            dup(from, r.fd)?;
+            actions.dup(from, r.fd)?;
         }
-        self.spawn_resolved(Some(&actions.0), session, Default::default())
+        self.spawn_resolved(Some(&actions.0), Some(session), Default::default())
+    }
+
+    pub(super) fn spawn_image(&self, actions: &FileActions) -> io::Result<libc::pid_t> {
+        self.spawn_resolved(Some(&actions.0), None, Default::default())
     }
 
     pub(super) fn spawn_resolved(
         &self,
         actions: Option<&MaybeUninit<libc::posix_spawn_file_actions_t>>,
-        session: &crate::Session,
+        session: Option<&crate::Session>,
         launch: crate::jobs::Launch,
     ) -> io::Result<libc::pid_t> {
         let path = match &self.search_paths {
@@ -148,6 +161,11 @@ impl External {
                 };
             match spawn(path, &self.argv) {
                 Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => {
+                    // A speculative capture retries in the substitution shell
+                    // so scripts inherit its command hash and source location.
+                    let Some(session) = session else {
+                        return Err(e);
+                    };
                     self.with_script(
                         path,
                         || Err(io::Error::from_raw_os_error(libc::ENOEXEC)),
