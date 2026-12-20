@@ -86,9 +86,9 @@ uses fresh profiles. Do not attribute the size difference to code alone.
 
 Yielding before speculative Linux inline lookups reduced Tab latency on one
 CPU. On CPUs 0–5 the gap narrowed or reversed. Combining the final frame
-and paste reset removed one write. In independent review, type `echo z` with
+and paste reset removed one write. In independent review, type ` echo z` (leading space) with
 only `zebrazz` present, wait for the hint and time `e`, Right, Enter as one
-packet through the next prompt. With history disabled, 60 trials per build
+packet through the next prompt. With `HISTCONTROL=ignorespace` and separate unpinned runs, 60 trials per build
 gave 0.417 / 0.450 → 0.378 / 0.432 ms using the original profile. Verify
 one reset and the printed filename. Enter alone after Tab was slower above.
 First-key tail latency varied. No general editor speedup claim.
@@ -112,7 +112,8 @@ hint for `cat files/it` took 0.840 → 0.849 ms and a saved suggestion
 
 Linux で候補の探索前に実行機会を譲ると単一 CPU の Tab が短縮。複数 CPU では
 差が縮むか逆転。確定時の書き込みを1回減らし、補完確定から次のプロンプトまで
-独立レビューで 0.417 → 0.378 ms。一方、Tab 直後の Enter 単独は上表では遅く、
+独立レビューで 0.417 → 0.378 ms。CPU を固定せずビルドごとに測定し、
+`HISTCONTROL=ignorespace` と先頭の空白で履歴への追加を避けた。一方、Tab 直後の Enter 単独は上表では遅く、
 初文字の p95 も変動。保存履歴の初回試行はホスト独自のプロンプトで時間切れ。
 上記3ファイルを空にした測定ではファイル候補も保存履歴もほぼ同じ。Mac は未計測。
 
