@@ -157,7 +157,15 @@ outside the timing.
 driver](#ci-wait) and include repeated inputs across groups. Compare
 the median of nine runs after two warmups. Tonari had lower medians
 than Bash in 125/125, ksh93 in 123/124, zsh in 15/15 and dash in
-14/15. With [61 trials](linux-20261221/preview/ci.script), 15 launches
+14/15. The median of `bash_median_ms / tonari_median_ms` over all
+125 rows was 6.803×. The everyday ranges use the smallest and largest
+Bash/Tonari time ratios for the four tasks on each platform.
+
+125行それぞれで Bash の実行時間の中央値を Tonari の中央値で割ると、
+倍率の中央値は6.803倍でした。普段の操作は各 OS で測った4項目の
+倍率の最小値と最大値を示しています。
+
+With [61 trials](linux-20261221/preview/ci.script), 15 launches
 of /usr/bin/true took 6.853 ms vs dash 6.839. Capturing cut 30 times
 took 22.810 ms vs ksh93 19.522. These comparisons are separate from the
 public suites and [hyperfine](linux-20261221/preview/ci.hf).
