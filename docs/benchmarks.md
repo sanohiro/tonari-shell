@@ -95,7 +95,80 @@ Bash の 2/3 を超える。PTY は /bin/sh の起動を含み、測定範囲が
 計測スクリプトで取り直した。サイズはローカルの release ビルドで測定した。
 
 <a id="readme-preview"></a>
-## 2026-12-20 · 1.0.0 preview / README 用の事前計測
+## 2026-12-20 · 1.0.0 preview, distribution build / 配布用ビルド
+
+The README now measures the [Linux CI artifact](https://github.com/sanohiro/tonari-shell/actions/runs/50616260051)
+(`shell-current`, PR head `ae2478e`, static musl, 2,973,816 B). The preview
+uses Tonari 0.2.9. Pengwin 13 on WSL2, Ryzen 9 5950X, Linux x86-64.
+Median / nearest-rank p95 in ms unless indicated. Lower is faster.
+Shell versions match the GNU comparison below.
+
+README の計測を通常の Cargo ビルドから Linux x86-64 の配布用バイナリに変更。
+1.0.0 公開前の Tonari 0.2.9 で測定。比較相手の版は下の GNU 版の表と共通。
+単位は ms、特記以外は中央値 / p95。小さいほど速い。
+
+### Interactive use / 対話操作
+
+| Shell | Prompt / 初回表示 | Key / 初文字 | Tab | Enter (echo) | ↑ / 履歴 |
+|---|---:|---:|---:|---:|---:|
+| Tonari | 0.580 / 0.655 | 0.084 / 0.094 | 0.403 / 0.742 | 0.411 / 0.482 | 0.087 / 0.117 |
+| Bash | 1.141 / 1.243 | 0.098 / 0.104 | 0.345 / 0.445 | 0.132 / 0.186 | 0.078 / 0.103 |
+
+CPU 4, six warmups, 60 fresh PTYs per shell, alternating order.
+Time exec to prompt with `--noprofile --norc -il`, then each key to the
+matching PTY bytes. Type `echo files/report-`, complete the unique
+`final.csv` suffix among 1,000 files, print the path and recall it.
+Verify the output again after recall. No saved history or GUI rendering.
+An initial harness lost prompts arriving with output. Preserve the
+remaining bytes for the prompt check. Bash led on Tab, echo and recall.
+
+CPU 4 で各6回の予備測定後、順番を交替して各60回。毎回新しい疑似端末で
+起動からプロンプト、各キーから対応する出力の受信までを測る。画面描画は含まない。
+保存履歴なしで上記の接頭辞から1,000件中唯一の候補を補完し、実行後に↑で
+呼び戻して再度パスの出力を確認。初版で出力と同時に届いたプロンプトを
+読み捨てたため、受信済み部分を引き継ぐよう修正した。Tab、echo、↑ は Bash が先行した。
+
+### Scripts / スクリプト
+
+| Shell | Launch / 起動 `-c true` | Log / ログ集計 | UnixBench ×1 | ×2 | ×4 | ×8 |
+|---|---:|---:|---:|---:|---:|---:|
+| Tonari | 0.521 / 0.596 | 2.077 / 2.150 | 5.272 | 5.918 | 7.152 | 9.603 |
+| Bash | 0.943 / 1.028 | 5.138 / 5.270 | 6.565 | 7.358 | 8.518 | 11.292 |
+| ksh93 | 0.918 / 1.036 | 1.576 / 1.638 | 6.063 | 6.914 | 8.128 | 10.719 |
+| zsh | 1.985 / 2.120 | 23.413 / 23.923 | 11.108 | 11.973 | 13.588 | 17.594 |
+| dash | 0.645 / 0.785 | 11.244 / 11.497 | 5.068 | 5.818 | 6.883 | 9.770 |
+| fish | 1.535 / 1.674 | — | — | — | — | — |
+
+On CPU 4 rotate six shells for six warmups and 60 launch trials. Use
+[hyperfine](https://github.com/sharkdp/hyperfine) 1.19.0 with `-N`, three warmups
+and 30 runs per shell in table order for a 1,000-line synthetic access log.
+Preflight checks 100 HTTP 5xx responses and 49,500 bytes. ksh93 led here.
+fish only runs the launch comparison because the scripts use sh syntax.
+
+[UnixBench](https://github.com/kdlucas/byte-unixbench/tree/357c27188a54d3963bc4372dc7bf5c545e89e0fd)
+columns show elapsed medians including startup on CPUs 4–11. Replace the
+hardcoded worker shell in multi.sh with the shell under test. Run tst.sh
+unchanged (sort, od, grep, tee, wc, cleanup). Rotate after one warmup
+for 15 rounds. Check driver status and empty output. The driver discards
+worker results. These are script timings, separate from the UnixBench index.
+dash led at 1–4 workers. The eight-worker gap was small.
+
+起動は CPU 4 で予備6回、順番を変えながら60回。ログ集計は同じ CPU で
+hyperfine を使い、表の順に予備3回と本計測30回。1,000行から HTTP 5xx が
+100件、計49,500バイトになることを事前検証した。最速は ksh93。
+sh 構文を使うため fish は起動のみ。UnixBench は multi.sh の呼び出し先を
+比較対象にして tst.sh をそのまま実行。CPU 4〜11、予備1回、順番を変え15回。
+起動込みの中央値で、総合指数とは別。親の終了状態と出力が空なことを確認し、
+各子の処理結果は元の仕様通り破棄する。1〜4並列は dash が先行し、8並列は僅差。
+
+```sh
+# Set TONARI to the executable and UNIX to the pinned UnixBench checkout.
+taskset -c 4 python3 tools/bench_preview.py "$TONARI" /bin/bash /bin/ksh93 /bin/zsh /bin/dash
+taskset -c 4 python3 tools/bench_readme.py "$TONARI" /bin/dash /bin/bash /bin/ksh93 /bin/zsh /bin/fish
+taskset -c 4-11 python3 tools/bench_workloads.py unixbench "$TONARI" /bin/bash /bin/ksh93 /bin/zsh /bin/dash --source "$UNIX" --runs 15
+```
+
+## 2026-12-20 · Previous GNU preview / 旧 GNU 版での事前計測
 
 “1.0.0 Preview” names the demo. The measured binary was Tonari 0.2.9 at
 `72e8948`, a local release build (3,938,184 B). Pengwin 13 on WSL2,
@@ -127,7 +200,7 @@ from Debian 1.0.10-2. Only Bash and Tonari used the PTY login test
 Python process launch, output capture and exit. The loop checks `10000`
 on stdout. fish uses different syntax and skips it. An initial fish run
 reported missing rbenv and bass in system scripts. The recorded runs use
-fish `-N` and zsh `-f` with a temporary HOME. The video uses these
+fish `-N` and zsh `-f` with a temporary HOME. The original video used these
 medians and illustrative animation timing.
 
 実行ファイルのパスは環境に合わせる。今回は Debian 1.0.10-2 から取り出した
@@ -144,8 +217,7 @@ ksh93 を使用。PTY ログイン試験は Bash と Tonari に `--noprofile --n
 The earlier README at `0b653e8` measured 0.902 ms for Tonari and 0.894 ms for
 ksh93. Before the link change the README harness gave 0.915 vs 0.912 ms
 on `8765e1a`. The first revised run is in the preview table above. A repeat
-gave 0.866 vs 0.903 ms. Keep the first run for every chart, including the
-other shells. zsh varied from 6.508 to 10.846 ms between those two runs.
+gave 0.866 vs 0.903 ms. The original charts used the first run for every shell. zsh varied from 6.508 to 10.846 ms between those two runs.
 
 For the direct comparison, copy both local builds to the same directory.
 Use the x86-64 static PIE from PR #126 for the musl control. Pengwin 13

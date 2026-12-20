@@ -25,9 +25,9 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 </details>
 
 <details>
-<summary>起動とループの速度を比較する（15秒）</summary>
+<summary>起動、ログ集計、UnixBench のシェル処理を比較する（20秒）</summary>
 
-![初回プロンプト、6シェルの起動と終了、5シェルの1万回加算の中央値](docs/media/speed.gif)
+![初回プロンプト、起動と終了、ログ集計、UnixBench の8並列処理](docs/media/speed.gif)
 
 </details>
 
@@ -35,9 +35,25 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ## 1.0.0 プレビュー
 
-WSL2 の実測で、設定ファイルを読み込まずにログインシェルを起動してから最初のプロンプトが出るまで、Tonari は **0.892 ms**、Bash は **1.144 ms** でした。下のグラフでは別途、各シェルで `true` またはループを実行し、起動から終了までを測っています。
+Linux x86-64 配布用ビルド（musl）を WSL2 で測った中央値です。
 
-[![左は6シェルの起動と終了、右は5シェルでの1万回の加算。Tonari はそれぞれ 0.870 ms、3.123 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+### 対話操作
+
+設定ファイルなしで起動し、各操作の結果が疑似端末に届くまでを60回測りました。
+
+| 操作 | Tonari | Bash |
+|---|---:|---:|
+| ログインシェルの起動から初回プロンプトまで | 0.580 ms | 1.141 ms |
+| 最初の1文字を表示 | 0.084 ms | 0.098 ms |
+| 1,000ファイルから Tab で1件を補完 | 0.403 ms | 0.345 ms |
+| Enter で `echo` の結果を表示 | 0.411 ms | 0.132 ms |
+| ↑ で直前のコマンドを表示 | 0.087 ms | 0.078 ms |
+
+### スクリプト実行
+
+5つのシェルで起動から終了までを比較しました。左は hyperfine で測ったアクセスログ1,000行の集計、右は UnixBench のシェルスクリプトを8並列で実行した時間です。
+
+[![ログ集計は ksh93 が 1.576 ms、Tonari が 2.077 ms。8並列は Tonari が 9.603 ms、dash が 9.770 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
 
 [測定値・バージョン・再現手順](docs/benchmarks.md#readme-preview) · [その他のベンチマーク](#速度)
 

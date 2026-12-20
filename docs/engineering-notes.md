@@ -1,8 +1,20 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Timing the release / 配布版の計測
+
+The static musl CI build already launched faster than dash here. The GNU
+link change cannot explain that result. Keep the build identity with each
+measurement and check interaction separately. A shorter time to first
+prompt did not predict Tab or history latency. Reproduce with
+[the PTY, hyperfine and UnixBench commands](benchmarks.md#readme-preview).
+
+この環境で静的 musl 配布版は GNU 版のリンク変更前から dash より起動が速い。
+ビルドを明記し、初回表示とキー操作を分けて測る。初回表示の優位は Tab や
+履歴呼び出しには及ばなかった。[再現手順](benchmarks.md#readme-preview)
+
 ## 2026-12-20 · Linux startup and the unwinder / Linux 起動時のリンク
 
-The README comparison uses a local Cargo release. On native x86-64
+The original README comparison used a local Cargo release. On native x86-64
 GNU/Linux, `strace -e openat,mmap target/release/tonari -c true` showed
 that even a shell doing no I/O mapped libgcc_s. The compiler's libgcc_eh
 archive can satisfy Rust's unwind references during linking. Check
@@ -15,7 +27,7 @@ and builds that unwind panics. This keeps the static musl release path
 independent of the host compiler's unwinder.
 [Measurements and controls](benchmarks.md#linux-gnu-launch)
 
-README で使う通常の Cargo ビルドでは、`true` だけでも libgcc_s の読み込みが
+旧 README で使った通常の Cargo ビルドでは、`true` だけでも libgcc_s の読み込みが
 発生した。GNU/Linux のネイティブビルドでコンパイラ付属の libgcc_eh が
 利用できる場合は、リンク時にアンワインド用シンボルを解決する。
 上記の readelf で Pengwin 上の共有依存が libc のみになることを確認した。

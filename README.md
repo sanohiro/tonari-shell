@@ -25,9 +25,9 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 </details>
 
 <details>
-<summary>Compare startup and loop times (15s)</summary>
+<summary>Compare startup, log processing and UnixBench shell scripts (20s)</summary>
 
-![Median times to the first prompt, to launch and exit six shells, and to run 10,000 increments in five shells](docs/media/speed.gif)
+![First prompt, launch and exit, a log report and eight UnixBench workers](docs/media/speed.gif)
 
 </details>
 
@@ -35,9 +35,25 @@ Keystrokes are paced for readability. The timings come from separate runs.
 
 ## 1.0.0 preview
 
-With startup files disabled, Tonari reached the first login prompt in **0.892 ms** and Bash in **1.144 ms** on this WSL2 machine. The charts below measure separate processes running `true` or a shell loop, including launch and exit.
+Medians on WSL2 using the Linux x86-64 distribution build (musl).
 
-[![Six shells launching and exiting, then five running 10,000 increments. Tonari took 0.870 ms and 3.123 ms respectively.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+### Interactive use
+
+We started each shell without profiles and timed 60 sessions until the pseudo-terminal received each result.
+
+| Action | Tonari | Bash |
+|---|---:|---:|
+| Start a login shell and see the first prompt | 0.580 ms | 1.141 ms |
+| Display the first character | 0.084 ms | 0.098 ms |
+| Press Tab to complete one filename among 1,000 | 0.403 ms | 0.345 ms |
+| Press Enter to see the output of `echo` | 0.411 ms | 0.132 ms |
+| Press ↑ to recall the previous command | 0.087 ms | 0.078 ms |
+
+### Running scripts
+
+Both tests include launch and exit. The left chart uses hyperfine to time a report on 1,000 access log lines. The right chart times eight UnixBench shell script workers running in parallel.
+
+[![Log report in 1.576 ms for ksh93 and 2.077 ms for Tonari. Eight workers in 9.603 ms for Tonari and 9.770 ms for dash.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
 
 [Measurements, versions and commands](docs/benchmarks.md#readme-preview) · [More benchmarks](#speed)
 
