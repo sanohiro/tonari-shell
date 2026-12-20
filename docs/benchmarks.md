@@ -1,5 +1,93 @@
 # Startup and execution / 起動と実行性能
 
+<a id="linux-redraw"></a>
+## 2026-12-20 · First frame and Tab / 初回描画と Tab
+
+WSL2 x86-64, Ryzen 9 5950X, CPU 4, Bash 5.2.37. Local static PIE
+`76e4cb4` → `1e8a6e8`, 2,988,472 → 3,002,104 bytes, .text 2,747,979 →
+2,761,490 bytes. Both used `sh tools/build-release.sh` with separate PGO
+training. Repeat the [preview command](#linux-records) three times.
+README uses the median of the three 60-session medians for each action.
+[Run 1](linux-20261220/1e8a6e8/preview1.csv) ·
+[Run 2](linux-20261220/1e8a6e8/preview2.csv) ·
+[Run 3](linux-20261220/1e8a6e8/preview3.csv)
+
+| PTY action (ms) | Tonari | Bash | Tonari p95 range | Bash p95 range |
+|---|---:|---:|---:|---:|
+| Login | 0.557 | 1.160 | 0.594–0.625 | 1.232–1.299 |
+| First key | 0.087 | 0.087 | 0.099–0.907 | 0.104–0.109 |
+| Tab, unique file | 0.348 | 0.350 | 0.453–0.633 | 0.463–0.486 |
+| Enter to echo | 0.135 | 0.135 | 0.156–0.413 | 0.156–0.168 |
+| Up | 0.078 | 0.078 | 0.104–0.111 | 0.096–0.111 |
+
+Rotate the two builds and Bash through `bench_preview.interact`, six warmups
+then 120 fresh PTYs per shell per block. Range of three block medians in µs.
+Tab plus Enter sums paired times before taking the median.
+
+| Action | Before | After | Bash |
+|---|---:|---:|---:|
+| First key | 90.5–90.6 | 86.7–87.6 | 85.3–87.7 |
+| Tab | 354.4–357.2 | 345.4–351.1 | 347.0–348.2 |
+| Enter | 179.4–181.7 | 136.4–139.5 | 135.7–136.6 |
+| Up | 86.8–87.0 | 77.9–78.5 | 77.1–77.4 |
+| Tab plus Enter | 525.3–531.7 | 487.9–493.4 | 485.2–486.6 |
+
+The earlier [Enter gap](#linux-records) narrowed to a few µs. In a separate
+control on the d0b3395 CI executable (2,978,968 bytes), setting
+`TONARI_SYNTAX_HIGHLIGHT=0` reduced Enter from 176–180 to 144–145 µs.
+A PTY write trace showed a second full frame to color the builtin.
+`Highlight::prime_command` avoids that repaint on full frames. The trial
+with the old profile (2,991,512 bytes, mismatched counts discarded) gave
+137–139 µs with color on. Retain the change. First-key and Enter tails
+still vary. Login uses the same prompt path. Ordinary appended keys retain
+incremental paint and `terminal_read` signal handling.
+
+同じ WSL2 で配布用ビルドを個別に学習。上表は各60回の中央値を3回測った
+中央の値と p95 の範囲。下表は旧版・新版・Bash を各120回ずつ順番を変えて
+測った3組の中央値の範囲。組み込みの色付けによる再描画を省き、Enter と
+履歴の差は数 µs まで縮まった。初文字と Enter の遅い試行にはばらつきが残る。
+
+### Common prefix among 10,000 names / 1万件の共通部分
+
+Use three warmups then 15 rotating fresh PTYs per case. Only the serial
+repeat supplies the README figures. The first run overlapped shell tests.
+Median / p95 in ms, from Tab to the inserted `-0` in `item-00000.dat`
+through `item-09999.dat`. Verify the draft with Ctrl-L after appending
+`@`. This measures the visible prefix. It excludes selection and listing
+the entire directory.
+
+| Prefix | 76e4cb4 | 1e8a6e8 | Bash |
+|---|---:|---:|---:|
+| `: files/item` | 2.766 / 2.837 | 2.799 / 2.891 | 4.735 / 5.034 |
+| `demo files/item` with `complete -f demo` | 2.768 / 2.993 | 2.797 / 3.296 | 5.883 / 6.031 |
+| `item` on PATH | 17.684 / 18.695 | 17.718 / 24.158 | 126.232 / 127.241 |
+
+[First](linux-20261220/1e8a6e8/tab1.txt) ·
+[Serial](linux-20261220/1e8a6e8/tab2.txt) ·
+[Original Tab plus @](linux-20261220/1e8a6e8/typeahead.txt).
+The original harness sends Tab and @ together. `preview::during` can
+display @ while `complete::at` still processes matches. Its 0.147–0.157 ms
+medians measure typeahead. Tab alone reaches the directory scan, including
+executable checks for command names. A cached listing would need to track
+filesystem changes. This advantage over Bash predates the redraw change.
+
+Use empty system profile, inputrc and bash.bashrc. Set BASE and T to the
+two executable paths. This temporary copy changes only the timed marker
+and the timing of the following character.
+
+```sh
+taskset -c 4 python3 tools/bench_completion.py "$BASE" "$T" --bash /bin/bash --files 10000 --runs 15
+tmp=$(mktemp -d)
+sed 's/elapsed = timed_keys(fd, b"\\t@", b"@")/elapsed = timed_keys(fd, b"\\t", suffix)\n        os.write(fd, b"@")/' tools/bench_completion.py > "$tmp/solo.py"
+PYTHONPATH=tools taskset -c 4 python3 "$tmp/solo.py" "$BASE" "$T" --bash /bin/bash --files 10000 --runs 15
+```
+
+従来の試験は Tab と @ を同時に送り、探索中でも表示できる @ までを測る。
+今回は Tab だけを送り、1万件に共通する `-0` が表示されてから @ を追加し、
+Ctrl-L で行全体を照合した。候補一覧の全件表示や選択は含まない。予備3回、
+本測定15回の中央値 / p95。初回はシェル試験と並行したので、README には
+単独実行の値を使った。大規模補完の優位は描画変更前からある。Mac は未再測定。
+
 <a id="linux-final"></a>
 ## 2026-12-20 · Release candidate measurements / 最終候補の再測定
 

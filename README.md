@@ -48,15 +48,17 @@ In the separate [shbench](https://github.com/ksh-community/shbench) suite, Tonar
 
 ### Interactive use
 
-We ran the Linux x86-64 distribution build (musl) and Bash without profiles on WSL2. Each time is the median over 60 sessions, measured until the pseudo-terminal received the result.
+We ran the Linux x86-64 distribution build (musl) and Bash without profiles on WSL2. We timed each action until the pseudo-terminal received the result and report the median of three 60-session medians.
 
 | Action | Tonari | Bash |
 |---|---:|---:|
-| Start a login shell and see the first prompt | 0.563 ms | 1.173 ms |
-| Display the first character | 0.088 ms | 0.083 ms |
-| Press Tab to complete one filename among 1,000 | 0.354 ms | 0.350 ms |
-| Press Enter to see the output of `echo` | 0.165 ms | 0.136 ms |
-| Press ↑ to recall the previous command | 0.088 ms | 0.078 ms |
+| Start a login shell and see the first prompt | 0.557 ms | 1.160 ms |
+| Display the first character | 0.087 ms | 0.087 ms |
+| Press Tab to complete one filename among 1,000 | 0.348 ms | 0.350 ms |
+| Press Enter to see the output of `echo` | 0.135 ms | 0.135 ms |
+| Press ↑ to recall the previous command | 0.078 ms | 0.078 ms |
+
+With 10,000 matching names, Tab displayed the common prefix in **2.80 ms** for files (Bash 4.74 ms) and **17.72 ms** for commands on PATH (Bash 126.23 ms). [Medians over 15 sessions and test conditions](docs/benchmarks.md#linux-redraw)
 
 ### Running scripts
 

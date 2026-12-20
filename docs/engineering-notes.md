@@ -1,5 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Command color on recall / 履歴呼び出し時のコマンド色
+
+On WSL2, a PTY trace showed a plain line followed by the same line with
+a green builtin name after recall. The second write can overlap the next
+keystroke. For full redraws, `EditorState::render_frame` now resolves
+keywords, functions, active aliases and enabled builtins in memory before
+painting. Keep filesystem checks in `Highlight::verify` after display.
+Incremental edits can emit adjacent spans of the same color. Use Ctrl-L
+when checking contiguous spans and check the first frame separately with
+`python3 tests/shell.py "$T" -k recall_colors -k syntax_colors`.
+[PTY measurements and controls](benchmarks.md#linux-redraw)
+
+WSL2 の疑似端末で履歴を呼び出すと、組み込み名を緑にするために同じ行を
+もう一度書き出していた。次のキー操作と重なるため、全体を描くときは
+予約語、関数、有効なエイリアスと組み込みを先にメモリ上で判定する。
+ファイルの確認は初回表示後に残す。差分描画では同色の範囲が分かれるので、
+連続した色の検査では Ctrl-L で再描画し、履歴の初回表示は別に検査する。
+上記コマンドと[計測記録](benchmarks.md#linux-redraw)で確認できる。
+
 ## 2026-12-20 · Repeated record processing / レコード処理の反復
 
 In `PreparedCommand::literal_builtin`, classify the spelling of literal

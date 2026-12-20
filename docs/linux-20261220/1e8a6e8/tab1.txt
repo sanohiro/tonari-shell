@@ -1,0 +1,18 @@
+shell | case | samples | median / p95 (ms unless labeled bytes)
+76e4cb4 | recent hint | 195 | 0.131 / 0.250
+76e4cb4 | no hint | 165 | 0.094 / 0.229
+76e4cb4 | oldest hint: typed key | 15 | 0.081 / 0.744
+76e4cb4 | oldest hint: visible suggestion | 15 | 0.235 / 0.751
+76e4cb4 | files | 15 | 2.798 / 2.945
+76e4cb4 | complete -f | 15 | 2.755 / 2.836
+76e4cb4 | PATH | 15 | 18.442 / 20.090
+1e8a6e8 | recent hint | 195 | 0.124 / 0.251
+1e8a6e8 | no hint | 165 | 0.094 / 0.208
+1e8a6e8 | oldest hint: typed key | 15 | 0.081 / 0.087
+1e8a6e8 | oldest hint: visible suggestion | 15 | 0.214 / 0.336
+1e8a6e8 | files | 15 | 2.828 / 3.334
+1e8a6e8 | complete -f | 15 | 2.837 / 2.952
+1e8a6e8 | PATH | 15 | 18.632 / 20.904
+/usr/bin/bash | files | 15 | 4.780 / 5.219
+/usr/bin/bash | complete -f | 15 | 5.883 / 6.660
+/usr/bin/bash | PATH | 15 | 129.119 / 134.456
