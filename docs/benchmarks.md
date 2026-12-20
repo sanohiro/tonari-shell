@@ -104,14 +104,15 @@ gave 10.751 ms for Tonari and 11.428 for dash with eight workers.
   each round with five warmups, 15 timed rounds and blocking waits.
   [Individual times](linux-20261221/preview/pipes.csv).
 
-Run from the repository root with absolute paths to both binaries and
-the three upstream checkouts. The PTY test used an isolated environment
+Run from the repository root. Set BASE to the [0f13909 CI binary](https://github.com/sanohiro/tonari-shell/actions/runs/50686699703),
+T to the 22e2b7e CI binary and K to ksh93. Use absolute paths for
+those binaries and the three upstream checkouts. The PTY test used an isolated environment
 with /etc/profile, /etc/inputrc and /etc/bash.bashrc empty.
 
 ```sh
 export PYTHONPATH=tools
 p=docs/linux-20261221/preview
-taskset -c 4 python3 docs/linux-20261221/queued/daily.py "$T" /bin/bash
+taskset -c 4 python3 docs/linux-20261221/queued/daily.py "$BASE" "$T" /bin/bash
 tmp=$(mktemp -d)
 sed 's/elapsed = timed_keys(fd, b"\\t@", b"@")/elapsed = timed_keys(fd, b"\\t", suffix)\n        os.write(fd, b"@")/' tools/bench_completion.py > "$tmp/tab.py"
 taskset -c 4 python3 "$tmp/tab.py" "$T" --bash /bin/bash --files 10000 --runs 15
