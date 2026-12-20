@@ -35,9 +35,9 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ## 1.0.0 プレビュー
 
-WSL2 の実測で、設定ファイルを読み込まずにログインシェルを起動してから最初のプロンプトが出るまで、Tonari は **0.931 ms**、Bash は **1.144 ms** でした。下のグラフでは別途、各シェルで `true` またはループを実行し、起動から終了までを測っています。
+WSL2 の実測で、設定ファイルを読み込まずにログインシェルを起動してから最初のプロンプトが出るまで、Tonari は **0.892 ms**、Bash は **1.144 ms** でした。下のグラフでは別途、各シェルで `true` またはループを実行し、起動から終了までを測っています。
 
-[![左は6シェルの起動と終了、右は5シェルでの1万回の加算。Tonari はそれぞれ 0.902 ms、3.104 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+[![左は6シェルの起動と終了、右は5シェルでの1万回の加算。Tonari はそれぞれ 0.870 ms、3.123 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
 
 [測定値・バージョン・再現手順](docs/benchmarks.md#readme-preview) · [その他のベンチマーク](#速度)
 

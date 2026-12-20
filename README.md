@@ -35,9 +35,9 @@ Keystrokes are paced for readability. The timings come from separate runs.
 
 ## 1.0.0 preview
 
-With startup files disabled, Tonari reached the first login prompt in **0.931 ms** and Bash in **1.144 ms** on this WSL2 machine. The charts below measure separate processes running `true` or a shell loop, including launch and exit.
+With startup files disabled, Tonari reached the first login prompt in **0.892 ms** and Bash in **1.144 ms** on this WSL2 machine. The charts below measure separate processes running `true` or a shell loop, including launch and exit.
 
-[![Six shells launching and exiting, then five running 10,000 increments. Tonari took 0.902 ms and 3.104 ms respectively.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+[![Six shells launching and exiting, then five running 10,000 increments. Tonari took 0.870 ms and 3.123 ms respectively.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
 
 [Measurements, versions and commands](docs/benchmarks.md#readme-preview) · [More benchmarks](#speed)
 

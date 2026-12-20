@@ -1,5 +1,28 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Linux startup and the unwinder / Linux 起動時のリンク
+
+The README comparison uses a local Cargo release. On native x86-64
+GNU/Linux, `strace -e openat,mmap target/release/tonari -c true` showed
+that even a shell doing no I/O mapped libgcc_s. The compiler's libgcc_eh
+archive can satisfy Rust's unwind references during linking. Check
+`readelf -d target/release/tonari | grep NEEDED` after a locked release
+build. On Pengwin the list changed from libgcc_s and libc to libc alone.
+Cargo's build script did not expose the final crate's abort policy in
+the initial probe. Check `panic = "abort"` in the binary itself.
+Skip the optimization for cross builds, missing archives, non-GNU targets
+and builds that unwind panics. This keeps the static musl release path
+independent of the host compiler's unwinder.
+[Measurements and controls](benchmarks.md#linux-gnu-launch)
+
+README で使う通常の Cargo ビルドでは、`true` だけでも libgcc_s の読み込みが
+発生した。GNU/Linux のネイティブビルドでコンパイラ付属の libgcc_eh が
+利用できる場合は、リンク時にアンワインド用シンボルを解決する。
+上記の readelf で Pengwin 上の共有依存が libc のみになることを確認した。
+最初の試行ではビルドスクリプトで最終バイナリの panic 設定を判定できなかったため、
+実行ファイル側で確認する。クロスビルド、アーカイブのない環境、panic を
+巻き戻す設定、配布用の静的 musl ビルドは従来のリンク方法を維持する。
+
 ## 2026-12-20 · Closing the December 19 audit / 12 月 19 日の監査の残件
 
 The earlier status rollback is superseded. GNU `builtins/common.c` sets

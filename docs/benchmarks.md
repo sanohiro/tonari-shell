@@ -98,23 +98,23 @@ Bash の 2/3 を超える。PTY は /bin/sh の起動を含み、測定範囲が
 ## 2026-12-20 · 1.0.0 preview / README 用の事前計測
 
 “1.0.0 Preview” names the demo. The measured binary was Tonari 0.2.9 at
-`0b653e8`, a local release build (3,891,664 B). Pengwin 13 on WSL2,
+`72e8948`, a local release build (3,938,184 B). Pengwin 13 on WSL2,
 Linux x86-64, Ryzen 9 5950X, CPU 4. Six warmups then 60 rounds per
 case, rotating the first shell. Times in ms, median / nearest-rank p95.
 
-「1.0.0 Preview」はデモの表題。実測は `0b653e8` の Tonari 0.2.9
-（ローカル release ビルド、3,891,664 B）。WSL2 上の Pengwin 13、
+「1.0.0 Preview」はデモの表題。実測は `72e8948` の Tonari 0.2.9
+（ローカル release ビルド、3,938,184 B）。WSL2 上の Pengwin 13、
 Linux x86-64、Ryzen 9 5950X の CPU 4 で、先頭を入れ替えながら
 予備6回、本計測60回。単位は ms、中央値 / p95（昇順57番目）。
 
 | Shell | First prompt / 初回表示 | `-c true` | 10,000 increments / 1万回加算 |
 |---|---:|---:|---:|
-| Tonari | 0.931 / 1.080 | 0.902 / 0.969 | 3.104 / 3.313 |
-| dash 0.5.12 | — | 0.639 / 0.695 | 8.306 / 8.501 |
-| Bash 5.2.37 | 1.144 / 1.208 | 0.937 / 1.039 | 20.990 / 21.510 |
-| ksh93u+m 1.0.10 | — | 0.894 / 0.960 | 8.991 / 9.356 |
-| zsh 5.9 | — | 7.641 / 7.860 | 27.829 / 28.704 |
-| fish 4.0.2 | — | 1.516 / 1.622 | — |
+| Tonari | 0.892 / 0.991 | 0.870 / 0.967 | 3.123 / 3.260 |
+| dash 0.5.12 | — | 0.643 / 0.690 | 8.204 / 8.455 |
+| Bash 5.2.37 | 1.144 / 1.264 | 0.946 / 1.045 | 20.769 / 21.153 |
+| ksh93u+m 1.0.10 | — | 0.918 / 1.009 | 9.169 / 9.437 |
+| zsh 5.9 | — | 6.508 / 6.711 | 26.375 / 26.711 |
+| fish 4.0.2 | — | 1.530 / 1.769 | — |
 
 ```sh
 cargo build --release --locked
@@ -137,6 +137,54 @@ ksh93 を使用。PTY ログイン試験は Bash と Tonari に `--noprofile --n
 初回の fish はシステム設定で rbenv と bass が見つからず失敗した。掲載値は
 一時 HOME で fish に `-N`、zsh に `-f` を指定した結果。動画の棒の長さは
 中央値を示し、アニメーションの時間は説明用に調整した。
+
+<a id="linux-gnu-launch"></a>
+## 2026-12-20 · GNU/Linux launch cost / Linux 通常ビルドの起動時間
+
+The earlier README at `0b653e8` measured 0.902 ms for Tonari and 0.894 ms for
+ksh93. Before the link change the README harness gave 0.915 vs 0.912 ms
+on `8765e1a`. The first revised run is in the preview table above. A repeat
+gave 0.866 vs 0.903 ms. Keep the first run for every chart, including the
+other shells. zsh varied from 6.508 to 10.846 ms between those two runs.
+
+For the direct comparison, copy both local builds to the same directory.
+Use the x86-64 static PIE from PR #126 for the musl control. Pengwin 13
+on WSL2, CPU 4 of a Ryzen 9 5950X, Rust 1.96.0, GCC 14. Same temporary HOME,
+C locale and output checks as above. Twelve warmups then 300 launches
+per executable and case in rotating order. Median / p95 in ms.
+
+| Binary | Bytes | true | echo ok | variable assignment and echo |
+|---|---:|---:|---:|---:|
+| GNU `8765e1a` | 3,902,680 | 0.825 / 0.884 | 0.830 / 0.963 | 0.830 / 0.972 |
+| GNU `72e8948` | 3,938,184 | 0.785 / 0.958 | 0.772 / 0.931 | 0.762 / 0.814 |
+| Static musl control | 2,966,744 | 0.515 / 0.555 | 0.518 / 0.578 | 0.512 / 0.602 |
+| ksh93u+m 1.0.10 | 1,506,944 | 0.916 / 1.110 | 0.905 / 1.029 | 0.902 / 0.932 |
+| Bash 5.2.37 | — | 0.936 / 1.068 | 0.941 / 1.116 | 0.940 / 1.114 |
+| dash 0.5.12 | — | 0.636 / 0.683 | 0.635 / 0.731 | 0.632 / 0.755 |
+
+```sh
+taskset -c 4 python3 tools/bench_readme.py --launch BEFORE AFTER KSH93 MUSL /bin/bash /bin/dash
+taskset -c 4 python3 tools/bench_startup.py --runs 31 BEFORE AFTER
+```
+
+The first trial with `cargo rustc --release --locked --bin tonari -- -lstatic:-bundle=gcc_eh`
+gave 0.768 vs 0.823 ms for `true`. Keep the 35,504 extra bytes in the
+local GNU build. All three medians improved. The p95 for `true` increased
+in the recorded comparison. In the separate clean PTY test the first
+prompt moved from 0.906 / 1.014 to 0.838 / 0.920 ms. First key echo
+was 0.088 / 0.183 vs 0.088 / 0.936 ms. The first-key tail was noisy,
+so no editing speedup is claimed. The published Linux package stays on
+the static musl recipe.
+
+以前の README は Tonari 0.902 ms、ksh93 0.894 ms。変更前の再測定では
+0.915 対 0.912 ms だった。変更後は上の表に全シェルの初回測定を掲載した。
+再実行でも 0.866 対 0.903 ms だった。zsh は両回で 6.508 から 10.846 ms
+まで変動した。別途、同じディレクトリに変更前後の実行ファイルを置き、
+予熱 12 回後に起動順を入れ替えて各 300 回測った。表は中央値 / p95。
+通常の GNU ビルドは 35,504 B 増えたが、3 種類の起動の中央値が改善した。
+`true` の p95 は増えた。PTY での初回表示中央値は 0.906 から 0.838 ms、
+最初のキーの表示中央値はどちらも 0.088 ms だった。キー表示の p95 は
+ばらつきが大きい。配布用の静的 musl ビルドは従来どおり。
 
 <a id="darwin-small-blocks"></a>
 ## 2026-12-20 · Small blocks on macOS / macOS の小さなメモリブロック
