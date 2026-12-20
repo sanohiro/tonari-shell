@@ -457,6 +457,7 @@ pub(super) fn interactive_loop(
                         && !session.functions.contains_key("command_not_found_handle"))
                     .then(|| editor::correction::Watch::submitted(&program, text))
                     .flatten();
+                    session.input_interrupted = false;
                     let flow = if session.noexec {
                         Flow::Continue(0)
                     } else {
@@ -478,7 +479,10 @@ pub(super) fn interactive_loop(
                     if let Some(miss) = &correction {
                         history.last_missing = Some(miss.name().into());
                     }
-                    if status == 128 + libc::SIGINT as u8 {
+                    // An ordinary exit 130 leaves subsequent pasted commands intact.
+                    if status == 128 + libc::SIGINT as u8
+                        && (session.input_interrupted || matches!(flow, Flow::Unwind(_)))
+                    {
                         paste_offset = paste.len();
                     }
                     if record {
@@ -502,6 +506,7 @@ pub(super) fn interactive_loop(
                     diagnostic!("{}", e.message());
                     paste_offset = paste.len();
                     status = 2;
+                    session.pipe_status.single(status);
                     if !paste_recorded && session.begin_history_line(text) {
                         session.persist_current_history(
                             session.get("PWD").as_deref(),

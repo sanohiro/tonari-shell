@@ -1067,12 +1067,10 @@ fn expand_prepared_redirects(
     assignment_only: bool,
     standalone: bool,
 ) -> Result<(), crate::expansion::Error> {
-    let explicit_subshell = matches!(
-        cmd.compound.as_deref(),
-        Some(crate::parser::Command::Subshell(_))
-    );
+    // A compound's redirect words can fail before an open. Route both
+    // through the same failure handler for ERR, errexit and PIPESTATUS.
     if !redirects.is_empty()
-        && (explicit_subshell || super::deferred_redirects(&redirects, session))
+        && (cmd.compound.is_some() || super::deferred_redirects(&redirects, session))
     {
         cmd.deferred_redirects = redirects;
     } else if !redirects.is_empty() {

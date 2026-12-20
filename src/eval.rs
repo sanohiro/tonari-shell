@@ -131,12 +131,14 @@ fn run_statements<'a>(
         }
         if std::mem::take(&mut session.jobs.foreground_interrupted)
             && session.interactive
-            && (!session.traps.catches(libc::SIGINT) || session.loop_depth > 0)
             && !session.traps.ignores(libc::SIGINT)
         {
-            let code = crate::traps::signal_status(libc::SIGINT);
-            session.pipe_status.single(code);
-            return Flow::Unwind(code);
+            session.input_interrupted = true;
+            if !session.traps.catches(libc::SIGINT) || session.loop_depth > 0 {
+                let code = crate::traps::signal_status(libc::SIGINT);
+                session.pipe_status.single(code);
+                return Flow::Unwind(code);
+            }
         }
         match flow {
             Flow::CompoundRedirect(code) => {

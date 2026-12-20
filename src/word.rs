@@ -697,6 +697,7 @@ impl Word {
                     *name = target.into_owned().into();
                 }
             }
+            let alternative = matches!(part, Part::Alternative(_));
             let plain_quote = match part {
                 Part::Parameter { quoted, .. } => Some(*quoted),
                 _ => None,
@@ -744,7 +745,19 @@ impl Word {
                         && !env.session.is_nameref(s)
                         && (plain_quote.is_none() || array_elements_name(name).is_none())
                 }) {
-                    match modifier::value(reference, env)? {
+                    // An empty list has no target. A single empty element is
+                    // still an invalid variable name.
+                    let mut value = modifier::value(reference, env)?;
+                    if value.as_deref() == Some("")
+                        && let Some((base, "@" | "*")) = crate::session::array::subscript(reference)
+                        && env
+                            .session
+                            .referenced_array_len(base)
+                            .map_or_else(|| !env.session.has_assigned_value(base), |len| len == 0)
+                    {
+                        value = None;
+                    }
+                    match value {
                         None if plain_quote.is_some()
                             && !env.session.nounset
                             && env.session.stored_array_len(reference).is_some() =>
@@ -754,12 +767,14 @@ impl Word {
                         }
                         // A declared variable without a value, or an unset element
                         // of one, has no value. The operator applies to that, as in Bash.
-                        None if !env.session.nounset
-                            && env.session.declared(
-                                crate::session::array::subscript(reference)
-                                    .map_or(reference, |(base, _)| base),
-                            ) =>
+                        None if env.session.declared(
+                            crate::session::array::subscript(reference)
+                                .map_or(reference, |(base, _)| base),
+                        ) =>
                         {
+                            if env.session.nounset && !alternative {
+                                return Err(env.missing(name, "unbound variable"));
+                            }
                             indirect_shown = Some(std::mem::take(name));
                         }
                         None => {
@@ -769,20 +784,6 @@ impl Word {
                             } else {
                                 crate::expansion::Error::discard(message)
                             });
-                        }
-                        // `${!a[@]-d}` over no elements is unset; an empty
-                        // element is still an invalid name below.
-                        Some(target)
-                            if target.is_empty()
-                                && !env.session.nounset
-                                && crate::session::array::subscript(reference).is_some_and(
-                                    |(base, index)| {
-                                        matches!(index, "@" | "*")
-                                            && env.session.referenced_array_len(base) == Some(0)
-                                    },
-                                ) =>
-                        {
-                            indirect_shown = Some(std::mem::take(name));
                         }
                         Some(target) => {
                             let target = indirect_target(target, env)?.into();

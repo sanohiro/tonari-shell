@@ -1121,6 +1121,8 @@ pub struct Session {
     pub(crate) command_watch: Option<crate::editor::correction::Watch>,
     pub editor_queue: std::collections::VecDeque<u8>,
     pub editor_discard_paste: Option<u8>,
+    // An INT trap can resume evaluation without propagating Flow::Unwind.
+    pub(crate) input_interrupted: bool,
     pub bindings: crate::editor::bindings::Bindings,
     pub disabled_builtins: std::collections::BTreeSet<String>,
     pub aliases: crate::alias::Aliases,
