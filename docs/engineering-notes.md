@@ -23,7 +23,11 @@ POSIX mode uses the default. A pipeline stage drops coprocess endpoints
 before applying its redirects, leaving the parent able to read the same pipe.
 
 Take the brace option before expanding arguments, preserve declaration
-quoting and distinguish scalar nulls within `"$u$@"` from separate quotes.
+quoting and distinguish unset scalars within `"$u$@"` from separate quotes.
+An initial change dropped a bound empty scalar too. The existing
+[quoted argument guarantee](compatibility/bash-source-review/gnu-cases.md)
+requires one argument for a bound empty value. Check both cases with
+the audit tests and `python3 tests/compat/source_review.py BASH TONARI --runs 0`.
 Keep the accepted paste as one journal entry but expand `!$` against the
 previous command within it. Render PS0 after insertion. Check
 `test_audit117_terminal` with the editor enabled, including `[!!:1]` and
@@ -50,6 +54,9 @@ still tracks interrupts before paste decoding and nested input ownership.
 リダイレクト前にコプロセスの記述子を閉じ、親側からは引き続き読めることを確認する。
 
 引数展開前にブレース展開の設定を保存し、宣言の引用と `"$u$@"` の引用範囲を保つ。
+当初は空文字を設定済みの場合も引数が消えた。既存の引用規則に従い、
+未設定の場合だけ省略し、設定済みの空文字は 1 引数として残す。上記の
+GNU ソース比較試験でも確認できる。
 複数行の貼り付けは履歴に 1 件として残し、`!$` は直前のコマンドから展開する。
 履歴へ登録後に PS0 を表示する。上記端末試験で履歴参照とジョブ制御を確認できる。
 Linux で削除した作業ディレクトリから親に戻る操作は両シェルで成功した。

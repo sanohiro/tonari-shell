@@ -1175,10 +1175,9 @@ impl Word {
                         && array_elements_name(name).is_none() =>
                 {
                     let value = modifier::value(name, env)?;
-                    if with_at
-                        && value.as_deref().unwrap_or_default().is_empty()
-                        && (value.is_some() || !env.session.nounset)
-                    {
+                    // Only an unset scalar can disappear with an empty "$@".
+                    // A bound empty value is an explicitly quoted argument.
+                    if with_at && value.is_none() && !env.session.nounset {
                         *part = Part::Unquoted(String::new());
                         continue;
                     }

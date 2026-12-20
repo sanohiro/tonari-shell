@@ -404,6 +404,7 @@ case x in x) (exit 2)|(exit 3);; esac 2>/dev/null; echo "${PIPESTATUS[*]}"
     def test_audit117_intentional_differences(self):
         (self.cwd / "nul").write_bytes(b"echo a\0b\n")
         for src, bash, tonari in [
+            ('set --; x=; set -- "$x$@"; echo $#', b"0\n", b"1\n"),
             ("for i in 1; do (break 1 2); echo $?; done", b"0\n", b"1\n"),
             (". ./nul; echo $?", b"ab\n0\n", b"126\n"),
             ('set -- "a:b"; IFS=:; [[ ${@#z} == "a:b" ]]; echo $?', b"1\n", b"0\n"),
