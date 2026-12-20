@@ -1080,6 +1080,9 @@ impl Traps {
                 {
                     action(terminate as *const () as usize)
                 }
+                "-" if sig == libc::SIGQUIT && self.async_resettable & signal_bit(sig) != 0 => {
+                    action(libc::SIG_IGN)
+                }
                 "-" => original,
                 "" if sig == libc::SIGCHLD => action(libc::SIG_DFL), // keep children waitable
                 "" => action(libc::SIG_IGN),

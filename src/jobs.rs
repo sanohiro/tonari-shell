@@ -987,8 +987,17 @@ impl Jobs {
             give_terminal_with_modes(t.fd.as_raw_fd(), group, job.modes.as_ref());
         }
         let result = (|| {
-            if resume {
-                job.resume()?;
+            if resume && let Err(e) = job.resume() {
+                // TERM + CONT may have removed the group between poll and
+                // handoff. Collect the exit instead of retaining a stale stop.
+                if e.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(e);
+                }
+                for child in &mut job.children {
+                    if matches!(child.state, State::Stopped(_)) {
+                        child.state = State::Running;
+                    }
+                }
             }
             job.wait(None, false, tty.is_some())
         })();

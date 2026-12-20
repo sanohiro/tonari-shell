@@ -161,12 +161,36 @@ fn choice(parts: &[Part]) -> Option<Choice> {
 // Unquoted $name{x,y} spells $namex and $namey after brace expansion.
 // Explicit ${name}, quoted letters and escaped characters keep their boundaries.
 fn parameter_names(parts: Vec<Part>) -> Vec<Part> {
-    if !parts.iter().any(|p| matches!(p, Part::BraceParameter(_))) {
+    if !parts
+        .iter()
+        .any(|p| matches!(p, Part::BraceParameter(_) | Part::Brace("$")))
+    {
         return parts;
     }
     let mut result = Vec::with_capacity(parts.len());
     let mut parts = parts.into_iter().peekable();
     while let Some(part) = parts.next() {
+        let part = if matches!(part, Part::Brace("$"))
+            && let Some(Part::Pattern(s)) = parts.peek_mut()
+            && let Some(&b) = s.as_bytes().first()
+        {
+            if super::is_name_start(b) {
+                Part::BraceParameter("".into())
+            } else if b.is_ascii_digit() || b"@*#?-$!_".contains(&b) {
+                s.remove(0);
+                if s.is_empty() {
+                    parts.next();
+                }
+                Part::Parameter {
+                    name: char::from(b).to_string().into(),
+                    quoted: false,
+                }
+            } else {
+                part
+            }
+        } else {
+            part
+        };
         if let Part::BraceParameter(mut name) = part {
             while let Some(Part::Pattern(raw)) = parts.peek_mut() {
                 let len = name_chars_len(raw);
@@ -207,7 +231,9 @@ fn text_bytes(parts: &[Part]) -> usize {
             | Part::Unquoted(text)
             | Part::BadSubstitution(text)
             | Part::PrefixNames { prefix: text, .. } => text.len(),
-            Part::Parameter { name, .. } | Part::BraceParameter(name) => name.len(),
+            Part::Parameter { name, .. }
+            | Part::QuotedWithAt(name)
+            | Part::BraceParameter(name) => name.len(),
             Part::Range(range) => range.spelling.len(),
             Part::Elements { values, .. } | Part::ModifiedElements { values, .. } => {
                 values.iter().map(String::len).sum()
@@ -506,6 +532,7 @@ fn append_product(parts: &[Part], count: usize, out: &mut Vec<String>) -> bool {
 }
 
 pub fn append_fields(
+    declaration: bool,
     parts: Vec<Part>,
     env: &mut Expansion<'_>,
     glob: bool,
@@ -575,8 +602,13 @@ pub fn append_fields(
                 None => {
                     resolve_tilde(&mut parts);
                     let before = result.len();
+                    let word = Word::Expanded(parameter_names(parts).into());
                     env.append_resolved_fields(
-                        Word::Expanded(parameter_names(parts).into()),
+                        if declaration {
+                            word.declaration()
+                        } else {
+                            word
+                        },
                         glob,
                         result,
                     )?;

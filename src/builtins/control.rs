@@ -106,7 +106,7 @@ pub fn enable(session: &mut Session, mut args: &[String]) -> u8 {
     status
 }
 
-pub fn suspend(session: &Session, mut args: &[String]) -> crate::Flow {
+pub fn suspend(session: &Session, mut args: &[String], stage: bool) -> crate::Flow {
     let force = args.first().is_some_and(|s| s == "-f");
     if force {
         args = &args[1..];
@@ -120,7 +120,7 @@ pub fn suspend(session: &Session, mut args: &[String]) -> crate::Flow {
             return crate::Flow::Continue(2);
         }
         diagnostic!("suspend: too many arguments");
-        return crate::execute::discard_arguments(session);
+        return crate::execute::discard_arguments(session, stage);
     }
     if !force && (session.login || !session.jobs.monitor) {
         diagnostic!("suspend: cannot suspend this shell");
@@ -173,6 +173,66 @@ fn help_row(i: usize) -> (&'static str, &'static str) {
     )
 }
 
+const KEYWORDS: &[(&str, &str, &str)] = &[
+    (
+        "(( ... ))",
+        "(( expression ))",
+        "Return success for a nonzero arithmetic value.",
+    ),
+    (
+        "[[ ... ]]",
+        "[[ expression ]]",
+        "Evaluate a conditional expression.",
+    ),
+    (
+        "case",
+        "case WORD in PATTERN) COMMANDS ;; esac",
+        "Run the matching branch.",
+    ),
+    (
+        "coproc",
+        "coproc [NAME] COMMAND",
+        "Start a command with pipes for input and output.",
+    ),
+    (
+        "for",
+        "for NAME [in WORDS ... ] ; do COMMANDS; done",
+        "Repeat commands for each word.",
+    ),
+    (
+        "for (( ... ))",
+        "for (( init; test; step )); do COMMANDS; done",
+        "Repeat commands while the test is true.",
+    ),
+    (
+        "function",
+        "function NAME { COMMANDS; }",
+        "Define a shell function.",
+    ),
+    (
+        "if",
+        "if COMMANDS; then COMMANDS; [else COMMANDS;] fi",
+        "Choose a branch by exit status.",
+    ),
+    (
+        "select",
+        "select NAME [in WORDS ... ]; do COMMANDS; done",
+        "Read a choice from a numbered menu.",
+    ),
+    ("time", "time [-p] PIPELINE", "Report elapsed and CPU time."),
+    (
+        "until",
+        "until COMMANDS; do COMMANDS-2; done",
+        "Repeat while the condition fails.",
+    ),
+    (
+        "while",
+        "while COMMANDS; do COMMANDS-2; done",
+        "Repeat while the condition succeeds.",
+    ),
+    ("{ ... }", "{ COMMANDS; }", "Group commands in this shell."),
+];
+
 #[inline(never)]
 pub fn help(mut args: &[String], extglob: bool) -> u8 {
     let (mut short, mut description_only, mut manual) = (false, false, false);
@@ -200,48 +260,59 @@ pub fn help(mut args: &[String], extglob: bool) -> u8 {
     };
     let mut out = crate::builtins::listing_stdout("help");
     let names = builtin_names();
+    let topics = || {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, &name)| {
+                let (syntax, description) = help_row(i);
+                (name, syntax, description)
+            })
+            .chain(KEYWORDS.iter().copied())
+    };
     if args.is_empty() {
-        for i in 0..names.len() {
-            if writeln!(out, "{}", help_row(i).0).is_err() {
+        for (_, syntax, _) in topics() {
+            if writeln!(out, "{}", syntax).is_err() {
                 return 1;
             }
         }
         return u8::from(out.flush().is_err());
     }
 
-    let mut show = |i: usize| {
-        let name = names[i];
-        let (syntax, description) = help_row(i);
-        match mode {
-            's' => writeln!(out, "{name}: {syntax}"),
-            'd' => writeln!(out, "{name} - {description}"),
-            'm' => writeln!(
-                out,
-                "NAME\n    {name} - {description}\n\nSYNOPSIS\n    {syntax}\n\nDESCRIPTION\n    {description}"
-            ),
-            _ => writeln!(out, "{name}: {syntax}\n    {description}"),
-        }
+    let mut show = |(name, syntax, description): (&str, &str, &str)| match mode {
+        's' => writeln!(out, "{name}: {syntax}"),
+        'd' => writeln!(out, "{name} - {description}"),
+        'm' => writeln!(
+            out,
+            "NAME\n    {name} - {description}\n\nSYNOPSIS\n    {syntax}\n\nDESCRIPTION\n    {description}"
+        ),
+        _ => writeln!(out, "{name}: {syntax}\n    {description}"),
     };
     let mut any = false;
     for pattern in args {
-        let start = match names.binary_search(&pattern.as_str()) {
-            Ok(i) => {
-                if show(i).is_err() {
-                    return 1;
-                }
-                any = true;
-                continue;
+        let exact = names
+            .binary_search(&pattern.as_str())
+            .ok()
+            .map(|i| {
+                let (syntax, description) = help_row(i);
+                (names[i], syntax, description)
+            })
+            .or_else(|| KEYWORDS.iter().copied().find(|t| t.0 == pattern));
+        if let Some(topic) = exact {
+            if show(topic).is_err() {
+                return 1;
             }
-            Err(i) => i,
-        };
+            any = true;
+            continue;
+        }
         if pattern.contains(['*', '?', '[', '\\'])
             || extglob && crate::pattern::extended::has_group(pattern)
         {
             let matcher = crate::pattern::extended::Compiled::new(pattern, extglob);
             let mut matched = false;
-            for (i, name) in names.iter().enumerate() {
-                if matcher.accepts(name) {
-                    if show(i).is_err() {
+            for topic in topics() {
+                if matcher.accepts(topic.0) {
+                    if show(topic).is_err() {
                         return 1;
                     }
                     matched = true;
@@ -252,8 +323,8 @@ pub fn help(mut args: &[String], extglob: bool) -> u8 {
                 continue;
             }
         }
-        for i in (start..names.len()).take_while(|&i| names[i].starts_with(pattern)) {
-            if show(i).is_err() {
+        for topic in topics().filter(|t| t.0.starts_with(pattern)) {
+            if show(topic).is_err() {
                 return 1;
             }
             any = true;

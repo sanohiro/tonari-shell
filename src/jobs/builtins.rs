@@ -952,6 +952,19 @@ pub fn dispatch(words: &[String], session: &mut Session, last: u8) -> crate::Flo
 pub fn builtin(words: &[String], session: &mut Session) -> u8 {
     let jobs = &mut session.jobs;
     jobs.poll_changes(&mut session.traps);
+    if matches!(words[0].as_str(), "fg" | "bg")
+        && jobs.controlling()
+        && let Some(flag) = words
+            .get(1)
+            .filter(|s| s.starts_with('-') && s.len() > 1 && *s != "--")
+    {
+        diagnostic!(
+            "{}: -{}: invalid option",
+            words[0],
+            flag[1..].chars().next().unwrap()
+        );
+        return 2;
+    }
     match words[0].as_str() {
         "kill" => kill(jobs, &words[1..], session.posix),
         "jobs" => list(jobs, &words[1..], session.posix),

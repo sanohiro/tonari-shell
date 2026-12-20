@@ -478,7 +478,7 @@ pub(super) fn borrowed_arguments(
                 exp.session.refresh_referenced_globignore();
             }
         } else {
-            if exp.session.shopt.braceexpand
+            if exp.braceexpand
                 && let Word::Expanded(parts) = word
                 && crate::word::brace::append_borrowed_product(parts, &mut words, usize::MAX)
             {

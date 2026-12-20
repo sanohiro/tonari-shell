@@ -723,7 +723,8 @@ fn start(
             || output.is_some())
         && (cached || cmd.words[0].contains('/'))
     {
-        let copies = cmd.redirects.iter().all(|r| spawn::dup_source(r).is_some());
+        let copies = (launch.single || session.coprocesses.is_empty())
+            && cmd.redirects.iter().all(|r| spawn::dup_source(r).is_some());
         let null = open_null_redirect(&cmd.redirects);
         let opened = null.as_ref().map(|(dest, fd)| (*dest, fd));
         if copies || opened.is_some() {
@@ -857,6 +858,9 @@ fn fork_stage(
             launch,
             input.is_some() || output.is_some(),
         );
+        if !launch.single {
+            coprocess::after_fork(session);
+        }
         if cmd.missing_hook && !launch.background {
             // The hook has a private execution environment. A normal command
             // search itself does not add a shell-language subshell level.

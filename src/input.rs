@@ -403,7 +403,7 @@ fn history_input<'a>(
     quote: Option<char>,
     record: bool,
 ) -> Option<std::borrow::Cow<'a, str>> {
-    let event = match crate::history::expand::expand_line(session, text, quote) {
+    let event = match crate::history::expand::expand_line(session, text, quote, None) {
         Ok(event) => event,
         Err(error) => {
             diagnostic!("{error}");
