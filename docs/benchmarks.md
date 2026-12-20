@@ -3,6 +3,10 @@
 <a id="public-preview"></a>
 ## 2026-12-20 · Public suites against zsh / 公開ベンチによる zsh 比較
 
+The README uses the [later Linux ShellBench run](#here-capture) and the
+Koala and M1 measurements below. README の Linux 版 ShellBench は
+[再計測値](#here-capture)を使用。Koala と M1 は以下の実測値を使用した。
+
 Use the [Linux x86-64 static PIE](https://github.com/sanohiro/tonari-shell/actions/runs/50617717892)
 from `f8236ab` (2,998,200 B, Tonari 0.2.9) before the local read and editor
 experiments below. Pengwin 13 on WSL2, Ryzen 9 5950X, zsh 5.9, Bash 5.2.37
@@ -36,7 +40,8 @@ Report all other results as close or mixed. No overall speed multiplier.
 
 | Platform | Suite | Wins / 勝 | ≥2× | Close or mixed / 僅差・逆転 | Losses / 負 | Excluded / 除外 |
 |---|---|---:|---:|---:|---:|---:|
-| Linux x86-64 (WSL2) | ShellBench | 50 | 36 | 18 | 0 | 2 |
+| Linux x86-64 (WSL2) [d63ce56](#here-capture) | ShellBench | 68 | 36 | 0 | 0 | 2 |
+| Linux x86-64 (WSL2) f8236ab | ShellBench | 50 | 36 | 18 | 0 | 2 |
 | macOS (M1) | ShellBench | 65 | 46 | 2 | 0 | 3 |
 | Linux x86-64 (WSL2) | Koala | 12 | 6 | 0 | 0 | 0 |
 | macOS (M1) | Koala | 8 | 0 | 4 | 0 | 0 |
@@ -56,6 +61,92 @@ ShellBench は各シェルで予備1秒と計測1秒。Bash と結果を照合�
 ShellBench の4件は制御側の時間切れ後、再試行で完了した。僅差・逆転の18件は
 すべて cut または sed を呼ぶ。Koala は上記の固定入力2種類と6本のパイプラインで起動・終了を含めて測定し、
 標準出力を Bash と照合。各順で予備1組、本計測10組の中央値を使う。
+
+<a id="here-capture"></a>
+## 2026-12-20 · ShellBench rerun / コマンド置換の再計測
+
+Linux x86-64 on the WSL2 system above. Compare the static PIE from
+`2715c26` (2,994,296 B) with `d63ce56` (2,986,904 B, .text 2,746,286 B), trained separately.
+For ShellBench use the same pinned sources, CPUs 6 and 8, Bash output
+checks, exclusions and two-order threshold as above. This time the build
+and shell tests finished before timing. [All rows](preview-20261220/shellbench-rerun.csv).
+
+Tonari exceeded zsh 5.9 by at least 5% in all 68 comparable cases in
+both orders, with 36 at 2× or higher. The lowest ratio across all 136
+comparisons was 1.09144 for single substitution with sed and a here
+string. The controller timed out [12 times on nine samples](preview-20261220/shellbench-retries.txt)
+in the Tonari-first order. All completed within the existing retry limit.
+
+比較可能な68件すべてで実行順を入れ替えても zsh 5.9 を5%以上上回り、
+36件で2倍以上。最小比は sed と here-string による1箇所置換の1.09144倍。
+Tonari 先攻の9件で制御側のタイムアウトが計12回発生し、すべて既存の
+再試行上限内に完了した。
+
+The original three single-order reversals were substring 1 with cut and
+a here document, longest prefix removal with cut and a here string,
+and single replacement with sed and a here document. Repeating these
+three alone on `2715c26` already gave 1.08–1.14× zsh in both orders.
+One reverse-order substring trial timed out before completing on retry.
+The change in win count cannot be attributed to the code alone.
+
+To isolate launch cost, run 30 captures of `cut -c3-5 <<< "$string"`
+in one shell and check for `rin`. Rotate shell order after two warmups.
+Report medians in ms including launch. Use ksh93u+m 1.0.10, Bash 5.2.37
+and the inherited PATH with en_US.UTF-8. The four exploratory
+builds reused the original PGO profile, with mismatched counters discarded.
+
+| Preparation / 準備 | Runs | Before | Trial | ksh93 | Bash |
+|---|---:|---:|---:|---:|---:|
+| Repeat PATH lookup in child | 18 | 26.254 | 27.561 | 21.398 | 33.913 |
+| Warm environment only | 18 | 26.179 | 26.045 | 21.505 | 34.049 |
+| Resolve path before fork | 18 | 26.372 | 25.839 | 21.651 | 34.511 |
+| Also prepare stdin actions | 18 | 27.252 | 26.184 | 22.219 | 35.432 |
+| Final, fresh PGO | 60 | 26.284 | 25.465 | 21.460 | 34.229 |
+
+[60-run ranges](preview-20261220/capture-rerun.csv). The separate
+[script matrix](preview-20261220/scripts-rerun.csv) uses the same driver
+with `--runs 8` and no case filters. Tonari had lower median times than
+Bash on 125/125, ksh93 on 123/124, dash and zsh on 15/15 portable cases.
+The sole miss was loops/cut. These are median comparisons without the
+ShellBench margin. The 60-run control on portable/external was close
+at 7.701 ms for Tonari and 7.815 ms for dash.
+
+別のスクリプト比較では同じドライバーを対象指定なし、8回で実行。
+中央値で Bash に125/125、ksh93 に123/124、dash と zsh に各15/15。
+ksh93 が速かったのは loops/cut。ここでは ShellBench の5%基準を適用
+していない。外部コマンドの対照試験は60回で dash と僅差だった。
+
+```sh
+sh tools/build-release.sh
+taskset -c 6,8 python3 tools/bench_shellbench.py "$SPEC" "$TONARI" /usr/bin/zsh /usr/bin/bash
+PYTHONPATH=tools python3 docs/x64-20261218/run.py "$BEFORE" "$TONARI" "$KSH93" --runs 60 --case loops/cut --case portable/external
+```
+
+For a large-input control, create a 4 MiB value with
+`printf -v v "%4194304s" ""` and capture `/usr/bin/wc -c` 15 times
+with either `<<< "$v"` or a here document containing `$v` and a newline.
+Check for 4,194,305 bytes each time. Preflight in `3a886d6` expanded the
+oversized input twice. Bounding it before cloning reduced here-string
+time from 120.3 to 91.7–94.1 ms and here-document time from 114.1 to
+84.7–88.6 ms on review. Both overlapped the original build's range.
+
+4 MiB の変数を here-string とヒアドキュメントで15回ずつ渡し、
+毎回改行込みで 4,194,305 B になることを確認した。試作時の二重展開を
+解消し、どちらも変更前の所要時間の範囲に戻った。
+
+`strace -f` shows a substitution child launching the utility in Tonari.
+ksh93 can run it directly. The extra process preserves the
+[observable parent](compatibility.md) required for Bash compatibility.
+The utility and its own file and process costs remain in all samples.
+
+上と同じ WSL2 実機でビルドとシェル試験の終了後に再計測した。
+ShellBench の入力、除外条件、実行順、勝敗の基準は同じ。前回片方の順で
+逆転した3件は、変更前の `2715c26` でも単独再測定で両順とも zsh の
+1.08〜1.14倍。部分文字列の逆順1件はタイムアウト後の再試行で完了した。
+勝数の差には測定環境も影響している。変更自体の効果は同一シェル内で
+cut を30回呼び出す処理を各版で交互に実行し、出力と中央値で確認した。
+先頭4案は変更前の学習データを流用。ksh93 は置換用の子プロセスを省ける。
+Tonari では Bash と同じ親 PID を維持しつつ、起動前の準備を親側へ移した。
 
 <a id="field-read-preview"></a>
 ## 2026-12-20 · Field reads and editor work / 行の読み取りと編集

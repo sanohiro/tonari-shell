@@ -35,11 +35,11 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ## 1.0.0 プレビュー
 
-Apple M1 では ShellBench の67件中 **46件で zsh の2倍以上**の処理量を記録しました。Linux でも68件中 **36件で2倍以上**でした。
+Linux x86-64（WSL2）では ShellBench の**比較可能な68件すべてで zsh 5.9 を上回りました**。処理量が zsh の2倍以上だったのは、Linux で **68件中36件**、Apple M1 で **67件中46件**です。
 
 | zsh 5.9 に勝った件数 / 比較可能な件数 | Linux x86-64（WSL2） | macOS（M1） |
 |---|---:|---:|
-| [ShellBench](https://github.com/shellspec/shellbench) | **50 / 68** | **65 / 67** |
+| [ShellBench](https://github.com/shellspec/shellbench) | **68 / 68** | **65 / 67** |
 | [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | **12 / 12** | **8 / 12** |
 
 実行順を入れ替えても処理量の比が両方で1.05以上なら勝ちとしました。残りは僅差か実行順による逆転でした。[全結果・僅差・除外理由・再現手順](docs/benchmarks.md#public-preview)

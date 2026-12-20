@@ -35,11 +35,11 @@ Keystrokes are paced for readability. The timings come from separate runs.
 
 ## 1.0.0 preview
 
-On Apple M1, Tonari delivered **at least twice the throughput of zsh in 46 of 67 ShellBench tests**. On Linux it did so in **36 of 68**.
+On Linux x86-64 (WSL2), Tonari beat zsh 5.9 in **all 68 comparable ShellBench tests**. Throughput reached at least twice that of zsh in **36 of 68** tests on Linux and **46 of 67** on Apple M1.
 
 | Wins vs zsh 5.9 / comparable cases | Linux x86-64 (WSL2) | macOS (M1) |
 |---|---:|---:|
-| [ShellBench](https://github.com/shellspec/shellbench) | **50 / 68** | **65 / 67** |
+| [ShellBench](https://github.com/shellspec/shellbench) | **68 / 68** | **65 / 67** |
 | [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | **12 / 12** | **8 / 12** |
 
 We counted a win only when Tonari delivered at least 1.05× the throughput in both execution orders. The remaining cases were close or changed winners when we reversed the order. [All results, close calls, exclusions and commands](docs/benchmarks.md#public-preview)

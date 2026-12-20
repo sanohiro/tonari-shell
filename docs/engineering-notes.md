@@ -1,5 +1,48 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Here input in command substitution / コマンド置換の標準入力
+
+On Linux x86-64 WSL2, the trial executable `/tmp/wins/cached` printed
+`0:2` for the following input. Bash 5.3 and Tonari at `2715c26` printed
+`0:3`. The trial sampled exported LINENO before entering the child.
+
+```sh
+export LINENO
+a=$(
+ printenv LINENO <<<hi)
+echo "$?:$a"
+```
+
+A second reproducible trial regression in `/tmp/wins/candidate` (`3a886d6`)
+printed `hi` for `echo "${ set -n; }$(cat <<<hi)"`. Bash 5.3 and the
+previous Tonari printed an empty line. Direct launch bypassed the
+statement evaluator's noexec check after the first expansion changed it.
+
+Linux x86-64 WSL2 の試作版 `/tmp/wins/cached` は、上の入力で
+子シェルに入る前に export 済みの LINENO を読み、Bash 5.3 と
+`2715c26` の `0:3` に対して `0:2` を返した。次の試作版
+`/tmp/wins/candidate`（`3a886d6`）では上の echo が空行の代わりに
+`hi` を出力した。先の展開で有効になった noexec を文の評価器で
+確認する前に起動したため。どちらも再現を確認した。
+
+`prepare_here_capture` now checks noexec and dynamic exports before
+preparing a launch. It counts borrowed input bytes before cloning so
+large values expand once. For a short, inert input it builds argv, the
+environment and stdin file actions before fork. The substitution shell
+still launches the external command and waits for it. Removing that
+process would change the utility's parent. Check `tests/shell.py` with
+`-k here_capture` and `-k redirected_capture_parent_identity`. The
+[measurements](benchmarks.md#here-capture) separate launch savings from
+variation between ShellBench runs.
+
+`prepare_here_capture` は起動準備の前に noexec と動的変数の export を
+確認する。入力の長さをコピー前に数え、大きな値の展開を一度に抑える。
+副作用のない短い入力では、引数・環境・標準入力の設定を fork 前に用意し、
+置換用シェルが外部コマンドを起動して終了を待つ。このプロセスを省くと
+外部コマンドから見える親が変わる。上記のテストで確認できる。
+[実測記録](benchmarks.md#here-capture)では、起動準備の短縮と
+ShellBench の実行ごとのばらつきを分けて示す。
+
 ## 2026-12-20 · Reusing raw read lengths / 行長の再利用
 
 With the [log report](benchmarks.md#field-read-preview), `strace -c` showed
