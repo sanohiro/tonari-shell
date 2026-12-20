@@ -24,7 +24,7 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 </details>
 
-## Speed and memory · 1.0.0 preview
+## Speed and memory · 1.0.0
 
 - **Everyday use** — Across four startup and Tab completion tasks, Tonari ran **1.5–7.2× as fast as Bash on Linux** and **2.5–21.9× on macOS**.
 - **Scripts** — Tonari beat Bash in all 125 cases in our Linux suite, with a **median speedup of 6.8×**. It also beat ksh93 and dash in most comparable cases.
@@ -108,7 +108,7 @@ In a separate Apple M1 comparison, Tonari used less memory than Bash after the f
 
 </details>
 
-Results, versions and reproduction steps for [Linux](docs/benchmarks.md#preview-five) and [macOS](docs/benchmarks.md#preview-macos)
+Pre-release measurements, versions and reproduction steps for [Linux](docs/benchmarks.md#preview-five) and [macOS](docs/benchmarks.md#preview-macos)
 
 ## Built-in fish-style completion and history search
 

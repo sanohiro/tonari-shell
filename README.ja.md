@@ -24,7 +24,7 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 </details>
 
-## 速度とメモリ使用量・1.0.0 プレビュー
+## 速度とメモリ使用量・1.0.0
 
 - **普段の操作**　起動や Tab 補完など4つの操作で、Bash の **約1.5〜7.2倍**（Linux）、**約2.5〜21.9倍**（macOS）の速さでした。
 - **スクリプト**　Linux での独自テスト125項目すべてで Bash より速く、**中央値で6.8倍**。ksh93 や dash と比べても、ほとんどの項目で上回りました。
@@ -108,7 +108,7 @@ Apple M1 での再測定では、[25 項目中 22 項目](docs/benchmarks.md#sca
 
 </details>
 
-測定結果・バージョン・再現手順（[Linux](docs/benchmarks.md#preview-five)・[macOS](docs/benchmarks.md#preview-macos)）
+リリース前の測定結果・バージョン・再現手順（[Linux](docs/benchmarks.md#preview-five)・[macOS](docs/benchmarks.md#preview-macos)）
 
 ## fish 風の補完と履歴検索
 
