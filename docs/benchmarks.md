@@ -84,8 +84,8 @@ Tonari 先攻の9件で制御側のタイムアウトが計12回発生し、す�
 
 The original three single-order reversals were substring 1 with cut and
 a here document, longest prefix removal with cut and a here string,
-and single replacement with sed and a here document. Repeating these
-three alone on `2715c26` already gave 1.08–1.14× zsh in both orders.
+and single replacement with sed and a here document. [Repeating these](preview-20261220/shellbench-control.csv)
+three alone on `2715c26` already gave 1.08–1.12× zsh in both orders.
 One reverse-order substring trial timed out before completing on retry.
 The change in win count cannot be attributed to the code alone.
 
@@ -142,7 +142,7 @@ The utility and its own file and process costs remain in all samples.
 上と同じ WSL2 実機でビルドとシェル試験の終了後に再計測した。
 ShellBench の入力、除外条件、実行順、勝敗の基準は同じ。前回片方の順で
 逆転した3件は、変更前の `2715c26` でも単独再測定で両順とも zsh の
-1.08〜1.14倍。部分文字列の逆順1件はタイムアウト後の再試行で完了した。
+1.08〜1.12倍。部分文字列の逆順1件はタイムアウト後の再試行で完了した。
 勝数の差には測定環境も影響している。変更自体の効果は同一シェル内で
 cut を30回呼び出す処理を各版で交互に実行し、出力と中央値で確認した。
 先頭4案は変更前の学習データを流用。ksh93 は置換用の子プロセスを省ける。

@@ -1,0 +1,4 @@
+case,tonari_first_ops_s,zsh_second_ops_s,tonari_second_ops_s,zsh_first_ops_s,ratio_1,ratio_2,classification
+stringop2.sh: substr 1 cut here doc,1252,1152,1205,1077,1.08681,1.11885,win
+stringop3.sh: str remove ^ longest cut here str,1240,1110,1218,1104,1.11712,1.10326,win
+stringop4.sh: str subst one sed here doc,924,833,897,827,1.10924,1.08464,win
