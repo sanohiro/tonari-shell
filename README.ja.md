@@ -35,11 +35,18 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ## 1.0.0 プレビュー
 
-Linux x86-64 配布用ビルド（musl）を WSL2 で測った中央値です。
+Apple M1 では ShellBench の67件中 **46件で zsh の2倍以上**の処理量を記録しました。Linux でも68件中 **36件で2倍以上**でした。
+
+| zsh 5.9 に勝った件数 / 比較可能な件数 | Linux x86-64（WSL2） | macOS（M1） |
+|---|---:|---:|
+| [ShellBench](https://github.com/shellspec/shellbench) | **50 / 68** | **65 / 67** |
+| [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | **12 / 12** | **8 / 12** |
+
+実行順を入れ替えても処理量の比が両方で1.05以上なら勝ちとしました。残りは僅差か実行順による逆転でした。[全結果・僅差・除外理由・再現手順](docs/benchmarks.md#public-preview)
 
 ### 対話操作
 
-設定ファイルなしで起動し、各操作の結果が疑似端末に届くまでを60回測りました。
+WSL2 で Linux x86-64 配布用ビルド（musl）と Bash を設定ファイルなしで起動し、各操作の結果が疑似端末に届くまでを60回測った中央値です。
 
 | 操作 | Tonari | Bash |
 |---|---:|---:|
@@ -51,9 +58,18 @@ Linux x86-64 配布用ビルド（musl）を WSL2 で測った中央値です。
 
 ### スクリプト実行
 
-5つのシェルで起動から終了までを比較しました。左は hyperfine で測ったアクセスログ1,000行の集計、右は UnixBench のシェルスクリプトを8並列で実行した時間です。
+UnixBench のシェルスクリプトを WSL2 で8並列実行しました。起動から終了までの中央値です。
+
+| Tonari | dash | ksh93 | Bash | zsh |
+|---:|---:|---:|---:|---:|
+| **9.603 ms** | 9.770 ms | 10.719 ms | 11.292 ms | 17.594 ms |
+
+<details>
+<summary>ログ集計（hyperfine）と UnixBench をグラフで比較</summary>
 
 [![ログ集計は ksh93 が 1.576 ms、Tonari が 2.077 ms。8並列は Tonari が 9.603 ms、dash が 9.770 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+
+</details>
 
 [測定値・バージョン・再現手順](docs/benchmarks.md#readme-preview) · [その他のベンチマーク](#速度)
 

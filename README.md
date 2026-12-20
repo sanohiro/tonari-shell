@@ -35,11 +35,18 @@ Keystrokes are paced for readability. The timings come from separate runs.
 
 ## 1.0.0 preview
 
-Medians on WSL2 using the Linux x86-64 distribution build (musl).
+On Apple M1, Tonari delivered **at least twice the throughput of zsh in 46 of 67 ShellBench tests**. On Linux it did so in **36 of 68**.
+
+| Wins vs zsh 5.9 / comparable cases | Linux x86-64 (WSL2) | macOS (M1) |
+|---|---:|---:|
+| [ShellBench](https://github.com/shellspec/shellbench) | **50 / 68** | **65 / 67** |
+| [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | **12 / 12** | **8 / 12** |
+
+We counted a win only when Tonari delivered at least 1.05× the throughput in both execution orders. The remaining cases were close or changed winners when we reversed the order. [All results, close calls, exclusions and commands](docs/benchmarks.md#public-preview)
 
 ### Interactive use
 
-We started each shell without profiles and timed 60 sessions until the pseudo-terminal received each result.
+We ran the Linux x86-64 distribution build (musl) and Bash without profiles on WSL2. Each time is the median over 60 sessions, measured until the pseudo-terminal received the result.
 
 | Action | Tonari | Bash |
 |---|---:|---:|
@@ -51,9 +58,18 @@ We started each shell without profiles and timed 60 sessions until the pseudo-te
 
 ### Running scripts
 
-Both tests include launch and exit. The left chart uses hyperfine to time a report on 1,000 access log lines. The right chart times eight UnixBench shell script workers running in parallel.
+Median time from launch to exit for eight parallel UnixBench shell script workers on WSL2.
+
+| Tonari | dash | ksh93 | Bash | zsh |
+|---:|---:|---:|---:|---:|
+| **9.603 ms** | 9.770 ms | 10.719 ms | 11.292 ms | 17.594 ms |
+
+<details>
+<summary>Compare a log report timed with hyperfine and the UnixBench scripts</summary>
 
 [![Log report in 1.576 ms for ksh93 and 2.077 ms for Tonari. Eight workers in 9.603 ms for Tonari and 9.770 ms for dash.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+
+</details>
 
 [Measurements, versions and commands](docs/benchmarks.md#readme-preview) · [More benchmarks](#speed)
 

@@ -1,5 +1,121 @@
 # Startup and execution / 起動と実行性能
 
+<a id="public-preview"></a>
+## 2026-12-20 · Public suites against zsh / 公開ベンチによる zsh 比較
+
+Use the [Linux x86-64 static PIE](https://github.com/sanohiro/tonari-shell/actions/runs/50617717892)
+from `f8236ab` (2,998,200 B, Tonari 0.2.9) before the local read and editor
+experiments below. Pengwin 13 on WSL2, Ryzen 9 5950X, zsh 5.9, Bash 5.2.37
+for output checks, Python 3.14.6, LC_ALL=C. Use the same revisions and
+thresholds as the [December 18 M1 measurements](#shellbench-and-koala--外部ベンチ).
+The Mac results are historical measurements of `2f93523`. Compare within
+each machine. The WSL2 machine also ran builds and tests on other cores.
+
+[ShellBench](https://github.com/shellspec/shellbench/tree/4b04d18ecd170948fcbb52a130c708fd3e08e1af)
+measures operations per second. Run the upstream controller on each sample
+in both orders, one second of warmup and one second timed per shell. First
+compare a single iteration against Bash. Exclude the invalid empty loop
+and zsh's `print` (an external command in this Linux environment). GNU
+`expr substr` works here, so Linux includes one more case than macOS.
+The controller timed out once on each of four samples and completed on
+retry (first order: shortest prefix removal with cut and a here string,
+suffix replacement with a here document. Reverse order: longest suffix
+removal with cut and a here string, single replacement with sed and a
+here document). All 18 close or mixed results invoked cut or sed.
+[Both orders and exclusions](preview-20261220/shellbench.csv).
+
+[Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts)
+runs six unchanged pipelines with two fixed inputs from `1e1dbcf` (3,894
+and 1,165,208 B). Include launch, tools and exit. Compare stdout to Bash.
+After one warmup pair per order take ten pairs per order and use median
+elapsed time. [All measurements by order](preview-20261220/koala.csv).
+
+Count a win at a throughput ratio of at least 1.05 in both orders (for
+elapsed time use zsh / Tonari). Apply the same rule for losses in reverse.
+Report all other results as close or mixed. No overall speed multiplier.
+
+| Platform | Suite | Wins / 勝 | ≥2× | Close or mixed / 僅差・逆転 | Losses / 負 | Excluded / 除外 |
+|---|---|---:|---:|---:|---:|---:|
+| Linux x86-64 (WSL2) | ShellBench | 50 | 36 | 18 | 0 | 2 |
+| macOS (M1) | ShellBench | 65 | 46 | 2 | 0 | 3 |
+| Linux x86-64 (WSL2) | Koala | 12 | 6 | 0 | 0 | 0 |
+| macOS (M1) | Koala | 8 | 0 | 4 | 0 | 0 |
+
+```sh
+# Use the pinned checkouts above and absolute executable paths.
+taskset -c 6,8 python3 tools/bench_shellbench.py "$SPEC" "$TONARI" /bin/zsh /bin/bash
+taskset -c 10-13 python3 tools/bench_koala.py "$KOALA/oneliners/scripts" "$TONARI" /bin/zsh /bin/bash --revision 1e1dbcf --pairs 10
+```
+
+Linux は読み取り・編集の変更前に CI が作った上記の配布用ビルド、Mac は
+12月18日の M1 実測。負荷や機種の違う環境同士では比較しない。WSL2 では
+別コアでビルドやテストも実行。両順で処理量の比が 1.05 以上なら勝ち、
+逆なら負け、残りは僅差または逆転。時間は zsh / Tonari で判定した。
+ShellBench は各シェルで予備1秒と計測1秒。Bash と結果を照合し、空ループと
+`print` を除外。Linux では GNU `expr substr` が動くため Mac より1件多い。
+ShellBench の4件は制御側の時間切れ後、再試行で完了した。僅差・逆転の18件は
+すべて cut または sed を呼ぶ。Koala は上記の固定入力2種類と6本のパイプラインで起動・終了を含めて測定し、
+標準出力を Bash と照合。各順で予備1組、本計測10組の中央値を使う。
+
+<a id="field-read-preview"></a>
+## 2026-12-20 · Field reads and editor work / 行の読み取りと編集
+
+Pengwin 13 on WSL2, Ryzen 9 5950X CPU 4, native Linux x86-64. Build
+`f8236ab` and `0856532` separately with `sh tools/build-release.sh`.
+Each static PIE used its own training run. Repeat the
+[preview commands](#readme-preview) with `tools/bench_preview.py` and
+hyperfine 1.19.0. Median / p95 ms. ShellBench ran concurrently on CPUs 6,8.
+
+| Work / 処理 | Before / 変更前 | After / 変更後 | Bash 5.2.37 | ksh93u+m 1.0.10 |
+|---|---:|---:|---:|---:|
+| 1,000 log lines / ログ集計 | 2.029 / 2.087 | 1.666 / 1.715 | 5.290 / 5.415 | 1.627 / 1.712 |
+| Tab | 0.404 / 0.445 | 0.362 / 0.438 | 0.366 / 0.435 | — |
+| Enter → echo | 0.137 / 0.224 | 0.164 / 0.423 | 0.139 / 0.176 | — |
+| First key / 初文字 | 0.090 / 0.107 | 0.090 / 0.985 | 0.086 / 0.114 | — |
+| ↑ | 0.090 / 0.098 | 0.090 / 0.115 | 0.080 / 0.139 | — |
+| Whole file / .text (B) | 3,005,560 / 2,764,930 | 2,995,896 / 2,755,379 | — | — |
+
+With the original training profile, predicting line lengths first gave
+1.713 ms for the report vs 2.015 before. Prevalidating literal names and
+trimming default IFS directly gave 1.664 ms. Borrowing the record from
+the input buffer gave 1.650 ms, within variation. Keep the existing copy,
+assignment dispatch and shared-offset checks. The final code with the
+original profile gave 1.695 ms (3,006,776 B). PGO warned of changed control
+flow and discarded mismatched counters in these experiments. The table
+uses fresh profiles. Do not attribute the size difference to code alone.
+
+Yielding before speculative Linux inline lookups reduced Tab latency on one
+CPU. On CPUs 0–5 the gap narrowed or reversed. Combining the final frame
+and paste reset removed one write. In independent review, type `echo z` with
+only `zebrazz` present, wait for the hint and time `e`, Right, Enter as one
+packet through the next prompt. With history disabled, 60 trials per build
+gave 0.417 / 0.450 → 0.378 / 0.432 ms using the original profile. Verify
+one reset and the printed filename. Enter alone after Tab was slower above.
+First-key tail latency varied. No general editor speedup claim.
+
+```sh
+taskset -c 4 python3 tools/bench_inline_completion.py --runs 31 --files 1000 "$BASE" "$FINAL"
+taskset -c 4 python3 tools/bench_inline_completion.py --runs 31 --files 1000 --saved "$BASE" "$FINAL"
+```
+
+The first saved-history run timed out on the host's custom prompt.
+With empty /etc/profile, /etc/inputrc and /etc/bash.bashrc, the first file
+hint for `cat files/it` took 0.840 → 0.849 ms and a saved suggestion
+0.410 → 0.409 ms (original profile). No native macOS run here.
+
+上表は Linux x86-64 で前後を個別に学習した静的 PIE。CPU 4 で中央値 / p95 を
+測定し、CPU 6,8 では ShellBench を実行。変更前の学習データを使った試作では
+行長の予測で 2.015 → 1.713 ms、固定の変数名の事前検証と既定 IFS の
+処理で 1.664 ms。入力バッファの直接参照は 1.650 ms と差が小さく見送り、
+通常の代入処理を維持した最終案は 1.695 ms。制御フローが変わった関数の
+カウンタは破棄された。再学習でサイズも変動する。
+
+Linux で候補の探索前に実行機会を譲ると単一 CPU の Tab が短縮。複数 CPU では
+差が縮むか逆転。確定時の書き込みを1回減らし、補完確定から次のプロンプトまで
+独立レビューで 0.417 → 0.378 ms。一方、Tab 直後の Enter 単独は上表では遅く、
+初文字の p95 も変動。保存履歴の初回試行はホスト独自のプロンプトで時間切れ。
+上記3ファイルを空にした測定ではファイル候補も保存履歴もほぼ同じ。Mac は未計測。
+
 <a id="audit-117-follow-up"></a>
 ## 2026-12-20 · Issue 117 follow-up / 残件の性能確認
 

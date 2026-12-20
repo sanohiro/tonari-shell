@@ -1,5 +1,38 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Reusing raw read lengths / 行長の再利用
+
+With the [log report](benchmarks.md#field-read-preview), `strace -c` showed
+2,001 lseek calls for 1,000 records. Extending the loop's byte-count
+predictions to literal `read -r k v` cut that to 1,035. Never retain unread
+file contents. A body reader, file edits and changed IFS must remain
+visible. Check `tests/shell.py` with `-k raw_read_fields -k loop_read`.
+Keep [public suite results](benchmarks.md#public-preview) tied to the
+tested build. Linux also runs GNU expr substr, so its denominator differs.
+
+[ログ集計](benchmarks.md#field-read-preview)の1,000行で lseek は2,001回。
+固定名の `read -r k v` でも行のバイト数だけを予測すると1,035回に減った。
+未読の内容は保持せず、途中の読み取り、書き換え、IFS 変更を反映する。
+上記テストで確認。[公開ベンチ](benchmarks.md#public-preview)は測定版を明記。
+Linux は GNU expr substr も実行できるため比較件数が異なる。
+
+## 2026-12-20 · Queued acceptance / 連続入力での補完確定
+
+On WSL2 x86-64, the experimental 0.2.9 binary `/tmp/opt/second` (based on
+`f8236ab`) reproduced a regression with no history and a file named
+`zebrazz`. Type `echo z`, wait for the dim suffix, then send `e`, Right,
+Enter in one packet. It printed `ze` instead of `zebrazz`. The extra
+worker-side check for readable stdin saw the queued Enter even during
+explicit acceptance. Removing that check restored the result in
+`/tmp/opt/third`. Keep cancellation under the caller's predicate.
+Run `tests/shell.py` with `-k accept_before_queued_enter`.
+
+WSL2 x86-64 で試作版 `/tmp/opt/second`（0.2.9、`f8236ab` ベース）に再現。
+履歴なしで `zebrazz` を置き、`echo z` の薄い補完が出たら e、右矢印、Enter を
+一括送信すると、期待した `zebrazz` が `ze` になった。試作で追加したワーカーの
+入力確認が明示的な確定時にも後続の Enter を検知したため。確認を外し、
+中断の判断を呼び出し元に戻した `/tmp/opt/third` で上記の回帰テストが通った。
+
 ## 2026-12-20 · Timing the release / 配布版の計測
 
 The static musl CI build already launched faster than dash here. The GNU

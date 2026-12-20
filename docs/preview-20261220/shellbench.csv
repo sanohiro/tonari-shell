@@ -1,0 +1,71 @@
+case,tonari_first_ops_s,zsh_second_ops_s,tonari_second_ops_s,zsh_first_ops_s,ratio_1,ratio_2,classification
+assign.sh: positional params,6779631,556239,6725799,552601,12.18834,12.17117,2x
+assign.sh: variable,6950932,1923684,6896694,1927556,3.61334,3.57795,2x
+assign.sh: local var,6953069,1936391,6973390,1908062,3.59074,3.6547,2x
+assign.sh: local var (typeset),6950022,1907593,6929902,1925614,3.64335,3.5988,2x
+cmp.sh: [ ],2854779,327725,2889333,331533,8.7109,8.71507,2x
+cmp.sh: [[ ]],4989691,592337,5147941,584691,8.42374,8.80455,2x
+cmp.sh: case,7123946,619341,7281377,643827,11.50246,11.30952,2x
+count.sh: posix,5669698,1294891,5638010,1311437,4.37851,4.29911,2x
+count.sh: typeset -i,5666807,1300906,5639955,1325847,4.35605,4.25385,2x
+count.sh: increment,6150513,1753221,6139726,1756549,3.50812,3.49533,2x
+eval.sh: direct assign,2142464,122765,2167289,120578,17.45175,17.97417,2x
+eval.sh: eval assign,1356039,106767,1330996,104005,12.70092,12.79742,2x
+eval.sh: command subs,1630099,2759,1611853,2741,590.82965,588.0529,2x
+func.sh: no func,6824331,693870,6696353,674244,9.83517,9.93165,2x
+func.sh: func,2143332,115912,2046385,110064,18.49103,18.59268,2x
+null.sh: blank,,,,,,,excluded
+null.sh: assign variable,6918898,1884240,7019660,1886778,3.67198,3.72045,2x
+null.sh: define function,7559926,1776341,7573380,1724377,4.2559,4.39195,2x
+null.sh: undefined variable,1995313,647183,1995240,643210,3.08307,3.102,2x
+null.sh: : command,6739959,683076,6766129,682763,9.86707,9.90992,2x
+output.sh: echo,1667819,443154,1683207,448418,3.76352,3.75366,2x
+output.sh: printf,1448714,443265,1465798,447667,3.26828,3.2743,2x
+output.sh: print,,,,,,,excluded
+stringop1.sh: string length,5817955,1319436,5885964,1346215,4.40943,4.37223,2x
+stringop2.sh: substr 1 builtin,4809254,907406,4904698,923585,5.3,5.3105,2x
+stringop2.sh: substr 1 echo | cut,1106,745,1171,778,1.48456,1.50514,win
+stringop2.sh: substr 1 cut here doc,1123,1083,1122,1127,1.03693,0.99556,close/mixed
+stringop2.sh: substr 1 cut here str,1122,1099,1147,1115,1.02093,1.0287,close/mixed
+stringop2.sh: substr 2 builtin,4262632,738968,4237940,748857,5.76836,5.65921,2x
+stringop2.sh: substr 2 echo | cut,1115,752,1101,772,1.48271,1.42617,win
+stringop2.sh: substr 2 cut here doc,1129,1105,1164,1129,1.02172,1.031,close/mixed
+stringop2.sh: substr 2 cut here str,1161,1108,1165,1081,1.04783,1.07771,close/mixed
+stringop2.sh: substr 2 expr,1698,1244,1658,1186,1.36495,1.39798,win
+stringop3.sh: str remove ^ shortest builtin,4819619,762582,4825677,756679,6.32013,6.37744,2x
+stringop3.sh: str remove ^ shortest echo | cut,1147,763,1155,740,1.50328,1.56081,win
+stringop3.sh: str remove ^ shortest cut here doc,1159,1122,1148,1088,1.03298,1.05515,close/mixed
+stringop3.sh: str remove ^ shortest cut here str,1149,1133,1125,1098,1.01412,1.02459,close/mixed
+stringop3.sh: str remove ^ longest builtin,4849625,904641,4767528,888825,5.36083,5.36385,2x
+stringop3.sh: str remove ^ longest echo | cut,1154,748,1157,741,1.54278,1.5614,win
+stringop3.sh: str remove ^ longest cut here doc,1111,1058,1171,1136,1.05009,1.03081,close/mixed
+stringop3.sh: str remove ^ longest cut here str,1109,1102,1076,1126,1.00635,0.9556,close/mixed
+stringop3.sh: str remove $ shortest builtin,4642589,746145,4703696,747646,6.2221,6.29134,2x
+stringop3.sh: str remove $ shortest echo | cut,1136,754,1083,724,1.50663,1.49586,win
+stringop3.sh: str remove $ shortest cut here doc,1118,1094,1123,987,1.02194,1.13779,close/mixed
+stringop3.sh: str remove $ shortest cut here str,1117,1111,1125,1054,1.0054,1.06736,close/mixed
+stringop3.sh: str remove $ longest builtin,4826636,885945,4923200,869397,5.44801,5.66278,2x
+stringop3.sh: str remove $ longest echo | cut,1118,750,1134,748,1.49067,1.51604,win
+stringop3.sh: str remove $ longest cut here doc,1137,1098,1118,1063,1.03552,1.05174,close/mixed
+stringop3.sh: str remove $ longest cut here str,1133,1087,1117,1041,1.04232,1.07301,close/mixed
+stringop4.sh: str subst one builtin,4107567,900977,4181593,915263,4.55901,4.56873,2x
+stringop4.sh: str subst one echo | sed,828,609,848,614,1.35961,1.38111,win
+stringop4.sh: str subst one sed here doc,860,837,847,851,1.02748,0.9953,close/mixed
+stringop4.sh: str subst one sed here str,877,837,869,837,1.04779,1.03823,close/mixed
+stringop4.sh: str subst all builtin,3774257,850345,3716921,850482,4.4385,4.37037,2x
+stringop4.sh: str subst all echo | sed,871,621,835,619,1.40258,1.34895,win
+stringop4.sh: str subst all sed here doc,864,847,878,848,1.02007,1.03538,close/mixed
+stringop4.sh: str subst all sed here str,867,838,889,840,1.03461,1.05833,close/mixed
+stringop4.sh: str subst front builtin,4310691,900239,4268563,911031,4.78839,4.68542,2x
+stringop4.sh: str subst front echo | sed,863,621,856,628,1.38969,1.36306,win
+stringop4.sh: str subst front here doc,867,825,871,806,1.05091,1.08065,win
+stringop4.sh: str subst front sed here str,869,810,864,810,1.07284,1.06667,win
+stringop4.sh: str subst back builtin,4214597,842420,4324842,842655,5.00296,5.1324,2x
+stringop4.sh: str subst back echo | sed,837,600,841,624,1.395,1.34776,win
+stringop4.sh: str subst back here doc,871,827,865,838,1.0532,1.03222,close/mixed
+stringop4.sh: str subst back sed here str,869,840,858,833,1.03452,1.03001,close/mixed
+subshell.sh: no subshell,6665885,675847,6600152,705397,9.86301,9.35665,2x
+subshell.sh: brace,4019808,561000,4094643,563350,7.16543,7.26838,2x
+subshell.sh: subshell,7353265,3119,7389302,3128,2357.57134,2362.30882,2x
+subshell.sh: command subs,2274200,3158,2287889,3155,720.13933,725.16292,2x
+subshell.sh: external command,2119,1478,2132,1492,1.43369,1.42895,win
