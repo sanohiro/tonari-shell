@@ -932,6 +932,18 @@ fn render<'args>(
                 out.extend_from_slice(args.next().as_bytes());
                 input = &input[1..];
             }
+            b'%' if matches!(input.first(), Some(b'd' | b'i' | b'u')) => {
+                // Bare decimal fields need no flags, width or locale lookup.
+                // Keep the normal operand parser for bases and diagnostics.
+                let mut digits = itoa::Buffer::new();
+                let text = if input[0] == b'u' {
+                    digits.format(args.unsigned(out))
+                } else {
+                    digits.format(args.signed(out))
+                };
+                out.extend_from_slice(text.as_bytes());
+                input = &input[1..];
+            }
             b'%' if input.first() == Some(&b'%') => {
                 out.push(b'%');
                 input = &input[1..];
