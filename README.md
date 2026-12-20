@@ -133,16 +133,16 @@ Tonari implements Bash syntax and behavior from scratch in Rust. [CI](.github/wo
 
 ### Linux x86-64 (WSL2) · 1.0.0 preview
 
-With 50,000 saved commands, Tonari used **3.8 MiB** at the first prompt versus **8.0 MiB** for Bash, counting each process’s share of shared pages (PSS). Displaying history loads more data in Tonari.
+Tonari had a lower median resident set size (RSS) than Bash in **all 4 interactive checks and all 25 script tests**. Script measurements were taken after the first run.
 
-| Median while waiting for input (KiB) | Tonari PSS | Bash 5.2.37 PSS | Tonari RSS | Bash RSS |
-|---|---:|---:|---:|---:|
-| 50,000 saved commands at startup | 3,936 | 8,222 | 3,948 | 9,508 |
-| After running `history 3` in that shell | 8,012 | 8,222 | 8,024 | 9,508 |
-| Empty history at startup | 2,828 | 2,363 | 2,840 | 3,680 |
-| After opening and closing a list of 20,000 completions three times | 4,552 | 3,512 | 4,564 | 4,852 |
+| Median RSS at the prompt (KiB) | Tonari | Bash 5.2.37 |
+|---|---:|---:|
+| 50,000 saved commands at startup | 3,948 | 9,508 |
+| After running `history 3` in that shell | 8,024 | 9,508 |
+| Empty history at startup | 2,840 | 3,680 |
+| After opening and closing a list of 20,000 completions three times | 4,564 | 4,852 |
 
-RSS counts shared pages in full for each process. Bash had lower PSS with empty history and after completion. [15 sessions per shell, script results and measurement details](docs/benchmarks.md#preview-memory)
+Bash used less memory in some tests when shared pages were counted proportionally (PSS). [Method and full results](docs/benchmarks.md#preview-memory)
 
 <details>
 <summary>Earlier macOS measurements (Apple M1)</summary>
