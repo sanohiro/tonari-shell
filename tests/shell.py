@@ -342,6 +342,19 @@ case x in x) (exit 2)|(exit 3);; esac 2>/dev/null; echo "${PIPESTATUS[*]}"
                         self.assertEqual(p.returncode, script_status)
                         self.assertEqual(self.command(sh, source).returncode, 1)
 
+    def test_audit117_nested_readers(self):
+        for sh in self.shells_for((5, 3)):
+            for cmd in ("shift 1 2", "history 1 2"):
+                (self.cwd / "nested").write_text(f"v=$( ( {cmd} ) )\n")
+                source = (f"eval 'v=$( ( {cmd} ) )'; echo $?\n"
+                          ". ./nested; echo $?\n"
+                          f"v=$(eval '{cmd}'); echo $?\n"
+                          f"v=$( ( {cmd} ) ); echo $?\n")
+                p = subprocess.run([sh], cwd=self.cwd, env=self.env,
+                                   input=source.encode(), capture_output=True, timeout=5)
+                self.assertEqual(p.stdout, b"2\n2\n1\n1\n")
+                self.assertEqual(self.command(sh, source).stdout, b"1\n" * 4)
+
     def test_audit117_conditions(self):
         (self.cwd / "body").write_text("x=${| false; echo continued; }\n")
         for sh in self.shells_for((5, 3)):

@@ -8,7 +8,9 @@ the visible status. In `test_audit117_discard_routes`, a script and a group
 stage report 2, a direct builtin stage, command substitution and `-c` report 1.
 Unwind through nested `eval` and source readers. A further pair of parentheses
 in `$(…)` must retain the outer reader even after the child clears its
-immediate substitution flag. Validate a numeric operand before counting extras.
+immediate substitution flag. The first nested reader wins. In a script,
+a substitution inside eval preserves 2, while eval inside a substitution
+preserves 1. Validate a numeric operand before counting extras.
 
 A conditional assignment does not automatically test the body of a
 current-shell substitution. Compare GNU `execute_cmd.c` and `builtins/evalstring.c`
@@ -38,7 +40,7 @@ still tracks interrupts before paste decoding and nested input ownership.
 どの読み取り処理に戻るかで結果が変わる。スクリプトとグループの段は 2、
 組み込みを直接実行する段、コマンド置換、`-c` は 1。`eval` や `source` を
 越えてその入力単位を打ち切る。置換中にさらに丸括弧を使っても元の入力種別を保つ。
-数値の妥当性は引数の個数より先に調べる。
+スクリプトでは eval 内の置換は 2、置換内の eval は 1 と、先に入った読み取り処理が決める。\n数値の妥当性は引数の個数より先に調べる。
 
 条件式内の代入と、現在のシェルで動く置換の本体を区別する。`inherit_errexit`
 が有効なとき、条件として呼んだ `eval` や `source` が失敗による終了を抑えても、

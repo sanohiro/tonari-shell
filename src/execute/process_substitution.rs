@@ -313,6 +313,7 @@ pub(crate) fn launch(
         drop(child);
         session.enter_subshell();
         session.substitution_shell = true;
+        session.discard_status.get_or_insert(1);
         session.jobs.quiet = true;
         session.trace_depth += 1;
         session.verbose = false;

@@ -270,20 +270,21 @@ pub(crate) fn discard_arguments(session: &Session, stage: bool) -> Flow {
     if session.command_string && !session.interactive {
         Flow::Exit(1)
     } else {
-        // A simple stage invokes the builtin directly. A group stage
-        // re-enters the script reader and retains EX_BADUSAGE.
-        Flow::Unwind(
-            if stage
-                || session.substitution_shell
-                || session.nested_in_substitution
-                || session.command_string_option
-            {
-                1
-            } else {
-                2
-            },
-        )
+        Flow::Unwind(reader_status(session, stage))
     }
+}
+
+// A direct builtin stage catches DISCARD itself. A compound stage
+// re-enters the script reader. Preserve the first reader across nested
+// eval, source and substitutions, even through another pair of parentheses.
+fn reader_status(session: &Session, stage: bool) -> u8 {
+    session
+        .discard_status
+        .unwrap_or(if stage || session.command_string_option {
+            1
+        } else {
+            2
+        })
 }
 
 fn exit_builtin(args: &[String], last_status: u8) -> Builtin {
@@ -569,6 +570,8 @@ pub(super) fn eval_builtin(
         Builtin::Directory => session.directory_builtin(&cmd.words[0], args),
         Builtin::Source | Builtin::Eval => {
             let saved = session.tested_eval;
+            let reader = session.discard_status;
+            session.discard_status = Some(reader_status(session, in_stage_child));
             session.tested_eval |= session.tested_depth > 0;
             let flow = if matches!(builtin, Builtin::Source) {
                 crate::source_file(
@@ -581,6 +584,7 @@ pub(super) fn eval_builtin(
                 crate::input::eval_builtin(session, args, last_status, posix_special(cmd, session))
             };
             session.tested_eval = saved;
+            session.discard_status = reader;
             flow
         }
         Builtin::Return(status) => {

@@ -293,6 +293,7 @@ pub(crate) fn capture_input(
         // fork already isolated the complete session, including shell variables.
         session.enter_subshell();
         session.substitution_shell = true;
+        session.discard_status.get_or_insert(1);
         crate::traps::shell_quit_mode(true);
         session.jobs.quiet = true;
         session.trace_depth += 1;
