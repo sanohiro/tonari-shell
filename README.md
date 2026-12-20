@@ -28,30 +28,27 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 ### Everyday use
 
+Tonari took **1.18 ms on Linux and 3.86 ms on macOS** to start a login shell, complete a filename with Tab and display the output of `echo`. We skipped login profiles and typed part of a path in a directory with 1,000 files. Both tables show medians with no pauses between keystrokes. The demos slow down the keystrokes so you can follow along.
+
 #### Linux (x86-64, WSL2)
 
-**From launch to a completed filename and the output of `echo` in 1.18 ms.** We started a login shell, typed part of a path, pressed Tab to match one of 1,000 files and ran the command. These medians exclude typing pauses. The demos slow down the keystrokes so you can follow along.
-
-| Time to see the result | Tonari | Bash |
+| Time to see the result | Tonari | Bash 5.2.37 |
 |---|---:|---:|
 | Start a login shell and see the first prompt | **0.500 ms** | 1.100 ms |
 | Start, complete a path and run `echo` | **1.182 ms** | 1.798 ms |
 | Complete the common prefix of 10,000 filenames | **2.735 ms** | 4.723 ms |
 | Complete the common prefix of 10,000 commands on PATH | **17.592 ms** | 126.055 ms |
 
-With 10,000 commands on PATH, Tab completed the common prefix **7.2× as fast as Bash**. With 100,000 history entries already loaded, typing `q` brought up the oldest matching command as an inline suggestion in **0.221 ms**.
-
 #### macOS (Apple M1)
 
-These measurements come from earlier tests on Apple M1.
-
-| Task (median) | Tonari | GNU Bash 5.3.20 |
+| Time to see the result | Tonari | Bash 5.3.20 |
 |---|---:|---:|
-| [Login to first prompt with bash-completion](docs/benchmarks.md#scalar-memory-20261216) | **32.8 ms** | 57.7 ms |
-| [Tab to eighth visible name in a directory with 4,000 symlinks](docs/benchmarks.md#completion-grid) | **2.68 ms** | 38.11 ms |
-| [Launch with nvm and run `node --version`](docs/benchmarks.md#expansion-command-review) | **204 ms** | 259 ms |
+| Start a login shell and see the first prompt | **3.223 ms** | 7.994 ms |
+| Start, complete a path and run `echo` | **3.860 ms** | 79.008 ms |
+| Complete the common prefix of 10,000 filenames | **4.229 ms** | 92.465 ms |
+| Complete the common prefix of 10,000 commands on PATH | **89.078 ms** | 221.047 ms |
 
-In a separate test with both shells already running, Tonari had a lower median first-run time than Bash in [all 25 workloads](docs/benchmarks.md#idle-memory-20261216).
+Tonari completed the common prefix of 10,000 commands on PATH **7.2× as fast as Bash on Linux and 2.5× as fast on macOS**. With 100,000 history entries already loaded, typing `q` brought up the oldest entry as an inline suggestion in **0.221 ms on Linux** and **0.316 ms on macOS**.
 
 ### Scripts on Linux
 
@@ -72,13 +69,13 @@ Each column compares Tonari’s speed with one other shell. We took the median o
 
 | Suite | Cases | vs Bash | vs zsh | vs ksh93 | vs dash |
 |---|---:|---:|---:|---:|---:|
-| [ShellBench](https://github.com/shellspec/shellbench) | 47 | 3.28× | 3.17× | 1.34× | 1.19× |
-| [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | 12 | 1.12× | 1.97× | 1.02× | 1.00× |
-| [UnixBench](https://github.com/kdlucas/byte-unixbench) | 4 | 1.23× | 1.82× | 1.15× | 1.00× |
+| ShellBench | 47 | 3.28× | 3.17× | 1.34× | 1.19× |
+| Koala | 12 | 1.12× | 1.97× | 1.02× | 1.00× |
+| UnixBench | 4 | 1.23× | 1.82× | 1.15× | 1.00× |
 
 ShellBench measures operations per second. Koala runs text pipelines. For UnixBench we timed its shell scripts with 1, 2, 4 and 8 workers. Some commands favor other shells. For example, ksh93 took 19.52 ms to capture `cut` output 30 times, compared with 22.81 ms for Tonari.
 
-[Linux results, versions and reproduction steps](docs/benchmarks.md#preview-five)
+Results, versions and reproduction steps for [Linux](docs/benchmarks.md#preview-five) and [macOS](docs/benchmarks.md#preview-macos)
 
 ## Built-in fish-style completion and history search
 

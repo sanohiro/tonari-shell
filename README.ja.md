@@ -28,30 +28,27 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ### 普段の操作
 
+**Tonari の起動から `echo` の結果が表示されるまで、Linux で1.18 ms、macOS で3.86 ms。** 起動ファイルを読まずにログインシェルを起動し、ファイルが1,000件あるディレクトリで Tab を押してファイル名を補完しました。表はキー入力の間に待ち時間を入れずに測った中央値です。動画では操作を追えるように入力を遅くしています。
+
 #### Linux (x86-64, WSL2)
 
-**ログインシェルの起動から、ファイル名を補完して `echo` の結果が出るまで1.18ミリ秒。** パスを途中まで入力し、Tab で1,000ファイルから1件を選んで実行しました。表はキー入力の間に待ち時間を入れずに測った中央値です。動画では操作を追えるように入力を遅くしています。
-
-| 結果が表示されるまでの時間 | Tonari | Bash |
+| 結果が表示されるまでの時間 | Tonari | Bash 5.2.37 |
 |---|---:|---:|
 | ログインシェルを起動してプロンプトを表示 | **0.500 ms** | 1.100 ms |
 | 起動してパスを補完し、`echo` を実行 | **1.182 ms** | 1.798 ms |
 | ファイル名1万件の共通部分を Tab で補完 | **2.735 ms** | 4.723 ms |
 | PATH 上のコマンド名1万件の共通部分を Tab で補完 | **17.592 ms** | 126.055 ms |
 
-PATH 上のコマンド名1万件の補完は **Bash の約7.2倍** の速さです。履歴10万件を読み込んだ状態では、`q` の入力から最も古い履歴が候補として表示されるまで **0.221 ms** でした。
-
 #### macOS (Apple M1)
 
-以下は Apple M1 での過去の測定結果です。
-
-| 操作（中央値） | Tonari | GNU Bash 5.3.20 |
+| 結果が表示されるまでの時間 | Tonari | Bash 5.3.20 |
 |---|---:|---:|
-| [ログインからプロンプト表示まで（bash-completion あり）](docs/benchmarks.md#scalar-memory-20261216) | **32.8 ms** | 57.7 ms |
-| [Tab から候補 8 件目の表示まで（シンボリックリンク 4,000 件）](docs/benchmarks.md#completion-grid) | **2.68 ms** | 38.11 ms |
-| [nvm を読み込んで起動し、`node --version` を実行](docs/benchmarks.md#expansion-command-review) | **204 ms** | 259 ms |
+| ログインシェルを起動してプロンプトを表示 | **3.223 ms** | 7.994 ms |
+| 起動してパスを補完し、`echo` を実行 | **3.860 ms** | 79.008 ms |
+| ファイル名1万件の共通部分を Tab で補完 | **4.229 ms** | 92.465 ms |
+| PATH 上のコマンド名1万件の共通部分を Tab で補完 | **89.078 ms** | 221.047 ms |
 
-起動済みのシェルを比較した別の試験でも、[全25項目](docs/benchmarks.md#idle-memory-20261216)で Tonari の初回実行時間の中央値が Bash を下回りました。
+PATH 上のコマンド名1万件を補完する速さは、Bash と比べて **Linux で約7.2倍、macOS で約2.5倍** でした。Tonari に履歴10万件を読み込んでから `q` を入力すると、最も古い履歴が Linux では **0.221 ms**、macOS では **0.316 ms** で候補として表示されました。
 
 ### スクリプトの実行（Linux）
 
@@ -72,13 +69,13 @@ PATH 上のコマンド名1万件の補完は **Bash の約7.2倍** の速さで
 
 | ベンチマーク | 件数 | 対 Bash | 対 zsh | 対 ksh93 | 対 dash |
 |---|---:|---:|---:|---:|---:|
-| [ShellBench](https://github.com/shellspec/shellbench) | 47 | 3.28倍 | 3.17倍 | 1.34倍 | 1.19倍 |
-| [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | 12 | 1.12倍 | 1.97倍 | 1.02倍 | 1.00倍 |
-| [UnixBench](https://github.com/kdlucas/byte-unixbench) | 4 | 1.23倍 | 1.82倍 | 1.15倍 | 1.00倍 |
+| ShellBench | 47 | 3.28倍 | 3.17倍 | 1.34倍 | 1.19倍 |
+| Koala | 12 | 1.12倍 | 1.97倍 | 1.02倍 | 1.00倍 |
+| UnixBench | 4 | 1.23倍 | 1.82倍 | 1.15倍 | 1.00倍 |
 
 ShellBench は毎秒の処理回数、Koala はテキスト処理のパイプライン、UnixBench はシェルスクリプトの1・2・4・8並列実行を測りました。ほかのシェルが速い処理もあります。例えば `cut` の出力を30回取り込む処理は、ksh93 が19.52 ms、Tonari が22.81 ms でした。
 
-[Linux の測定結果・バージョン・再現手順](docs/benchmarks.md#preview-five)
+測定結果・バージョン・再現手順（[Linux](docs/benchmarks.md#preview-five)・[macOS](docs/benchmarks.md#preview-macos)）
 
 ## fish 風の補完と履歴検索
 

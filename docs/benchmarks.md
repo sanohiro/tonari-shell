@@ -1,9 +1,71 @@
 # Startup and execution / 起動と実行性能
 
+<a id="preview-macos"></a>
+## 2026-12-21 · Everyday use on Apple M1 / Apple M1 での普段の操作
+
+The README now uses the [Linux preview](#preview-five) workloads on
+macOS 27.2.1 arm64, APFS, Python 3.14.11 and Homebrew Bash 5.3.20.
+Built 4e469e6 locally with nightly-2026-11-20 and the distribution PGO
+recipe. The runtime source matches 22e2b7e. The executable reports
+0.2.9 and links only to libSystem. macOS ran without CPU pinning.
+On this Mac, main (8765e1a6) → PR (4e469e6) grew from 2,248,224 to
+2,248,272 B (+48), with `__TEXT,__text` going from 2,030,564 to 2,036,752 B
+(+6,188). The 0f13909 control was 2,248,272 B. Each build trained separately.
+
+| Median (ms) / 中央値 | Tonari | Bash | Tonari, repeat | Bash, repeat |
+|---|---:|---:|---:|---:|
+| Login to first prompt / 初回プロンプト | 3.223 | 7.994 | 3.310 | 8.132 |
+| Login through Tab to `echo` output / 起動から補完後の出力まで | 3.860 | 79.008 | 3.963 | 79.296 |
+| Tab, 10,000 filenames / ファイル名1万件 | 4.229 | 92.465 | 4.088 | 93.463 |
+| Tab, 10,000 commands on PATH / コマンド名1万件 | 89.078 | 221.047 | 91.152 | 222.999 |
+| Visible hint, 100,000 entries / 履歴10万件からの候補表示 | 0.316 | — | 0.305 | — |
+
+The README uses the first run throughout. The [log for both runs](macos-20261221/preview.txt)
+includes p95 and labels the Tonari builds by commit. In each run, rotate
+0f13909, 4e469e6 and Bash for 12 warmups and 360 fresh PTYs per shell.
+Start at exec with profiles disabled. For each session, add the time
+to the first prompt and the time from the first key to the output of
+`echo files/report-final.csv`, then take the median. Tab selects the
+only match for `files/report-` among 1,000 files. This step alone took
+0.483 ms in Tonari and 70.798 ms in Bash (repeat 0.488 and 70.989 ms).
+
+For the 10,000-name cases, rotate 4e469e6 and Bash for three warmups
+and 15 trials each. Stop at the visible `-0` added by Tab, then check
+the full line after typing `@`. The Tonari history test stops when the
+suffix of `quartz oldest` appears after `q`. The PATH p95 varied from
+95.686 to 279.828 ms for Tonari and 228.660 to 265.703 ms for Bash.
+
+Apple M1 でも Linux と同じ操作を測り、README には初回の測定一式を掲載した。
+macOS では CPU を固定せず、0f13909、4e469e6、Bash の順序を毎回入れ替えた。
+各12回の予熱後、起動ファイルを読まないログインシェルを各360回起動した。起動からプロンプト
+までと最初のキーから出力までを試行ごとに足し、その中央値を取った。
+Bash では所要時間の大半が1,000件から1件を補完する Tab にかかり、再測定でも
+同じ傾向だった。1万件の補完は各3回の予熱後に15回ずつ測り、共通部分の
+表示後に入力行を検証した。履歴は Tonari だけで、読み込み済みの10万件から
+最も古い候補が見えるまでを測った。
+
+Build 0f13909 in a separate checkout with the same command and set
+`BASE` to the absolute path of its executable. Run the following from
+4e469e6. / 別の作業ツリーで 0f13909 も同じ手順でビルドし、実行ファイルの
+絶対パスを `BASE` に設定してから、4e469e6 で実行する。
+
+```sh
+T=$(sh tools/build-release.sh)
+B=/opt/homebrew/bin/bash
+export PYTHONPATH=tools
+tmp=$(mktemp -d)
+sed 's/elapsed = timed_keys(fd, b"\\t@", b"@")/elapsed = timed_keys(fd, b"\\t", suffix)\
+        os.write(fd, b"@")/' tools/bench_completion.py > "$tmp/tab.py"
+for run in 1 2; do
+  python3.14 docs/linux-20261221/queued/daily.py "$BASE" "$T" "$B"
+  python3.14 "$tmp/tab.py" "$T" --bash "$B" --files 10000 --runs 15
+done
+```
+
 <a id="preview-five"></a>
 ## 2026-12-21 · 1.0.0 preview on five shells / 5シェルでのプレビュー測定
 
-This replaces the earlier README comparisons. Use the Linux x86-64
+For the Linux README results, use the x86-64
 [22e2b7e CI binary](https://github.com/sanohiro/tonari-shell/actions/runs/50689697515)
 (2,981,112 B, static musl PIE, .text 2,740,240 B). “1.0.0 preview”
 identifies the upcoming release. This executable reports 0.2.9.
@@ -129,7 +191,7 @@ If a shard stops, pass `--resume "$tmp/s$n.csv"` on the same command,
 write to a separate file and append only the new data rows. The last
 command above checks the committed CSVs.
 
-今回の README は Linux 配布用 CI バイナリでの測定に更新した。対話は
+README の Linux の数値は配布用 CI バイナリで測定した。対話は
 入力を意図的に遅らせず、端末に結果が届くまでを測る。GIF は同じ実行
 ファイルの端末出力を読みやすい速さで再生した。履歴は読み込み済み。
 自前の125件にはグループ間で重複がある。動画の数値は別に測った

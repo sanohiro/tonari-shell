@@ -1,5 +1,20 @@
 # Engineering notes / 開発知見
 
+## 2026-12-21 · Timing the completed command / 補完後の出力までの計測
+
+On Apple M1, most of the time Homebrew Bash 5.3.20 took to launch,
+complete a path and print it elapsed between Tab and the completed
+filename. The first prompt alone misses this wait. Keep the two
+measurements separate. Run the [same PTY sequence as on Linux](benchmarks.md#preview-macos)
+and compare the `prompt`, `tab` and `startup-output` columns. The
+driver checks the completed name and the output after Enter.
+
+Apple M1 の Homebrew Bash 5.3.20 では、起動からパスを補完して出力するまでの
+時間の大半を、Tab を押してからファイル名が表示されるまでに費やした。
+初回プロンプトだけではこの待ち時間が分からないので、出力までの時間も
+別に示す。[Linux と同じ端末試験](benchmarks.md#preview-macos)で補完した
+名前と Enter 後の出力を確認し、`prompt`、`tab`、`startup-output` の列を比べる。
+
 ## 2026-12-21 · Five-shell comparisons / 5シェルの比較
 
 A two-shell pass count cannot be reused for a five-shell table. Bash and
