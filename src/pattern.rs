@@ -212,7 +212,10 @@ pub(crate) enum Matcher<T> {
     Star(T, usize),
     Stars(T, usize, usize),
     AsciiList(T, [u64; 2]),
-    Native(CString),
+    Native {
+        pattern: CString,
+        ascii_questions: bool,
+    },
     Bracket(Box<bracket::BracketPattern>, T),
     Invalid,
 }
@@ -283,9 +286,23 @@ impl<T: AsRef<str>> Matcher<T> {
             }
             let mut quoted = text.to_owned();
             quoted.push('\\');
-            return CString::new(quoted).map_or(Self::Invalid, Self::Native);
+            return CString::new(quoted).map_or(Self::Invalid, |pattern| Self::Native {
+                pattern,
+                ascii_questions: false,
+            });
         }
-        CString::new(text).map_or(Self::Invalid, Self::Native)
+        // Classify once. A loop can match the same long pattern against
+        // thousands of short subjects.
+        let ascii_questions = !pathname
+            && text.is_ascii()
+            && !text
+                .as_bytes()
+                .iter()
+                .any(|b| matches!(b, b'*' | b'[' | b'\\'));
+        CString::new(text).map_or(Self::Invalid, |pattern| Self::Native {
+            pattern,
+            ascii_questions,
+        })
     }
 
     // Call with the matching locale active for Native. Directory entries also
@@ -329,7 +346,7 @@ impl<T: AsRef<str>> Matcher<T> {
             Self::AsciiList(_, mask) => {
                 matches!(value, &[b] if b.is_ascii() && mask[(b / 64) as usize] & (1 << (b % 64)) != 0)
             }
-            Self::Native(pattern) => {
+            Self::Native { pattern, .. } => {
                 let test = |name: &CStr| unsafe {
                     libc::fnmatch(
                         pattern.as_ptr(),
@@ -359,7 +376,7 @@ impl<T: AsRef<str>> Matcher<T> {
             | Self::Star(s, _)
             | Self::Stars(s, ..)
             | Self::Bracket(_, s) => s.as_ref(),
-            Self::Native(s) => s.to_str().unwrap(),
+            Self::Native { pattern, .. } => pattern.to_str().unwrap(),
             Self::Invalid => "",
         }
     }
@@ -384,14 +401,15 @@ impl<T: AsRef<str>> Matcher<T> {
     // locale. If that prefix is already as long as the pattern, any extra
     // input rules out a match without copying the entire subject for fnmatch.
     fn ascii_questions(&self, value: &str) -> Option<bool> {
-        let Self::Native(pattern) = self else {
+        let Self::Native {
+            pattern,
+            ascii_questions: true,
+        } = self
+        else {
             return None;
         };
         let bytes = pattern.as_bytes();
-        if !bytes.is_ascii()
-            || bytes.iter().any(|b| matches!(b, b'*' | b'[' | b'\\'))
-            || !value.as_bytes()[..value.len().min(bytes.len())].is_ascii()
-        {
+        if !value.as_bytes()[..value.len().min(bytes.len())].is_ascii() {
             return None;
         }
         Some(
@@ -407,7 +425,7 @@ impl<T: AsRef<str>> Matcher<T> {
         if let Some(result) = self.ascii_questions(value) {
             return result;
         }
-        if !matches!(self, Self::Bracket(..) | Self::Native(_)) {
+        if !matches!(self, Self::Bracket(..) | Self::Native { .. }) {
             return self.matches_in_locale(value);
         }
         if !session.shopt.globasciiranges {
@@ -429,7 +447,7 @@ impl<T: AsRef<str>> Matcher<T> {
     }
 
     fn matches_in_locale(&self, value: &str) -> bool {
-        let accepted = if matches!(self, Self::Native(_))
+        let accepted = if matches!(self, Self::Native { .. })
             || matches!(self, Self::Bracket(p, _) if p.needs_locale)
         {
             localized(|| self.accepts(value.as_bytes(), false, None))
@@ -1173,7 +1191,7 @@ fn paths(
             });
         // A final dot followed only by ASCII letters or digits is literal,
         // even if earlier characters require fnmatch. Check it once per name.
-        let required_extension = if matches!(matcher, Some(Matcher::Native(_))) {
+        let required_extension = if matches!(matcher, Some(Matcher::Native { .. })) {
             part.rfind('.')
                 .map(|i| &part.as_bytes()[i..])
                 .filter(|suffix| {
