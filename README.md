@@ -24,7 +24,7 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 </details>
 
-## 1.0.0 preview
+## Speed · 1.0.0 preview
 
 ### Everyday use
 
@@ -63,7 +63,7 @@ Tonari completed the common prefix of 10,000 commands on PATH **7.2× as fast as
 
 </details>
 
-### Public benchmarks on Linux
+### Public benchmarks on Linux · 1.0.0 preview
 
 Each column compares Tonari’s speed with one other shell. We took the median of the individual ratios across cases that worked in all five shells. **1.00× means roughly equal performance.**
 
@@ -131,6 +131,22 @@ Tonari implements Bash syntax and behavior from scratch in Rust. [CI](.github/wo
 
 ## Memory
 
+### Linux x86-64 (WSL2) · 1.0.0 preview
+
+With 50,000 saved commands, Tonari used **3.8 MiB** at the first prompt versus **8.0 MiB** for Bash, counting each process’s share of shared pages (PSS). Displaying history loads more data in Tonari.
+
+| Median while waiting for input (KiB) | Tonari PSS | Bash 5.2.37 PSS | Tonari RSS | Bash RSS |
+|---|---:|---:|---:|---:|
+| 50,000 saved commands at startup | 3,936 | 8,222 | 3,948 | 9,508 |
+| After running `history 3` in that shell | 8,012 | 8,222 | 8,024 | 9,508 |
+| Empty history at startup | 2,828 | 2,363 | 2,840 | 3,680 |
+| After opening and closing a list of 20,000 completions three times | 4,552 | 3,512 | 4,564 | 4,852 |
+
+RSS counts shared pages in full for each process. Bash had lower PSS with empty history and after completion. [15 sessions per shell, script results and measurement details](docs/benchmarks.md#preview-memory)
+
+<details>
+<summary>Earlier macOS measurements (Apple M1)</summary>
+
 In a separate Apple M1 comparison, Tonari used less memory than Bash after the first run in [22 of 25 workloads](docs/benchmarks.md#scalar-memory-20261216).
 
 | [Idle shell footprint](docs/benchmarks.md#idle-memory-20261216) (median on Apple M1, macOS) | Tonari | GNU Bash 5.3.20 |
@@ -138,6 +154,8 @@ In a separate Apple M1 comparison, Tonari used less memory than Bash after the f
 | Empty history | 1,184 KiB | 2,736 KiB |
 | 50,000 saved commands | 2,400 KiB | 7,024 KiB |
 | After opening and closing a list of 20,000 completions three times | 2,528 KiB | 4,240 KiB |
+
+</details>
 
 ## Acknowledgments
 

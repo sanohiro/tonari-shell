@@ -1,5 +1,70 @@
 # Startup and execution / 起動と実行性能
 
+<a id="preview-memory"></a>
+## 2026-12-21 · Linux memory for the 1.0.0 preview / 1.0.0 プレビューの Linux メモリ測定
+
+Use the [e20c920 CI build](https://github.com/sanohiro/tonari-shell/actions/runs/50695968321)
+for memory. Its runtime source matches the [speed preview](#preview-five).
+The independently trained x86-64 static musl PIE is 3,000,600 bytes
+and reports 0.2.9. The preview label denotes the planned 1.0.0 release.
+WSL2, Linux 6.18.58.1, Ryzen 9 5950X, CPU 4, Python 3.14.6,
+GNU Bash 5.2.37 and Debian bash-completion 2.16.0-7.
+
+[All checkpoint medians](linux-20261221/memory.csv) include two blocks
+of 15 fresh PTYs per shell. Alternate shell order each round and reverse
+the starting shell for the second block. The README uses the first block.
+Each cell below is PSS / RSS in KiB from the shell PID's
+`/proc/PID/smaps_rollup`. PSS divides shared pages among processes
+mapping them. RSS includes their full size. Other running processes
+can affect PSS. Compare within a block. The earlier [macOS physical
+footprint](#idle-memory-20261216) uses a different accounting method.
+
+| Checkpoint | Tonari | Bash | Tonari repeat | Bash repeat |
+|---|---:|---:|---:|---:|
+| 50,000 saved commands at prompt | 3936 / 3948 | 8222 / 9508 | 3936 / 3948 | 8191 / 9508 |
+| After history 3 | 8012 / 8024 | 8222 / 9508 | 8012 / 8024 | 8191 / 9508 |
+| Empty editor | 2828 / 2840 | 2363 / 3680 | 2828 / 2840 | 2382 / 3740 |
+| Idle after three lists | 4552 / 4564 | 3512 / 4852 | 4528 / 4540 | 3516 / 4820 |
+
+The empty-editor fixture imports an empty file and registers one
+completion. The native-history fixture writes the same 50,000 commands
+in each shell's format and waits 100 ms after the prompt. Check the
+actual history numbers and text twice, then verify clearing. The picker
+fixture uses 20,000 numbered files plus a sentinel. Bash pages the
+matches and Tonari also opens its filter. Dismiss each list and verify
+the argument `files/item-Z` on Enter. Measure idle 100 ms after the
+third dismissal. A preliminary run on 22e2b7e exposed a driver timeout
+from reading a previous prompt. The corrected driver completed both orders.
+
+For the 25 noninteractive cases, five rotations per shell verify the
+answer after each of two executions in one process. After the first
+execution Tonari had lower median RSS in 25/25 and lower PSS in 5/25.
+The 25 cases include an idle control. This set is separate from the
+125 speed comparisons.
+
+Use a private environment with empty /etc/profile, /etc/inputrc and
+/etc/bash.bashrc. The driver supplies temporary homes and INPUTRC=/dev/null
+for PTY cases. Run the interactive commands again with the two shell paths
+reversed. T is the absolute path to the downloaded executable.
+
+```sh
+driver=tools/bench_shell_memory.py
+taskset -c 4 python3 "$driver" "$T" /bin/bash --runs 15 --pty --only empty-editor
+taskset -c 4 python3 "$driver" "$T" /bin/bash --runs 15 --saved-history
+taskset -c 4 python3 "$driver" "$T" /bin/bash --runs 15 --picker 20000
+taskset -c 4 python3 "$driver" "$T" /bin/bash --runs 5 --bash-completion /usr/share/bash-completion/bash_completion
+```
+
+Linux ではシェル本体の PSS / RSS（KiB）を同時に記録した。共有ページを
+按分する PSS は他プロセスの影響を受ける。macOS の物理フットプリントとは
+計算方法が異なる。シェルを交互に起動して各15回測り、先に実行するシェルを
+入れ替えて再測定した。README は最初の組の中央値。履歴は同じ5万件を
+各シェルの形式で保存し、プロンプト表示の100 ms 後と履歴表示後を比較した。
+補完は連番の2万件と別名の1件を用意し、Bash は一覧をページ表示、Tonari は
+絞り込みまで行った。3回とも引数を確認し、最後の操作の100 ms 後に測定した。
+別の非対話試験は待機対照を含む25件を各5回測定。初回実行後に Tonari の
+RSS が小さかったのは25件、PSS が小さかったのは5件だった。
+
 <a id="preview-macos"></a>
 ## 2026-12-21 · Everyday use on Apple M1 / Apple M1 での普段の操作
 

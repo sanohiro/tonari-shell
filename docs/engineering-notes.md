@@ -1,5 +1,30 @@
 # Engineering notes / 開発知見
 
+## 2026-12-21 · Linux preview memory and PTY boundaries / Linux のメモリ測定と端末出力の境界
+
+On WSL2, `tools/bench_shell_memory.py --picker 20000` could time out
+waiting for Bash's pager after Tonari had printed “Tab select”.
+Reproduced with `/tmp/k4/pkg/shell-current/tonari` (22e2b7e CI, 0.2.9).
+The PTY command `printf '%s\n' "${BASH_VERSION-}"` confirmed
+`5.2.0(1)-tonari`. The submitted `echo "$BASH_VERSION"` frame contained
+the old prompt before the paste-mode reset. The version arrived in
+the next read. The driver now waits for bracketed paste to resume and
+looks for the next prompt after that boundary. Repeat the picker in
+both shell orders and verify the argument after each dismissal.
+
+Use both PSS and RSS for the same process at the same checkpoint.
+Sharing changes the order between shells. Also check the first history
+command after startup, since the prompt can precede history loading.
+[Linux measurements and commands](benchmarks.md#preview-memory)
+
+WSL2 で上記の補完試験を行うと、Tonari が候補を表示しているのに測定側が
+Bash のページ送りを待って停止する現象を再現した。バージョン確認の入力を
+確定した画面には直前のプロンプトが含まれ、バージョンは次の読み取りで
+届いた。測定側でブラケットペーストの再開を待ち、その後のプロンプトを
+確認するように修正した。実行順を入れ替え、一覧を閉じた後の引数も検証した。
+メモリの大小は共有ページの数え方や履歴の初回利用で変わるため、同じ時点で
+PSS と RSS を記録する。[測定結果とコマンド](benchmarks.md#preview-memory)
+
 ## 2026-12-21 · Timing the completed command / 補完後の出力までの計測
 
 On Apple M1, most of the time Homebrew Bash 5.3.20 took to launch,
