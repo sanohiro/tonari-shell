@@ -1,0 +1,16 @@
+case,shell,median_ms,p95_ms
+login,Tonari,0.556,0.611
+key,Tonari,0.088,0.237
+tab,Tonari,0.361,0.426
+echo,Tonari,0.156,0.435
+up,Tonari,0.090,0.111
+login,Bash,1.185,1.302
+key,Bash,0.102,0.118
+tab,Bash,0.359,0.422
+echo,Bash,0.139,0.160
+up,Bash,0.080,0.108
+log,Tonari,1.720,1.762
+log,Bash,5.400,5.647
+log,ksh93,1.683,1.802
+log,zsh,20.444,20.639
+log,dash,11.714,11.868

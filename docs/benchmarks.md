@@ -1,11 +1,207 @@
 # Startup and execution / 起動と実行性能
 
+<a id="linux-final"></a>
+## 2026-12-20 · Release candidate measurements / 最終候補の再測定
+
+The static PIE at `76e4cb4` includes the [read and pattern changes](#linux-records).
+Use the [same hardware, revisions and thresholds](#linux-sweep). The median
+is computed across individual speed ratios. The three count columns overlap.
+Run `python3 docs/linux-20261220/summarize.py` to check the figures.
+
+| Suite | Peer | Cases | ≥1.05× | ≥1.5× | ≥2× | Median |
+|---|---|---:|---:|---:|---:|---:|
+| ShellBench | zsh | 68 | 68 | 42 | 36 | 3.421 |
+| Koala | zsh | 12 | 12 | 9 | 9 | 2.498 |
+| shbench | ksh93 | 12 | 12 | 11 | 8 | 3.809 |
+| Oils | bash-5.2 | 10 | 10 | 3 | 1 | 1.476 |
+| Oils | zsh | 10 | 10 | 10 | 10 | 6.345 |
+| UnixBench | bash-5.2 | 4 | 4 | 0 | 0 | 1.299 |
+| UnixBench | dash | 4 | 1 | 0 | 0 | 1.032 |
+| UnixBench | ksh93 | 4 | 4 | 0 | 0 | 1.234 |
+| UnixBench | zsh | 4 | 4 | 4 | 4 | 2.293 |
+
+[ShellBench](linux-20261220/76e4cb4/sb.csv),
+[Koala](linux-20261220/76e4cb4/koala.csv),
+[Oils](linux-20261220/76e4cb4/oils.tsv) and
+[UnixBench](linux-20261220/76e4cb4/unix.tsv) ran sequentially after the
+local tests. Use CPUs 4–11 for UnixBench as in the original preview.
+[shbench](linux-20261220/76e4cb4/sh.tsv) and
+[Fibonacci](linux-20261220/76e4cb4/fib.tsv) repeated the ksh93 comparison
+on CPU 12 during local tests. Use only "$T" and "$K" in the shbench
+commands below. [Seven controller timeouts](linux-20261220/76e4cb4/retries.txt) completed
+on retry. All 68 comparable ShellBench samples cleared 5% both ways.
+Three sed workloads had reversed in the earlier concurrent run below.
+The new read and pattern paths do not explain all of this variation.
+
+The fastest UnixBench competitor was dash. Only eight workers cleared
+the 5% margin (9.335 vs 10.227 ms). In shbench, charsplit took 5.867 ms
+against 402.727 ms for ksh93 and utf8split took 11.639 against 477.657 ms.
+These ratios apply to individual workloads.
+
+上の表は `76e4cb4` の配布設定ビルド。同じ入力・基準で再計測し、
+各倍率の件数にはそれ以上の結果も含めた。shbench はローカル試験中に
+別コアで ksh93 と再比較し、ほかの4種類は試験後に順次計測した。
+UnixBench で最速の相手は dash。差が5%を超えたのは8並列だけ。
+[ログ・対話操作と個別の高速化](#linux-records)は別に計測した。
+
+<a id="linux-sweep"></a>
+## 2026-12-20 · Linux margins / Linux での速度差
+
+Use the [PR build at e5b9486](https://github.com/sanohiro/tonari-shell/actions/runs/50628962199)
+for all five suites below. Linux x86-64 musl static PIE, 3,001,080 B,
+Ryzen 9 5950X, Pengwin 13 on WSL2. These runs share a host. ShellBench
+ran on CPUs 6 and 8 while tests, builds and other measurements ran on
+separate cores. Small gaps can change with load.
+
+Ratios use competitor time divided by Tonari time, or Tonari throughput
+divided by competitor throughput. For ShellBench and Koala take the lower
+ratio across both orders. For elapsed script times compare medians.
+Each count includes larger gains. The last column is the median of the
+case ratios. [Recompute all rows](linux-20261220/summarize.py) with
+`python3 docs/linux-20261220/summarize.py --build e5b9486`.
+
+| Suite | Peer | Cases | ≥1.05× | ≥1.5× | ≥2× | Median |
+|---|---|---:|---:|---:|---:|---:|
+| ShellBench | zsh | 68 | 65 | 42 | 36 | 3.120 |
+| Koala | zsh | 12 | 12 | 9 | 6 | 2.129 |
+| shbench | bash-5.3 | 10 | 10 | 10 | 9 | 26.467 |
+| shbench | ksh93 | 12 | 12 | 11 | 8 | 3.646 |
+| shbench | zsh | 11 | 11 | 10 | 10 | 20.126 |
+| shbench | fastest peer | 12 | 12 | 10 | 8 | 3.646 |
+| Oils | bash-5.2 | 10 | 10 | 3 | 1 | 1.471 |
+| Oils | zsh | 10 | 10 | 10 | 10 | 8.981 |
+| UnixBench | bash-5.2 | 4 | 4 | 0 | 0 | 1.310 |
+| UnixBench | dash | 4 | 0 | 0 | 0 | 1.041 |
+| UnixBench | ksh93 | 4 | 4 | 0 | 0 | 1.254 |
+| UnixBench | zsh | 4 | 4 | 4 | 0 | 1.709 |
+
+- [ShellBench](linux-20261220/sb.csv) and [Koala](linux-20261220/koala.csv)
+  used the revisions, commands, inputs and exclusions in the
+  [preview](#public-preview). [Nine controller timeouts](linux-20261220/retries.txt)
+  completed on retry. Three sed cases reversed direction with order.
+  This changes the [earlier 68/68 observation](#here-capture) to 65/68
+  at the same threshold in this run.
+- [shbench](linux-20261220/sh.tsv) used the 12 workloads in
+  `tools/bench_workloads.py`. Run 11 with the default size, then
+  [Fibonacci](linux-20261220/fib.tsv) with penalty 24 (n=11) for every shell.
+  GNU Bash 5.3.20 timed out at 40 s on extglob and gsub. zsh 5.9 rejected
+  the braces syntax. These three are excluded only for the affected
+  competitors. The bundled assertions check results. The charsplit script
+  generates fresh random input of fixed length using jot.
+- [Oils](linux-20261220/oils.tsv) runs all ten files in
+  `benchmarks/osh-parser-files.txt` with `-n`. This tests syntax checking.
+  On this machine ltmain.sh took 5.521 vs 6.334 ms for Bash 5.2.37, and
+  configure took 8.085 vs 11.873 ms. The [earlier M1 results](#m1-workloads)
+  still apply to that build and machine.
+- [UnixBench](linux-20261220/unix.tsv) used the same worker substitution
+  as the [preview](#readme-preview). Tonari led dash by 1.7–4.9% on the
+  four medians. The 8-worker times were 10.662 vs 11.090 ms. This difference
+  is too small for the 5% margin. The driver discards worker results.
+
+Use the [pinned workload revisions](#m1-workloads). One warmup, then
+rotate shell order. Use Bash 5.3.20 for shbench, Bash 5.2.37 elsewhere,
+ksh93u+m 1.0.10, zsh 5.9 and system dash. The shbench driver prepended
+a private directory containing Debian athena-jot 9.0-8+b1 and rs 20200313-1
+to its child PATH. With both in /usr/bin the unmodified driver suffices.
+
+```sh
+taskset -c 4 python3 tools/bench_workloads.py oils "$T" /bin/bash /bin/zsh --source "$OILS" --runs 11
+taskset -c 24-31 python3 tools/bench_workloads.py unixbench "$T" /bin/bash "$K" /bin/zsh /bin/dash --source "$UNIX" --runs 15
+shbench_run() {
+    taskset -c 12 python3 tools/bench_workloads.py shbench "$T" "$BASH53" "$K" /bin/zsh --source "$SHBENCH" --timeout 40 --runs 3 "$@"
+}
+shbench_run --case fibonacci --penalty 24
+shbench_run --case braces --case charsplit --case extglob --case gsub --case numfor --case numloop --case parens --case plus-equals --case printf --case sieve --case utf8split
+```
+
+上の5種類は変更前の CI 配布版 `e5b9486` を同じ WSL2 実機で計測。
+別コアでほかの計測やビルドを並行した。時間は相手の中央値を Tonari で割り、
+処理量は逆に割る。ShellBench と Koala は両順の小さい方を採用。最後の列は
+各ケースの倍率の中央値。shbench の「fastest peer」は各処理で完走した相手の
+最速値。Fibonacci は全員 n=11。Bash の時間切れ2件と zsh の非対応構文1件は
+該当する相手だけ除外。Oils は構文検査で、過去に M1 で Bash に負けた2件も
+この Linux 環境では上回った。Mac 実機は今回未計測。UnixBench は全並列度で
+dash と5%未満の僅差であり、計測負荷で順序が変わり得る。
+
+<a id="linux-records"></a>
+## 2026-12-20 · Log report and pattern matching / ログ集計とパターン照合
+
+Linux x86-64 on the same WSL2 machine. Compare `e5b9486` with
+`76e4cb4` (2,988,472 B, .text 2,747,979 B) built locally with
+`sh tools/build-release.sh`. Use the [preview harness](#readme-preview)
+on CPU 4. Each PTY action uses 60 fresh sessions per shell and checks
+the text returned. The hyperfine 1.19.0 log report verifies 100 errors
+and 49,500 bytes before measuring 30 launches after three warmups.
+[Before](linux-20261220/preview.csv) and [after](linux-20261220/76e4cb4/preview.csv),
+medians and p95 in ms. Training and system load vary. Only the report
+uses both changes.
+
+| Operation | Before | After | Bash 5.2 | ksh93 |
+|---|---:|---:|---:|---:|
+| Log report | 1.720 | 1.538 | 5.249 | 1.607 |
+| First prompt | 0.556 | 0.563 | 1.173 | — |
+| First key | 0.088 | 0.088 | 0.083 | — |
+| Tab | 0.361 | 0.354 | 0.350 | — |
+| Enter to echo | 0.156 | 0.165 | 0.136 | — |
+| Up | 0.090 | 0.088 | 0.078 | — |
+
+Two further hyperfine blocks (6 warmups and 65 trials on CPU 4) gave
+1.672 → 1.530 and 1.670 → 1.530 ms, ksh93 1.602 and 1.588 ms.
+The margin over ksh93 stays below 5%. Bash leads on the individual
+keys after startup. In the [script controls](linux-20261220/76e4cb4/controls.csv)
+30 captures of cut took 23.583 ms vs ksh93 at 20.173 ms. An earlier
+[30-trial run](linux-20261220/cut.csv) had the same ordering. Retain the
+[redirected parent semantics](#here-capture). An apparent Cargo.lock
+slowdown during the first trial (1.263 → 2.125 ms) did not repeat over
+61 runs (2.206 → 2.223 ms) or with the final binary (1.314 → 1.243 ms).
+Both traced builds made 213 reads, 214 seeks and 27 writes.
+
+Early trials used the local `e5b9486` training profile (3,006,072 B
+baseline, changed counters discarded). Reusing the classification of
+literal read names lowered the report from 1.819 to 1.696 ms. Byte-wise
+whitespace trimming only reached 1.685 ms and was dropped. Matching
+ASCII question marks directly improved 1.677 to 1.613 ms, then direct
+top-level read dispatch improved 1.634 to 1.613 ms in a separate pair.
+Skipping option parsing gave 1.609 → 1.609 ms on repeat and was dropped.
+
+[Pattern probes](linux-20261220/patterns.py), CPU 10, 15 rotating trials
+after two warmups. The first rows use 30,000 case statements. The last
+two use 80 passes over 64 misses against a 32 KiB string. Both fixed
+and variable patterns used to copy the subject for every native call.
+
+| Probe | Before | After | Bash 5.2 | ksh93 |
+|---|---:|---:|---:|---:|
+| codes | 8.017 | 4.506 | 47.880 | 15.687 |
+| miss | 4.746 | 2.778 | 33.336 | 9.799 |
+| fixed | 13.557 | 0.625 | 49.879 | 4.498 |
+| dynamic | 13.757 | 0.833 | 50.107 | 2.334 |
+
+The inverse control repeats `case "$x" in PATTERN) exit 1;; esac` 10,000
+times with `x=x` and 8,192 literal question marks in PATTERN (CPU 10,
+one warmup then five runs). Medians were 1.845 ms before, 40.501 ms
+when the trial `bdb8d90` (3,009,304 B) scanned the pattern per match,
+1.271 ms with classification at compile time, and 339.130 ms for Bash.
+
+```sh
+taskset -c 4 python3 tools/bench_preview.py "$T" /bin/bash "$K" /bin/zsh /bin/dash
+taskset -c 10 python3 docs/linux-20261220/patterns.py "$BEFORE" "$T" /bin/bash "$K"
+PYTHONPATH=tools taskset -c 4 python3 docs/x64-20261218/run.py "$BEFORE" "$T" "$K" --runs 21 --case development/stats --case development/functions --case development/lock --case loops/cut --case korn/case --case korn/test --case default/short --case loops/catalog
+```
+
+WSL2 の同一実機でログの結果を検証し、hyperfine で予備3回、本計測30回。
+追加の65回ずつの測定でも ksh93 より短いが差は5%未満。起動後の各キーは
+Bash、cut の反復は ksh93 が先行。変数名の分類、直接呼び出しと単純な
+`?` 照合は残し、空白処理とオプション解析の試作は効果が小さく撤回した。
+長い値に短いパターンを当てる試験では、照合ごとのコピーを解消した。
+逆に長いパターンを短い値に当てる試験で発生した退行は、判定を初回に移して
+解消。表の単位はミリ秒。ケースごとの条件・実行コマンドは上記のとおり。
+
 <a id="public-preview"></a>
 ## 2026-12-20 · Public suites against zsh / 公開ベンチによる zsh 比較
 
-The README uses the [later Linux ShellBench run](#here-capture) and the
-Koala and M1 measurements below. README の Linux 版 ShellBench は
-[再計測値](#here-capture)を使用。Koala と M1 は以下の実測値を使用した。
+The README uses the [new Linux run](#linux-final) and the historical
+M1 results below. README では Linux の[再測定値](#linux-final)と
+以下の M1 実測値を使用している。
 
 Use the [Linux x86-64 static PIE](https://github.com/sanohiro/tonari-shell/actions/runs/50617717892)
 from `f8236ab` (2,998,200 B, Tonari 0.2.9) before the local read and editor
@@ -1262,6 +1458,7 @@ completion. Exclude an early attempt before the executable existed.
 
 
 <a id="external-iterations"></a>
+<a id="m1-workloads"></a>
 ## 2026-12-18 · shbench, Oils and UnixBench / 外部負荷の反復比較
 
 Apple M1, macOS arm64. Compare 224b4fe7 and this change using each revision's

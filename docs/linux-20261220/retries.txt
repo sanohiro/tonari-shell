@@ -1,0 +1,9 @@
+Controller timeout for stringop3.sh: str remove ^ shortest cut here str, order tonari,zsh, attempt 1
+Controller timeout for stringop3.sh: str remove ^ longest echo | cut, order tonari,zsh, attempt 1
+Controller timeout for stringop3.sh: str remove $ shortest builtin, order tonari,zsh, attempt 1
+Controller timeout for stringop3.sh: str remove $ longest echo | cut, order tonari,zsh, attempt 1
+Controller timeout for stringop4.sh: str subst front sed here str, order tonari,zsh, attempt 1
+Controller timeout for stringop4.sh: str subst back builtin, order tonari,zsh, attempt 1
+Controller timeout for subshell.sh: no subshell, order tonari,zsh, attempt 1
+Controller timeout for stringop4.sh: str subst one sed here str, order zsh,tonari, attempt 1
+Controller timeout for subshell.sh: no subshell, order zsh,tonari, attempt 1

@@ -42,7 +42,9 @@ Linux x86-64（WSL2）では ShellBench の**比較可能な68件すべてで zs
 | [ShellBench](https://github.com/shellspec/shellbench) | **68 / 68** | **65 / 67** |
 | [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | **12 / 12** | **8 / 12** |
 
-実行順を入れ替えても処理量の比が両方で1.05以上なら勝ちとしました。残りは僅差か実行順による逆転でした。[全結果・僅差・除外理由・再現手順](docs/benchmarks.md#public-preview)
+両方の実行順で1.05倍以上なら勝ちとしました。Linux で各ケースの低い方の倍率を取ると、中央値は ShellBench で **3.42倍**、Koala で **2.50倍**でした。
+
+別の [shbench](https://github.com/ksh-community/shbench) では ksh93 に **12件中12件で勝ち、8件で2倍以上**。Oils の構文検査では Bash 5.2 に10件すべてで勝ち、倍率の中央値は1.48倍でした。[測定条件・個別の倍率・除外項目](docs/benchmarks.md#linux-final)
 
 ### 対話操作
 
@@ -50,11 +52,11 @@ WSL2 で Linux x86-64 配布用ビルド（musl）と Bash を設定ファイル
 
 | 操作 | Tonari | Bash |
 |---|---:|---:|
-| ログインシェルの起動から初回プロンプトまで | 0.580 ms | 1.141 ms |
-| 最初の1文字を表示 | 0.084 ms | 0.098 ms |
-| 1,000ファイルから Tab で1件を補完 | 0.403 ms | 0.345 ms |
-| Enter で `echo` の結果を表示 | 0.411 ms | 0.132 ms |
-| ↑ で直前のコマンドを表示 | 0.087 ms | 0.078 ms |
+| ログインシェルの起動から初回プロンプトまで | 0.563 ms | 1.173 ms |
+| 最初の1文字を表示 | 0.088 ms | 0.083 ms |
+| 1,000ファイルから Tab で1件を補完 | 0.354 ms | 0.350 ms |
+| Enter で `echo` の結果を表示 | 0.165 ms | 0.136 ms |
+| ↑ で直前のコマンドを表示 | 0.088 ms | 0.078 ms |
 
 ### スクリプト実行
 
@@ -62,16 +64,18 @@ UnixBench のシェルスクリプトを WSL2 で8並列実行しました。起
 
 | Tonari | dash | ksh93 | Bash | zsh |
 |---:|---:|---:|---:|---:|
-| **9.603 ms** | 9.770 ms | 10.719 ms | 11.292 ms | 17.594 ms |
+| **9.335 ms** | 10.227 ms | 11.037 ms | 11.670 ms | 19.443 ms |
+
+hyperfine で1,000行のログを集計した中央値は Tonari **1.538 ms**、ksh93 1.607 ms、Bash 5.249 ms でした。[ログと対話操作の測定条件](docs/benchmarks.md#linux-records)
 
 <details>
-<summary>ログ集計（hyperfine）と UnixBench をグラフで比較</summary>
+<summary>以前のプレビュー版のログ集計と UnixBench のグラフ</summary>
 
 [![ログ集計は ksh93 が 1.576 ms、Tonari が 2.077 ms。8並列は Tonari が 9.603 ms、dash が 9.770 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
 
 </details>
 
-[測定値・バージョン・再現手順](docs/benchmarks.md#readme-preview) · [その他のベンチマーク](#速度)
+[測定値・バージョン・再現手順](docs/benchmarks.md#linux-final) · [その他のベンチマーク](#速度)
 
 ## fish 風の補完と履歴検索
 

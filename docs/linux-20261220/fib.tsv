@@ -1,0 +1,5 @@
+case	shell	median_ms	samples_ms
+fibonacci	tonari	1.527	1.488,1.688,1.527
+fibonacci	bash-5.3	314.884	334.558,312.306,314.884
+fibonacci	ksh93	6.425	6.690,6.425,6.384
+fibonacci	zsh	310.647	319.173,310.647,304.878

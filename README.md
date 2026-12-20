@@ -42,7 +42,9 @@ On Linux x86-64 (WSL2), Tonari beat zsh 5.9 in **all 68 comparable ShellBench te
 | [ShellBench](https://github.com/shellspec/shellbench) | **68 / 68** | **65 / 67** |
 | [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | **12 / 12** | **8 / 12** |
 
-We counted a win only when Tonari delivered at least 1.05× the throughput in both execution orders. The remaining cases were close or changed winners when we reversed the order. [All results, close calls, exclusions and commands](docs/benchmarks.md#public-preview)
+We counted a win at 1.05× or higher in both orders. Taking the lower ratio per Linux case, the median was **3.42×** for ShellBench and **2.50×** for Koala.
+
+In the separate [shbench](https://github.com/ksh-community/shbench) suite, Tonari beat ksh93 in **12 of 12 cases**, reaching **2× or more in 8**. Tonari also checked syntax faster than Bash 5.2 on all 10 Oils inputs, with a median speed ratio of 1.48×. [Measurements, commands and exclusions](docs/benchmarks.md#linux-final)
 
 ### Interactive use
 
@@ -50,11 +52,11 @@ We ran the Linux x86-64 distribution build (musl) and Bash without profiles on W
 
 | Action | Tonari | Bash |
 |---|---:|---:|
-| Start a login shell and see the first prompt | 0.580 ms | 1.141 ms |
-| Display the first character | 0.084 ms | 0.098 ms |
-| Press Tab to complete one filename among 1,000 | 0.403 ms | 0.345 ms |
-| Press Enter to see the output of `echo` | 0.411 ms | 0.132 ms |
-| Press ↑ to recall the previous command | 0.087 ms | 0.078 ms |
+| Start a login shell and see the first prompt | 0.563 ms | 1.173 ms |
+| Display the first character | 0.088 ms | 0.083 ms |
+| Press Tab to complete one filename among 1,000 | 0.354 ms | 0.350 ms |
+| Press Enter to see the output of `echo` | 0.165 ms | 0.136 ms |
+| Press ↑ to recall the previous command | 0.088 ms | 0.078 ms |
 
 ### Running scripts
 
@@ -62,16 +64,18 @@ Median time from launch to exit for eight parallel UnixBench shell script worker
 
 | Tonari | dash | ksh93 | Bash | zsh |
 |---:|---:|---:|---:|---:|
-| **9.603 ms** | 9.770 ms | 10.719 ms | 11.292 ms | 17.594 ms |
+| **9.335 ms** | 10.227 ms | 11.037 ms | 11.670 ms | 19.443 ms |
+
+In a 1,000-line log report timed with hyperfine, median times were **1.538 ms** for Tonari, 1.607 ms for ksh93 and 5.249 ms for Bash. [Log and terminal measurements](docs/benchmarks.md#linux-records)
 
 <details>
-<summary>Compare a log report timed with hyperfine and the UnixBench scripts</summary>
+<summary>Earlier preview measurements for the log report and UnixBench</summary>
 
 [![Log report in 1.576 ms for ksh93 and 2.077 ms for Tonari. Eight workers in 9.603 ms for Tonari and 9.770 ms for dash.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
 
 </details>
 
-[Measurements, versions and commands](docs/benchmarks.md#readme-preview) · [More benchmarks](#speed)
+[Measurements, versions and commands](docs/benchmarks.md#linux-final) · [More benchmarks](#speed)
 
 ## Built-in fish-style completion and history search
 

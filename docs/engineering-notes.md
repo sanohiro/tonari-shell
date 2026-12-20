@@ -1,5 +1,33 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Repeated record processing / レコード処理の反復
+
+In `PreparedCommand::literal_builtin`, classify the spelling of literal
+`read -r` targets once. Never cache the binding. `assign_fields` still
+checks export state, references and variable attributes at each write.
+Keep the input offset check for other consumers and file edits. The direct
+top-level dispatch retains arithmetic status and substitution cleanup.
+Verify with `tests/shell.py -k raw_read_fields -k loop_read`.
+
+In `Matcher::matches_session` and `matches`, a simple `?` pattern with
+an ASCII subject prefix can reject a longer value without allocating a
+C string. Compiling that distinction once avoids scanning a long pattern
+for each short subject. The trial at `bdb8d90` scanned every time, which
+made the inverse workload slower. Keep the locale-aware fallback when
+the relevant bytes include non-ASCII text. Test `-k question_pattern_width`
+and `-k fixed_question_case`. See [measurements](benchmarks.md#linux-records).
+
+リテラルの `read -r` では代入先の名前の種類を初回に判定する。変数の
+参照先、属性、export 状態は毎回確認し、他の読み手やファイルの変更を
+見落とさないよう入力位置も確認する。トップレベルで直接呼ぶ場合も
+算術展開用の終了状態とプロセス置換の後処理を維持した。
+
+単純な `?` パターンでは先頭の必要な範囲が ASCII なら、長すぎる値の
+全体を C 文字列にコピーせずに不一致を判定できる。逆に短い値と長い
+パターンでは、試作版 `bdb8d90` がパターン全体を毎回調べて遅くなった。
+種類の判定をコンパイル時に移し、非 ASCII の照合はロケールに従う。
+上記テストと[計測記録](benchmarks.md#linux-records)を参照。
+
 ## 2026-12-20 · Decimal output in printf / printf の十進出力
 
 In `session::printf::render`, bare `%d`, `%i` and `%u` were still parsing
