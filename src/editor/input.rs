@@ -362,13 +362,23 @@ impl Keys {
         }
         // Gather an immediately available run without waiting for more keys.
         // A bound keeps long streams responsive to signals and screen updates.
+        let Some(second) = self.immediate() else {
+            self.continuing_burst = false;
+            return Ok(());
+        };
+        if !session.bindings.literal_byte(second) {
+            self.continuing_burst = false;
+            self.queued.push_front(second);
+            return Ok(());
+        }
         let mut bytes = [0; Self::BURST_BYTES];
+        bytes[0] = second;
         let limit = if self.continuing_burst {
             bytes.len()
         } else {
             Self::FIRST_FRAME_BYTES
         };
-        let mut n = 0;
+        let mut n = 1;
         while n < limit {
             let Some(b) = self.immediate() else { break };
             if !session.bindings.literal_byte(b) {

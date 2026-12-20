@@ -917,14 +917,16 @@ impl EditorState {
             && !searching
             && screen.can_append(&text[start..])
             && paint_boundary(text, start) == start
-            && (!screen.had_hint
+            && (!screen.had_hint && hint.is_empty()
                 || !screen.windowed && text.len().saturating_add(hint.len()) < VIEWPORT_THRESHOLD)
-            && (screen.had_hint || screen.tail.is_some() && hint.is_empty())
+            && (screen.had_hint || screen.tail.is_some())
             && screen.syntax.can_append(text, start)
         {
-            if screen.had_hint {
+            if screen.had_hint || !hint.is_empty() {
                 screen.output.clear();
-                screen.output.push_str("\x1b[J");
+                if screen.had_hint {
+                    screen.output.push_str("\x1b[J");
+                }
                 let mut caret = Position {
                     row: screen.row,
                     col: screen.column,
@@ -1255,6 +1257,12 @@ pub fn line(
             }
         }
         if show_hint {
+            // Give the terminal a chance to deliver the next packet before
+            // starting a history or completion search for this prefix.
+            #[cfg(target_os = "linux")]
+            if needs_hint && keys.queued.is_empty() {
+                std::thread::yield_now();
+            }
             let input_ready = || keys.input_pending();
             if needs_hint
                 && history.ensure(session, &mut view, &input_ready)
@@ -1294,7 +1302,7 @@ pub fn line(
         let recolor = search.is_none()
             && !replaying
             && !text.is_empty()
-            && screen.syntax.verify(&text, session, &|| {
+            && screen.syntax.verify(&text, session, screen.had_hint, &|| {
                 keys.input_pending() || crate::traps::input_interrupted()
             });
         if let Some(suffix) = &inline_hint {

@@ -85,6 +85,11 @@ impl Hint {
 }
 
 pub(crate) fn suffix(line: &str, session: &Session, waiting: &dyn Fn() -> bool) -> Option<Hint> {
+    // A plain trailing separator starts an empty word, for which probe
+    // never offers a suffix. Quoted or escaped whitespace needs the scanner.
+    if line.ends_with([' ', '\t']) && line.len() <= 4096 && !line.contains(['\'', '"', '\\', '`']) {
+        return None;
+    }
     probe(
         line,
         session,
@@ -450,6 +455,10 @@ fn probe(
     Some(hint)
 }
 
+pub(crate) fn checks_operands(command: &str) -> bool {
+    matches!(command, "cd" | "pushd" | "cat" | "ls" | "less")
+}
+
 // Share the literal-path checks with history validation. Stop at a shell
 // operator and bound the number of metadata requests per idle frame.
 pub(crate) fn operands(
@@ -460,7 +469,7 @@ pub(crate) fn operands(
     let Some((command, _)) = line.split_once([' ', '\t']) else {
         return result;
     };
-    if !matches!(command, "cd" | "pushd" | "cat" | "ls" | "less") {
+    if !checks_operands(command) {
         return result;
     }
     let mut syntax = Quoting::default();
