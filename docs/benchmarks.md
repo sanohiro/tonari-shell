@@ -1,5 +1,49 @@
 # Startup and execution / 起動と実行性能
 
+<a id="readme-preview"></a>
+## 2026-12-20 · 1.0.0 preview / README 用の事前計測
+
+“1.0.0 Preview” names the demo. The measured binary was Tonari 0.2.9 at
+`0b653e8`, a local release build (3,891,664 B). Pengwin 13 on WSL2,
+Linux x86-64, Ryzen 9 5950X, CPU 4. Six warmups then 60 rounds per
+case, rotating the first shell. Times in ms, median / nearest-rank p95.
+
+「1.0.0 Preview」はデモの表題。実測は `0b653e8` の Tonari 0.2.9
+（ローカル release ビルド、3,891,664 B）。WSL2 上の Pengwin 13、
+Linux x86-64、Ryzen 9 5950X の CPU 4 で、先頭を入れ替えながら
+予備6回、本計測60回。単位は ms、中央値 / p95（昇順57番目）。
+
+| Shell | First prompt / 初回表示 | `-c true` | 10,000 increments / 1万回加算 |
+|---|---:|---:|---:|
+| Tonari | 0.931 / 1.080 | 0.902 / 0.969 | 3.104 / 3.313 |
+| dash 0.5.12 | — | 0.639 / 0.695 | 8.306 / 8.501 |
+| Bash 5.2.37 | 1.144 / 1.208 | 0.937 / 1.039 | 20.990 / 21.510 |
+| ksh93u+m 1.0.10 | — | 0.894 / 0.960 | 8.991 / 9.356 |
+| zsh 5.9 | — | 7.641 / 7.860 | 27.829 / 28.704 |
+| fish 4.0.2 | — | 1.516 / 1.622 | — |
+
+```sh
+cargo build --release --locked
+taskset -c 4 python3 tools/bench_readme.py target/release/tonari /usr/bin/dash /usr/bin/bash /usr/bin/ksh93 /usr/bin/zsh /usr/bin/fish
+```
+
+Adjust the executable paths as needed. This run used ksh93 extracted
+from Debian 1.0.10-2. Only Bash and Tonari used the PTY login test
+(`--noprofile --norc -il`, exec to prompt). Non-interactive times include
+Python process launch, output capture and exit. The loop checks `10000`
+on stdout. fish uses different syntax and skips it. An initial fish run
+reported missing rbenv and bass in system scripts. The recorded runs use
+fish `-N` and zsh `-f` with a temporary HOME. The video uses these
+medians and illustrative animation timing.
+
+実行ファイルのパスは環境に合わせる。今回は Debian 1.0.10-2 から取り出した
+ksh93 を使用。PTY ログイン試験は Bash と Tonari に `--noprofile --norc -il`
+を渡し、exec 直前からプロンプトまでを測った。非対話試験は Python からの起動、
+出力回収、終了を含む。ループは出力 `10000` を検証し、構文の違う fish は除外。
+初回の fish はシステム設定で rbenv と bass が見つからず失敗した。掲載値は
+一時 HOME で fish に `-N`、zsh に `-f` を指定した結果。動画の棒の長さは
+中央値を示し、アニメーションの時間は説明用に調整した。
+
 <a id="darwin-small-blocks"></a>
 ## 2026-12-20 · Small blocks on macOS / macOS の小さなメモリブロック
 

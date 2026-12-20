@@ -8,12 +8,35 @@ Tonari は Rust 製の高速で軽量な Bash 互換シェルです。macOS と 
 
 Mac で zsh の起動を待つのがもどかしくて、Tonari を作りました。欲しかったのは、細かい設定なしで Bash の手軽さと fish の補完を両方使えるシェルです。
 
+![Starship を使った Tonari で ls src/ の薄い候補と Tab を2回押した後の候補一覧を表示](docs/media/tonari.png)
+
+[ログイン・補完・履歴（MP4）](docs/media/vanilla.mp4) · [Starship（MP4）](docs/media/starship.mp4) · [速度比較（MP4）](docs/media/speed.mp4)
+
+## 1.0.0 プレビュー
+
+WSL2 の実測で、設定ファイルを読み込まずにログインシェルを起動してから最初のプロンプトが出るまで、Tonari は **0.931 ms**、Bash は **1.144 ms** でした。下のグラフでは別途、各シェルで `true` またはループを実行し、起動から終了までを測っています。
+
+[![左は6シェルの起動と終了、右は5シェルでの1万回の加算。Tonari はそれぞれ 0.902 ms、3.104 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+
+[測定値・バージョン・再現手順](docs/benchmarks.md#readme-preview) · [その他のベンチマーク](#速度)
+
 ## fish 風の補完と履歴検索
 
 - **入力中に候補を表示** — 履歴が空でも、`Projects/` があれば `cd Pr` に続く `ojects/` が薄く表示されます。→ で候補全体を、Alt-F で次の引数だけを取り込めます。
 - **パスを省略** — `cat s/b/c/ker` + Tab で `cat src/backend/cuda/kernel.cu` のように、途中の階層もまとめて補完できます。
 - **候補を絞り込む** — Tab で一覧を表示し、もう一度 Tab で選択。[Ctrl-S で絞り込み、Esc で取り消し](docs/guide.ja.md#completion)。
 - **履歴を検索** — Ctrl-R → Tab → `ssh 15432` で、別の端末の履歴も語順を問わず検索できます。
+
+![ディレクトリの候補を確定し、省略パスを展開して保存履歴を検索](docs/media/vanilla.gif)
+
+操作が追えるように入力間隔を調整しています。速度は別に計測しました。
+
+<details>
+<summary>Starship の操作例を見る</summary>
+
+![ソースの候補47件を2件に絞り、ディレクトリを選択](docs/media/starship.gif)
+
+</details>
 
 ## Bash と共存できるログインシェル
 
