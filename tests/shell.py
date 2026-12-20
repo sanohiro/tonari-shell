@@ -1241,6 +1241,20 @@ show""")
                                  '); [[ $parent = "$id" ]]; echo "$?"')
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{same}\n".encode(), b""))
 
+    def test_revalidated_exports_and_prefixed_commands(self):
+        self.compare("""
+export V=one
+printenv V
+V=one
+printenv V
+X=a printenv V X
+V=two
+X=a printenv V X
+printenv V
+X=b printenv V X
+echo "$(printenv V <<<data)"
+""", 0, b"one\none\none\na\ntwo\na\ntwo\ntwo\nb\ntwo\n", minimum=4)
+
     def test_here_capture_context(self):
         for redirect in ["<<<hi", "<<EOF\nhi\nEOF\n"]:
             self.compare('echo "${ set -n; }$(cat ' + redirect + ')"', 0, b"\n", minimum=(5, 3))
@@ -12575,6 +12589,18 @@ fc -e ed
                 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 41, 103, 0, 0))
                 os.write(fd, b"'size<%sx%s>\\n' \"$LINES\" \"$COLUMNS\"\r")
                 self.read_until(fd, b"size<41x103>\r\n")
+
+    def test_replaced_draft_keeps_bindings_and_foreground_input(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo discarded")
+        self.read_until(fd, b"discarded")
+        os.write(fd, b"\x15read -r v\rpayload\nprintf '<%s>\\n' \"$v\"\r")
+        self.read_until(fd, b"<payload>\r\n")
+        os.write(fd, b"""bind '"!":beginning-of-line'; echo bound''OK\r""")
+        self.read_until(fd, b"boundOK\r\n")
+        os.write(fd, b"echo bad\x15v=changed!#\r")
+        os.write(fd, b"printf 'verified:%s\\n' \"$v\"\r")
+        self.read_until(fd, b"verified:payload\r\n")
 
     def test_motion_burst_stops_before_custom_binding_and_child_input(self):
         fd = self.terminal_session(editing=True)

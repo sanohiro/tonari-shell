@@ -23,7 +23,8 @@ def warm(fd):
     for i in range(125):
         arg = b"warm%03d" % i
         key, _ = send(b"e", b"e")
-        edit, rest = send(b"\x15echo " + arg + b"\r", arg + b"\r\n")
+        # Only command output can contain the marker followed by CRLF.
+        edit, rest = send(b"\x15echo " + arg + b"''\r", arg + b"\r\n")
         read_until(fd, PROMPT, rest)
         up, _ = send(b"\x1b[A", arg)
         _, rest = send(b"\r", arg + b"\r\n")

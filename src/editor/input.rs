@@ -171,6 +171,20 @@ impl Keys {
         }
     }
 
+    pub(super) fn pending_text(&mut self, session: &Session) -> bool {
+        // Peek at most one byte after clearing a draft. Preserve non-text
+        // bindings and incomplete UTF-8 for the normal decoder.
+        if self.queued.is_empty()
+            && let Some(b) = self.immediate()
+        {
+            self.continuing_burst = false;
+            self.queued.push_back(b);
+        }
+        self.queued
+            .front()
+            .is_some_and(|&b| b.is_ascii() && unbound_text(b, session))
+    }
+
     pub(super) fn can_replay(&self, session: &Session) -> bool {
         self.queued.front().is_some_and(|&b| {
             let width = match b {

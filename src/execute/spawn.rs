@@ -126,6 +126,16 @@ impl External {
         self.spawn_resolved(Some(&actions.0), Some(session), Default::default())
     }
 
+    pub(super) fn spawn_path(&self) -> io::Result<&std::ffi::CStr> {
+        Ok(match &self.search_paths {
+            Some(paths) => paths
+                .first()
+                .map(|p| p.as_c_str())
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?,
+            None => &self.program,
+        })
+    }
+
     pub(super) fn spawn_image(&self, actions: &FileActions) -> io::Result<libc::pid_t> {
         self.spawn_resolved(Some(&actions.0), None, Default::default())
     }
@@ -136,13 +146,7 @@ impl External {
         session: Option<&crate::Session>,
         launch: crate::jobs::Launch,
     ) -> io::Result<libc::pid_t> {
-        let path = match &self.search_paths {
-            Some(paths) => paths
-                .first()
-                .map(|p| p.as_c_str())
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?,
-            None => &self.program,
-        };
+        let path = self.spawn_path()?;
         let spawn_with = |attributes| unsafe {
             let pointers = self.environment_for(path);
             let env = pointers.as_ptr().cast();

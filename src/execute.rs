@@ -1010,6 +1010,8 @@ pub(super) fn prepare_here_capture(
         .and_then(private_fd)
         .ok()?;
     let actions = spawn::FileActions::stdin(&input).ok()?;
+    // Allocate the reusable _= entry before fork, outside the substitution shell.
+    drop(exe.environment_for(exe.spawn_path().ok()?));
     Some(HereCapture {
         exe,
         _input: input,

@@ -1123,7 +1123,16 @@ pub fn line(
         }
         // Apply already visible typeahead to the completion before repainting.
         // A custom binding or control key must see the settled line first.
-        replaying = replaying && keys.can_replay(session);
+        // An unambiguous queued Enter can paint the draft and newline
+        // together in submit. Keep normal dispatch for user bindings.
+        replaying = replaying && keys.can_replay(session)
+            || read.is_none()
+                && search.is_none()
+                && edit.appended.is_some()
+                && session.bindings.map == Keymap::Emacs
+                && keys.queued.front().is_some_and(|&b| {
+                    matches!(b, b'\r' | b'\n') && !session.bindings.custom_start(b)
+                });
         let show_hint = !suppress_hint
             && menu.is_none()
             && !replaying
@@ -1945,6 +1954,9 @@ pub fn line(
                     || replaying
                     || screen.tail.is_none()
                 {
+                    if replaying {
+                        screen.syntax.prime_command(&text, session);
+                    }
                     screen.frame(prompt, &text, text.len(), "");
                 } else {
                     screen.output.clear();
@@ -2003,6 +2015,18 @@ pub fn line(
             | Action::Cut
             | Action::Copy => {
                 cursor = edit.kill(action, &mut text, cursor, &mut mark, session);
+                if read.is_none()
+                    && text.is_empty()
+                    && action != Action::Copy
+                    && search.is_none()
+                    && keys.pending_text(session)
+                {
+                    // Paint the replacement once. No part of the old draft
+                    // is a valid prefix for the next incremental write.
+                    screen.tail = None;
+                    screen.had_hint = false;
+                    replaying = true;
+                }
             }
             Action::Undo | Action::ViUndo => {
                 let count = if action == Action::ViUndo {

@@ -1090,6 +1090,7 @@ pub struct Session {
     pub noglob: bool,
     pub noclobber: bool,
     pub shopt: options::ShellOptions,
+    pub(crate) external_env_generation: std::cell::Cell<(u64, u64)>,
     pub(crate) external_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
     pub(crate) external_command_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
     env_scope_generation: u64,
