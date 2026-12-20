@@ -127,7 +127,8 @@ pub(crate) fn current_substitution(
     }
     // A tested command substitution propagates its ignore-return flag.
     // Tested eval/source also suppress inherited errexit and ERR.
-    let inherit_test = session.substitution_shell;
+    let inherit_test =
+        session.substitution_shell || session.tested_eval && session.shopt.inherit_errexit;
     if !reply
         && !session.tested_eval
         && !(inherit_test && session.tested_depth > 0)
@@ -153,8 +154,8 @@ pub(crate) fn current_substitution(
     }
     let callsite = session.current_command.clone();
     let pipeline = session.pipe_status.clone();
-    let restore_errexit = (!session.shopt.inherit_errexit || session.tested_eval)
-        .then(|| std::mem::take(&mut session.errexit));
+    let restore_errexit =
+        (!session.shopt.inherit_errexit).then(|| std::mem::take(&mut session.errexit));
     let verbose = std::mem::take(&mut session.verbose);
     let tested = (!inherit_test).then(|| std::mem::take(&mut session.tested_depth));
     session.enter_function(&mut Default::default());

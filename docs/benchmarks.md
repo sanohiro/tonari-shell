@@ -1,5 +1,54 @@
 # Startup and execution / 起動と実行性能
 
+<a id="audit-117-follow-up"></a>
+## 2026-12-20 · Issue 117 follow-up / 残件の性能確認
+
+Pengwin WSL2, Ryzen 9 5950X, Linux x86-64 CPU 4, local glibc release
+(`cargo build --release --locked`). GNU Bash 5.3.20 from the CI recipe.
+Run `taskset -c 4 python3 tools/bench_audit_117.py --follow-up FIRST FINAL BASH`
+with absolute paths. Three warmups and 21 rotating runs with output checks.
+Median ms (min–max), including launch except for the PTY row.
+
+| Work | First working build | Revised | GNU |
+|---|---:|---:|---:|
+| Executable bytes | 3,901,048 | 3,902,632 | 4,587,344 |
+| 4,000 keyword help requests | 10.484 (8.894–20.374) | 9.215 (8.674–9.504) | 24.885 (22.377–26.632) |
+| 2,000 declarations with braces | 3.569 (3.437–3.697) | 2.288 (2.186–2.360) | 4.588 (4.467–4.859) |
+| 2,000 dynamic brace expansions | 3.015 (2.968–3.097) | 2.972 (2.902–3.250) | 4.238 (4.144–4.348) |
+| 2,000 conditional substitutions | 2.997 (2.874–3.296) | 2.964 (2.873–3.243) | 12.896 (12.728–13.529) |
+| Launch and `:` | 0.796 (0.775–0.852) | 0.799 (0.758–0.908) | 0.904 (0.871–1.080) |
+| PTY Enter to visible `CODE=one` after paste | 0.229 (0.179–0.303) | 0.223 (0.154–0.292) | 0.232 (0.208–0.345) |
+
+Keep binary search for exact builtin help and reuse the literal product
+for declarations including an equals sign. In a separate run the latter
+took 2.231 vs 3.423 ms. Reusing the next identifier for a generated
+parameter name gave 2.929 vs 2.950 ms with overlapping ranges. Drop that
+extra check. Dynamic braces remain above two thirds including launch,
+about 0.62 of Bash after subtracting the median launch from each total.
+Startup and terminal response are short. No native macOS timing here.
+
+**Linux high-water mark.** In a fresh Python process allocate
+`pad = bytearray(mib * 1024**2)`, retain it, and run the `peak` helper in
+`test_unbounded_inputs_are_rejected_or_stay_small` with the same three
+inputs. Use `cwd="."` and an actual script file for the driver.
+With the #125 static CI executable, Linux `wait4` reported 11,640 KiB
+on all three inputs for 0 MiB, 85,396 KiB on all three for 72 MiB.
+The no-op matched both 100 and 400 million NUL bytes. The pre-exec
+process image contributes to the observed peak. This reproduces the
+magnitude of the original CI observation without identifying the exact
+parent allocation in that past run. The suite now prints the control and
+both sizes on Linux Actions. Run `GITHUB_ACTIONS=true python3 tests/shell.py
+target/release/tonari -k unbounded_inputs` to inspect them.
+
+同一 CPU 上で順番を変え、予熱 3 回後の 21 回の中央値と範囲を示す。
+端末の行は貼り付け確定から表示まで、他は起動を含む。ヘルプの完全一致には
+二分探索を使い、宣言の等号を含むリテラルも既存のブレース展開経路に通す。
+識別子を再利用する案は差がばらつきに埋もれたため撤回した。動的な展開は
+起動込みでは目標を超え、起動中央値を除く概算は Bash の約 0.62 倍だった。
+macOS 実機は未計測。Linux では親に 72 MiB を確保すると、何もしない子と
+両方の入力で同じ 85,396 KiB を記録した。過去の CI での親の確保元までは
+特定できない。今回から無処理時も含む 3 条件の値を CI に出力する。
+
 <a id="audit-117"></a>
 ## 2026-12-20 · Issue 117 / 数値範囲と対話入力
 

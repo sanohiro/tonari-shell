@@ -1,5 +1,59 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Closing the December 19 audit / 12 月 19 日の監査の残件
+
+The earlier status rollback is superseded. GNU `builtins/common.c` sets
+`EX_BADUSAGE` in `no_args`. The reader that catches the discard determines
+the visible status. In `test_audit117_discard_routes`, a script and a group
+stage report 2, a direct builtin stage, command substitution and `-c` report 1.
+Unwind through nested `eval` and source readers. A further pair of parentheses
+in `$(…)` must retain the outer reader even after the child clears its
+immediate substitution flag. Validate a numeric operand before counting extras.
+
+A conditional assignment does not automatically test the body of a
+current-shell substitution. Compare GNU `execute_cmd.c` and `builtins/evalstring.c`
+with `current_substitution`. With `inherit_errexit`, a tested `eval` or `source`
+can suppress the effect of `-e` while an explicit `set +e` still changes the
+caller. The regression uses a following `false` to check that change.
+Reset the shell's QUIT handler in command substitutions. In an async shell,
+`trap - QUIT` reinstates the Bash-mode handler so a later exec resets it.
+POSIX mode uses the default. A pipeline stage drops coprocess endpoints
+before applying its redirects, leaving the parent able to read the same pipe.
+
+Take the brace option before expanding arguments, preserve declaration
+quoting and distinguish scalar nulls within `"$u$@"` from separate quotes.
+Keep the accepted paste as one journal entry but expand `!$` against the
+previous command within it. Render PS0 after insertion. Check
+`test_audit117_terminal` with the editor enabled, including `[!!:1]` and
+invalid job options. A removed working directory with a valid parent
+(`mkdir d; cd d; rmdir ../d; cd ..`) succeeded in both Linux shells.
+[Witnesses and retained differences](compatibility.md#audit-117-disposition)
+· [Timings and Linux RSS controls](benchmarks.md#audit-117-follow-up).
+
+PR #118 removed the musl warnings. #125 covered nounset, range padding,
+compound redirects and exit 130. [#124](https://github.com/sanohiro/tonari-shell/issues/124)
+still tracks interrupts before paste decoding and nested input ownership.
+
+前回差し戻した引数超過時の終了値を再検証した。GNU の `no_args` は 2 を設定し、
+どの読み取り処理に戻るかで結果が変わる。スクリプトとグループの段は 2、
+組み込みを直接実行する段、コマンド置換、`-c` は 1。`eval` や `source` を
+越えてその入力単位を打ち切る。置換中にさらに丸括弧を使っても元の入力種別を保つ。
+数値の妥当性は引数の個数より先に調べる。
+
+条件式内の代入と、現在のシェルで動く置換の本体を区別する。`inherit_errexit`
+が有効なとき、条件として呼んだ `eval` や `source` が失敗による終了を抑えても、
+本体の `set +e` は呼び出し側に残る。直後の `false` で検証する。
+非同期シェルの `trap - QUIT` では Bash モードのハンドラを戻し、外部コマンドに
+無視設定を残さない。POSIX モードでは既定動作に戻す。パイプの子では
+リダイレクト前にコプロセスの記述子を閉じ、親側からは引き続き読めることを確認する。
+
+引数展開前にブレース展開の設定を保存し、宣言の引用と `"$u$@"` の引用範囲を保つ。
+複数行の貼り付けは履歴に 1 件として残し、`!$` は直前のコマンドから展開する。
+履歴へ登録後に PS0 を表示する。上記端末試験で履歴参照とジョブ制御を確認できる。
+Linux で削除した作業ディレクトリから親に戻る操作は両シェルで成功した。
+musl 警告は #118、未設定変数、数値範囲、複合リダイレクトと終了値 130 は #125 で対応した。
+貼り付けの認識前の割り込みと入れ子の入力処理は #124 で継続する。
+
 ## 2026-12-20 · Issue 117 follow-ups / 展開と終了状態の修正
 
 On Linux x86-64, the formatting width in `Range::append_value` could

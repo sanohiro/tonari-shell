@@ -479,7 +479,7 @@ pub(super) fn borrowed_arguments(
             }
         } else {
             if exp.braceexpand
-                && let Word::Expanded(parts) = word
+                && let Word::Expanded(parts) | Word::Declaration(parts) = word
                 && crate::word::brace::append_borrowed_product(parts, &mut words, usize::MAX)
             {
                 continue;

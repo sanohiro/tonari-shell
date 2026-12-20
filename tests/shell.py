@@ -232,6 +232,10 @@ z=$(printf 'a\\0b'); echo "$z" """)
         self.assertEqual(stdout, b"0\n")
         stdout, grown = peak("x=$(head -c 400000000 /dev/zero); echo ${#x}")
         self.assertEqual(stdout, b"0\n")
+        if sys.platform == "linux" and os.environ.get("GITHUB_ACTIONS"):
+            parent = next(row for row in Path("/proc/self/status").read_text().splitlines()
+                          if row.startswith("VmRSS:"))
+            print(f"RSS KiB, parent {parent}, wait4 no-op {baseline}, 100 MB {small}, 400 MB {grown}")
         self.assertLess(grown - min(baseline, small), limit // 2, (baseline, small, grown))
         # A NUL on the first line marks a binary file, as in GNU Bash.
         (self.cwd / "nul.sh").write_bytes(b"echo \0no\n")
@@ -323,6 +327,8 @@ case x in x) (exit 2)|(exit 3);; esac 2>/dev/null; echo "${PIPESTATUS[*]}"
         for cmd in ("shift 1 2", "exit 1 2", "return 1 2", "history 1 2",
                     "for i in 1; do break 1 2; done"):
             for form, script_status in (("@", 2), ("(@)", 2), ("v=$(@)", 1),
+                                        ("v=$( (@) )", 1), ("eval '@'; echo bad", 2),
+                                        ("set -e; @; echo bad", 2),
                                         ("@ & wait $!", 2 if cmd.startswith("for ") else 1),
                                         ("{ @; } & wait $!", 2),
                                         ("@ | cat; exit ${PIPESTATUS[0]}", 2 if cmd.startswith("for ") else 1),
@@ -385,6 +391,7 @@ case x in x) (exit 2)|(exit 3);; esac 2>/dev/null; echo "${PIPESTATUS[*]}"
     def test_audit117_intentional_differences(self):
         (self.cwd / "nul").write_bytes(b"echo a\0b\n")
         for src, bash, tonari in [
+            ("for i in 1; do (break 1 2); echo $?; done", b"0\n", b"1\n"),
             (". ./nul; echo $?", b"ab\n0\n", b"126\n"),
             ('set -- "a:b"; IFS=:; [[ ${@#z} == "a:b" ]]; echo $?', b"1\n", b"0\n"),
             ('read x <<< "a b\\ "; echo "<$x>"', b"<a b>\n", b"<a b >\n"),
@@ -406,6 +413,26 @@ case x in x) (exit 2)|(exit 3);; esac 2>/dev/null; echo "${PIPESTATUS[*]}"
         os.write(fd, b"kill %1; fg; echo job''STATUS=$?\n")
         data = self.read_until(fd, PROMPT)
         self.assertIn(b"jobSTATUS=143\r\n", data)
+
+    def test_audit117_review(self):
+        (self.cwd / "toggle").write_text("x=${| set +e; }\n")
+        for sh in self.shells_for((5, 3)):
+            for src, out in [
+                ("set -e; shopt -s inherit_errexit; eval 'x=${| set +e; }' || :; false; echo ok", b"ok\n"),
+                ("set -e; shopt -s inherit_errexit; . ./toggle || :; false; echo ok", b"ok\n"),
+                ("history bad 2; echo $?", b"2\n"),
+                ("function a=b { :; }; declare -F 'a=b'; echo $?", b"a=b\n0\n"),
+                ("set -o posix; ulimit -c 0; (trap - QUIT; kill -QUIT $BASHPID; echo bad) & "
+                 "wait $!; echo $?", b"131\n"),
+                ("ulimit -c 0; (trap - QUIT; /bin/sh -c 'kill -QUIT $$; echo bad'; echo $?) & wait $!",
+                 b"131\n"),
+                ("set -- one; echo {x,$}1", b"x1 one\n"),
+            ]:
+                with self.subTest(shell=sh, source=src):
+                    p = self.command(sh, src)
+                    self.assertEqual((p.stdout, p.returncode), (out, 0))
+            p = self.command(sh, "declare -fx '1=2'")
+            self.assertNotIn(b"cannot use", p.stderr)
 
     def test_audit117_terminal(self):
         for sh in (BASH, TONARI):

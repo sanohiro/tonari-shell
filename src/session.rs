@@ -1052,6 +1052,7 @@ pub struct Session {
     pub(crate) pipeline_subshell: bool,
     pub(crate) private_line_input: bool,
     pub(crate) substitution_shell: bool,
+    pub(crate) nested_in_substitution: bool,
     pub histexpand: bool,
     pub emacs: bool,
     pub vi: bool,

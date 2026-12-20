@@ -272,8 +272,12 @@ pub(crate) fn discard_arguments(session: &Session, stage: bool) -> Flow {
     } else {
         // A simple stage invokes the builtin directly. A group stage
         // re-enters the script reader and retains EX_BADUSAGE.
-        Flow::Discard(
-            if stage || session.substitution_shell || session.command_string_option {
+        Flow::Unwind(
+            if stage
+                || session.substitution_shell
+                || session.nested_in_substitution
+                || session.command_string_option
+            {
                 1
             } else {
                 2

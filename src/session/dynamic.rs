@@ -100,6 +100,7 @@ impl Session {
         self.subshell_depth += 1;
         if self.substitution_shell {
             self.jobs.quiet = self.posix;
+            self.nested_in_substitution = true;
             self.substitution_shell = false;
         }
         if self.shopt.compat > 44 {

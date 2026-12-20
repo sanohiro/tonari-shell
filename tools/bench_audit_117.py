@@ -19,6 +19,16 @@ CASES = {
 }
 
 
+FOLLOW_UP = {
+    "help": ("for ((i=0;i<4000;i++)); do help -s while; done",
+             b"while: while COMMANDS; do COMMANDS-2; done\n" * 4000),
+    "declare": ('for ((i=0;i<2000;i++)); do declare l={a,b}; done; echo "$l"', b"b\n"),
+    "brace": ("a=ok; for ((i=0;i<2000;i++)); do : {x,$}a; done; echo {x,$}a", b"xa ok\n"),
+    "condition": ('for ((i=0;i<2000;i++)); do x=${| REPLY=ok; } || exit; done; echo "$x"', b"ok\n"),
+    "startup": (":", b""),
+}
+
+
 def receive(fd, marker):
     data = bytearray()
     deadline = time.monotonic() + 3
@@ -32,7 +42,7 @@ def receive(fd, marker):
         data.extend(chunk)
 
 
-def pasted_status(shell):
+def pasted_status(shell, history):
     with tempfile.TemporaryDirectory() as home:
         pid, fd = pty.fork()
         if pid == 0:
@@ -43,11 +53,12 @@ def pasted_status(shell):
                 os._exit(125)
         try:
             receive(fd, b"T> ")
-            os.write(fd, b"\x1b[200~/bin/sh -c 'exit 130'\necho CODE''=$?\x1b[201~")
+            body = b"echo one\necho CODE''=!$" if history else b"/bin/sh -c 'exit 130'\necho CODE''=$?"
+            os.write(fd, b"\x1b[200~" + body + b"\x1b[201~")
             receive(fd, b"CODE")
             start = time.monotonic_ns()
             os.write(fd, b"\r")
-            receive(fd, b"CODE=130\r\n")
+            receive(fd, b"CODE=one\r\n" if history else b"CODE=130\r\n")
             return time.monotonic_ns() - start
         finally:
             os.kill(pid, signal.SIGKILL)
@@ -56,9 +67,9 @@ def pasted_status(shell):
 
 
 def measure(shell, case):
-    if case == "paste":
-        return pasted_status(shell)
-    code, expected = CASES[case]
+    if case in ("paste", "history"):
+        return pasted_status(shell, case == "history")
+    code, expected = (FOLLOW_UP if case in FOLLOW_UP else CASES)[case]
     start = time.monotonic_ns()
     result = subprocess.run([shell, "-c", code], env=ENV, capture_output=True, check=True)
     elapsed = time.monotonic_ns() - start
@@ -68,9 +79,13 @@ def measure(shell, case):
 
 
 def main(shells):
+    follow_up = shells[:1] == ["--follow-up"]
+    if follow_up:
+        shells = shells[1:]
     if not shells:
         raise SystemExit("Pass executable paths for the candidates and reference Bash")
-    for case in [*CASES, "paste"]:
+    cases = [*FOLLOW_UP, "history"] if follow_up else [*CASES, "paste"]
+    for case in cases:
         samples = {shell: [] for shell in shells}
         for i in range(-3, 21):
             offset = i % len(shells)

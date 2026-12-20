@@ -1039,7 +1039,7 @@ impl Traps {
             .map(|(_, old)| old)
     }
 
-    fn set(&mut self, sig: i32, command: &str, interactive: bool) -> io::Result<()> {
+    fn set(&mut self, sig: i32, command: &str, interactive: bool, posix: bool) -> io::Result<()> {
         self.queried_dispositions.set(0);
         self.inherited_listing = None;
         if sig == 0 {
@@ -1080,8 +1080,13 @@ impl Traps {
                 {
                     action(terminate as *const () as usize)
                 }
-                "-" if sig == libc::SIGQUIT && self.async_resettable & signal_bit(sig) != 0 => {
-                    action(libc::SIG_IGN)
+                // The shell catches QUIT in Bash mode. exec resets a caught
+                // handler, whereas SIG_IGN would leak into the new program.
+                "-" if !posix
+                    && sig == libc::SIGQUIT
+                    && self.async_resettable & signal_bit(sig) != 0 =>
+                {
+                    action(shell_quit as *const () as usize)
                 }
                 "-" => original,
                 "" if sig == libc::SIGCHLD => action(libc::SIG_DFL), // keep children waitable
@@ -1415,7 +1420,7 @@ impl Traps {
         let mut status = 0;
         for s in signals {
             if let Some(sig) = trap_number(s) {
-                if let Err(e) = self.set(sig, command, interactive) {
+                if let Err(e) = self.set(sig, command, interactive, posix) {
                     diagnostic!("trap: {s}: {e}");
                     status = 1;
                 }

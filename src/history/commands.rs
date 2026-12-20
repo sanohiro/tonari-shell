@@ -226,10 +226,6 @@ fn history(session: &mut Session, mut args: &[String], stage: bool) -> io::Resul
             }
         }
         None => {
-            if args.len() > 1 {
-                diagnostic!("history: too many arguments");
-                return Ok(crate::execute::discard_arguments(session, stage));
-            }
             let count = match args.first() {
                 Some(value) => crate::builtins::integer_operand(value)
                     .map(i64::unsigned_abs)
@@ -241,6 +237,10 @@ fn history(session: &mut Session, mut args: &[String], stage: bool) -> io::Resul
                     })? as usize,
                 None => usize::MAX,
             };
+            if args.len() > 1 {
+                diagnostic!("history: too many arguments");
+                return Ok(crate::execute::discard_arguments(session, stage));
+            }
             if let Some(h) = session.history.as_deref() {
                 let format = session.get("HISTTIMEFORMAT").filter(|s| !s.is_empty());
                 let mut out = io::BufWriter::new(crate::builtins::StdoutFd(None));

@@ -351,7 +351,7 @@ fn literal_fragment(parts: &[Part]) -> Option<&str> {
         [] => Some(""),
         [Part::Text(s) | Part::Pattern(s)]
             if s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')) =>
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'=')) =>
         {
             Some(s)
         }
