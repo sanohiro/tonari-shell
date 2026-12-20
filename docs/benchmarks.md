@@ -1,5 +1,77 @@
 # Startup and execution / 起動と実行性能
 
+<a id="ci-wait"></a>
+## 2026-12-21 · CI executable and process waits / CI 版と終了待ち
+
+[0f13909 Linux CI](https://github.com/sanohiro/tonari-shell/actions/runs/50686699703)
+static PIE (2,991,800 B, .text 2,750,942 B), WSL2 Ryzen 9 5950X,
+CPU 4, Python 3.14.6. Use 43686e1 CI for BASE. Alternate shells after two
+warmups, nine measured runs. Check stdout, stderr and status. Lower median
+counts as a win. Relative speed is the median of peer/Tonari times.
+The 125 cases include repeated inputs across groups.
+
+| Peer | With timeout | Blocking wait | ≥2× blocking | Median ratio blocking |
+|---|---:|---:|---:|---:|
+| Bash 5.2.37 | 122/125 | 125/125 | 106 | 6.63× |
+| ksh93u+m 1.0.10 | 123/124 | 123/124 | 81 | 2.36× |
+| zsh 5.9 | 14/15 | 15/15 | 12 | 3.99× |
+| dash | 12/15 | 14/15 | 7 | 1.79× |
+
+[Original driver](linux-20261221/ci/matrix.csv) ·
+[Blocking wait](linux-20261221/ci/syncfull.csv) ·
+[61-run repeats](linux-20261221/ci/recheck.csv) ·
+[61-run controls](linux-20261221/ci/sync.csv)
+
+```sh
+driver=docs/x64-20261218/run.py
+temp=$(mktemp -d)
+sed 's/, timeout=10)/)/' "$driver" > "$temp/blocking.py"
+for file in "$driver" "$temp/blocking.py"; do
+  PYTHONPATH=tools timeout 600 taskset -c 4 python3 "$file" "$BASE" "$T" "$K" --runs 9
+done
+```
+
+The two capture cases run the same `x=$(pwd); echo "$x"`. Over 61 trials,
+portable/capture went from 1.609 to 0.562 ms for Tonari and 1.227 to
+1.274 ms for Bash. For development/repo (two Git calls), medians went
+from 3.766 to 2.751 and 3.289 to 3.342 ms respectively. In a separate
+61-run check, wrapping Python's time.sleep to count calls while forwarding
+the original delay found [59 and 56 one-ms sleeps for Tonari versus 0
+and 3 for Bash](linux-20261221/ci/waits.txt). Use the blocking figures
+for these launch comparisons. The remaining losses are loops/cut vs ksh93
+and portable/external vs dash.
+
+[Fresh PTYs](linux-20261221/ci/daily4.txt) and
+[CPUs 4–7](linux-20261221/ci/daily4-7.txt) use the preview interaction for
+360 sessions after 12 warmups per shell. Measure elapsed time from writing
+e to the echo output including the middle packet. Add each exec-to-prompt
+interval before taking the median. No typing delays. CI medians in ms,
+Tonari vs Bash, were 1.252 vs 1.822 including startup and 0.677 vs 0.697
+after the prompt. The latter p95 was 1.024 vs 0.814.
+[10k Tab](linux-20261221/ci/single.txt) and [glyphs](linux-20261221/ci/glyph.txt)
+repeat the tests above without BASE. For suggestions use
+`tools/bench_inline_completion.py --runs 31 --files 1000` with
+[empty history](linux-20261221/ci/inline.txt) and
+[--saved](linux-20261221/ci/inline--saved.txt).
+[Startup](linux-20261221/ci/start.txt) used `tools/bench_startup.py` with 31 trials.
+
+[Hyperfine](linux-20261221/ci/scripts.res.txt) and
+[reverse order](linux-20261221/ci/rev.res.txt) used -N, five warmups,
+101 launches for `-c :` and 31 for scripts, empty HOME, LC_ALL=C,
+PATH=/usr/bin:/bin and zsh -f. Check results before timing. Run the
+preview log report, sum 0 through 9999 in a while loop using test and
+arithmetic expansion, increment 1000 times through a function, or
+run `cut -d: -f2 data` on foo:bar 30 times. The latter differs from
+loops/cut which captures output. Hyperfine flagged outliers.
+
+上表は結果と終了状態を照合したスクリプト比較。重複を含む各ケースを
+2回予備実行後に9回測定し、中央値が小さい方を勝ちとした。終了待ちに
+タイムアウトを指定すると一部の短い処理で Python 側の待ちが加算された。
+全シェルで通常の終了待ちに変えて全件を再実行すると、Bash に負けた
+3件の順位が逆転。ksh93 には cut の出力取り込み、dash には外部コマンド
+反復で負けた。対話は各360回。起動込みでは速く、起動後の入力から出力までの
+遅い側の5%では Bash が優位だった。hyperfine は両順で計測し外れ値警告あり。
+
 <a id="editor-input"></a>
 ## 2026-12-21 · Input and completion / 入力と補完
 

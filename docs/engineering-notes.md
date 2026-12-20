@@ -1,5 +1,20 @@
 # Engineering notes / 開発知見
 
+## 2026-12-21 · Python process timing / Python のプロセス計時
+
+In CPython 3.14.6 on Linux, `Popen._wait(timeout=...)` uses nonblocking
+waitpid followed by sleeps starting at 1 ms. A process can close its
+output before it is reapable. On WSL2 this affected short Tonari and
+Bash commands at different rates and reversed comparisons. Count
+`subprocess.time.sleep` calls and repeat with blocking waitpid. Keep
+a timeout around the driver to bound the run. [Both measurements](benchmarks.md#ci-wait)
+
+Linux の CPython 3.14.6 でタイムアウト付きの終了待ちを使うと、出力が
+閉じた時点で終了状態を回収できない場合にまず 1 ms 休止する。WSL2 では
+シェルごとに発生率が異なり、短い処理の順位が逆転した。上記の関数の
+呼び出し回数を数え、計測全体に制限時間を設けた通常の終了待ちでも比較する。
+[両方式の実測](benchmarks.md#ci-wait)を参照。
+
 ## 2026-12-21 · Editor redraws and separate observations / 再描画と別件の観測
 
 `Highlight::update_paths` compares validated operands with the underlines
