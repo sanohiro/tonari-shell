@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-12-20 · Inline demos / README 内での再生
+
+At `5d7c609`, GitHub rendered the three MP4 links as file anchors and
+a reader reported downloads. Embed animated GIFs in disclosure panels
+so readers can watch each demo in the README. Check the rendered HTML
+for three GIF images inside `details` and expand each panel on GitHub.
+
+`5d7c609` では GitHub が MP4 をファイルへのリンクとして表示し、クリックで
+ダウンロードになったとの報告があった。README 内で各デモを見られるように
+折りたたみ欄に動画の GIF 版を埋め込む。次のコマンドで HTML の `details` 内に
+GIF が3本あることを確認し、GitHub 上で各欄を展開する。
+
+```sh
+gh api -H 'Accept: application/vnd.github.html+json' repos/sanohiro/tonari-shell/readme
+```
+
 ## 2026-12-20 · README demo / README のデモ
 
 On WSL2, `ls src/` in a 72-column PTY showed a dim suggestion. Tab

@@ -10,7 +10,28 @@ Mac で zsh の起動を待つのがもどかしくて、Tonari を作りまし�
 
 ![Starship を使った Tonari で ls src/ の薄い候補と Tab を2回押した後の候補一覧を表示](docs/media/tonari.png)
 
-[ログイン・補完・履歴（MP4）](docs/media/vanilla.mp4) · [Starship（MP4）](docs/media/starship.mp4) · [速度比較（MP4）](docs/media/speed.mp4)
+<details>
+<summary>ログイン・補完・履歴を見る（17秒）</summary>
+
+![ディレクトリの候補を確定し、省略パスを展開して保存履歴を検索](docs/media/vanilla.gif)
+
+</details>
+
+<details>
+<summary>Starship で候補を絞り込む（12秒）</summary>
+
+![ソースの候補47件を2件に絞り、ディレクトリを選択](docs/media/starship.gif)
+
+</details>
+
+<details>
+<summary>起動とループの速度を比較する（15秒）</summary>
+
+![初回プロンプト、6シェルの起動と終了、5シェルの1万回加算の中央値](docs/media/speed.gif)
+
+</details>
+
+操作が追えるように入力間隔を調整しています。速度は別に計測しました。
 
 ## 1.0.0 プレビュー
 
@@ -26,17 +47,6 @@ WSL2 の実測で、設定ファイルを読み込まずにログインシェル
 - **パスを省略** — `cat s/b/c/ker` + Tab で `cat src/backend/cuda/kernel.cu` のように、途中の階層もまとめて補完できます。
 - **候補を絞り込む** — Tab で一覧を表示し、もう一度 Tab で選択。[Ctrl-S で絞り込み、Esc で取り消し](docs/guide.ja.md#completion)。
 - **履歴を検索** — Ctrl-R → Tab → `ssh 15432` で、別の端末の履歴も語順を問わず検索できます。
-
-![ディレクトリの候補を確定し、省略パスを展開して保存履歴を検索](docs/media/vanilla.gif)
-
-操作が追えるように入力間隔を調整しています。速度は別に計測しました。
-
-<details>
-<summary>Starship の操作例を見る</summary>
-
-![ソースの候補47件を2件に絞り、ディレクトリを選択](docs/media/starship.gif)
-
-</details>
 
 ## Bash と共存できるログインシェル
 

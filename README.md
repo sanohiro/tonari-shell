@@ -10,7 +10,28 @@ I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the s
 
 ![Starship in Tonari shows an inline suggestion for ls src/ and the selection after two Tabs](docs/media/tonari.png)
 
-[Login, completion and history (MP4)](docs/media/vanilla.mp4) · [Starship (MP4)](docs/media/starship.mp4) · [Speed comparison (MP4)](docs/media/speed.mp4)
+<details>
+<summary>Watch login, completion and history (17s)</summary>
+
+![Accept a directory, expand a short path and search saved commands](docs/media/vanilla.gif)
+
+</details>
+
+<details>
+<summary>Filter completions with Starship (12s)</summary>
+
+![Filter 47 source entries to two matches and select the directory](docs/media/starship.gif)
+
+</details>
+
+<details>
+<summary>Compare startup and loop times (15s)</summary>
+
+![Median times to the first prompt, to launch and exit six shells, and to run 10,000 increments in five shells](docs/media/speed.gif)
+
+</details>
+
+Keystrokes are paced for readability. The timings come from separate runs.
 
 ## 1.0.0 preview
 
@@ -26,17 +47,6 @@ With startup files disabled, Tonari reached the first login prompt in **0.931 ms
 - **Short paths** — Type `cat s/b/c/ker` and press Tab to complete a path like `cat src/backend/cuda/kernel.cu` in one step.
 - **Filter completions** — Press Tab to list matches, Tab again to select, [Ctrl-S to filter or Esc to cancel](docs/guide.md#completion).
 - **Search across sessions** — Press Ctrl-R, then Tab and type `ssh 15432` to find both terms in either order.
-
-![Accept a directory, expand a short path and search saved commands](docs/media/vanilla.gif)
-
-Keystrokes are paced for readability. The timings come from separate runs.
-
-<details>
-<summary>Replay the Starship demo</summary>
-
-![Filter 47 source entries to two matches and select the directory](docs/media/starship.gif)
-
-</details>
 
 ## A login shell for your Bash setup
 
