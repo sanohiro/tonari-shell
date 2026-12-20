@@ -1,5 +1,101 @@
 # Startup and execution / 起動と実行性能
 
+<a id="queued-input"></a>
+## 2026-12-21 · Replacing a draft and launching utilities / 入力の置換と外部コマンド
+
+Same WSL2 host as [the CI run](#ci-wait). BASE is 0f13909 CI.
+Local 02fc7c1, fresh `sh tools/build-release.sh` static PIE, 2,991,896 B
+(.text 2,750,510 B). These are independently trained builds. CPU 4,
+rotating order. A foreground response ends at the command's output.
+The original warm probe could match the typed command. Repeat all shells
+with `echo warmNNN''`, which keeps the same argument and makes the
+output marker unique. This supersedes earlier warm echo results.
+
+| Median µs | BASE | Tonari | Bash 5.2 |
+|---|---:|---:|---:|
+| Running shell, Ctrl-U + echo + Enter | 189.5 | 143.0 | 213.3 |
+| Fresh, first key | 92.9 | 86.7 | 86.2 |
+| Tab, 1,000 files | 351.7 | 347.0 | 359.6 |
+| Enter after Tab | 148.7 | 142.5 | 138.5 |
+| Up | 79.3 | 78.7 | 78.4 |
+| First key to output | 718.3 | 693.7 | 734.8 |
+| Start to output | 1349.6 | 1255.3 | 1918.3 |
+
+[Warm](linux-20261221/queued/final.keys) is the median of three
+120-cycle medians. Other rows use 360 fresh PTYs with 12 warmups.
+[CPU 4](linux-20261221/queued/daily4) p95 first key to output was
+1,094.5 / 1,071.4 / 885.3 µs. On [CPUs 4–7](linux-20261221/queued/daily47)
+it was 975.1 / 898.4 / 942.1 µs. Individual keys remain close.
+`Keys::pending_text` checks one byte. `editor::line` keeps normal
+decoding and combines the final frame with `Terminal::submit`.
+The Tab search and history recall paths are unchanged.
+
+[61 launches per row](linux-20261221/queued/final.script), two warmups,
+blocking driver from [the previous comparison](#ci-wait), ms.
+
+| Case | BASE | Tonari | Bash | ksh93 | dash |
+|---|---:|---:|---:|---:|---:|
+| /usr/bin/true ×15 | 7.252 | 7.040 | 9.765 | 7.840 | 7.022 |
+| /usr/bin/true ×20 | 9.251 | 9.024 | 12.263 | 9.832 | — |
+| Captured cut ×30 | 24.664 | 23.251 | 33.364 | 20.125 | — |
+
+Most of the difference between CI and local builds also appeared in
+a local editor-only build. With the same previous training data and
+PATH=/usr/bin:/bin, 65 trials of loops/cut gave 20.943 → 20.871 ms
+after preparing the environment entry in the parent. Keep the removed
+child allocation. Preserve [the utility's parent](#here-capture).
+On this machine `strace -ff` on `var=$(cut -c3-5 <<< string)` showed
+eight reads of /proc/self/maps including EOF. Reserving 4096 bytes
+in `main_stack_bounds` reduced this to two. The read still grows as
+needed. A short-field loop for read (1.638 vs 1.633 ms log report)
+and inline argv for commands without operands (6.865 vs 6.841 ms for
+15 launches) did not consistently beat the editor-only control.
+Discarded both. The trials reused the earlier PGO profile, discarding
+incompatible counters.
+
+[Environment results](linux-20261221/queued/equal), 11 rotating
+samples after two warmups. With 2,000 exports, one equal reassignment
+and 80 prefixed launches, BASE took 81.862 ms, Tonari 65.122,
+Bash 1357.368, ksh93 82.189 and dash 64.142. At 500 and 1,000
+exports the BASE and Tonari pairs were 47.605 → 44.362 and
+58.415 → 50.966. At 2,000 exports and 40 launches the pair was
+43.511 → 35.232. `Environment::prepare` reuses the verified snapshot
+and `overlay` can avoid sorting all exported bindings at each launch.
+Changing the value instead gave 65.066 → 64.521 ms. The [hyperfine repeat](linux-20261221/queued/hyperfine)
+used the CI section's settings and reported outliers. The log median
+was 1.503 ms vs 1.585 for ksh93. For 30 direct cut calls dash took
+14.143 vs Tonari 14.436 ms. Run from the repository root with absolute executable paths.
+
+```sh
+export PYTHONPATH=tools
+d=docs/linux-20261221
+taskset -c 4 python3 "$d/interactive.py" "$BASE" "$T" /bin/bash
+taskset -c 4 python3 "$d/queued/daily.py" "$BASE" "$T" /bin/bash
+taskset -c 4 python3 "$d/queued/envcheck.py" "$BASE" "$T" /bin/bash /bin/dash "$KSH"
+```
+
+[Nine-trial repeat](linux-20261221/queued/matrix.csv) of the blocking
+driver below, same cases and environment. Tonari led Bash in 125/125
+(median ratio 6.70×, 109 at least 2×), ksh93 in 123/124 and zsh in
+15/15. The dash external result reversed at nine runs (6.869 vs
+6.887 ms). Treat that comparison as parity. [Glyph repeat](linux-20261221/queued/glyph)
+with the same 15-sample settings as CI still shows slower medians
+when a command becomes valid or a variable starts.
+
+The first background invocation of the shell suite inherited ignored
+SIGINT and SIGQUIT from GNU Bash 5.2.37. Both reference and tested
+shells failed signal cases. Rerunning in the foreground with Bash 5.3.20
+as reference passed 982 tests with 10 skips. The Rust suite passed 163.
+
+従来の Ctrl-U 試験は入力の表示でも終了できたため、引数の末尾に空の
+引用符を追加して出力まで測り直した。起動済みシェルで約25%短縮。
+最初の文字から出力までは中央値で Bash より速い。CPU 4 に固定した場合は
+遅い側の5%で Bash が速い。外部コマンド反復は dash とほぼ同じで、
+cut の出力取り込みは ksh93 が速い。ビルド間の差には学習条件も影響する。
+同じ値の再代入後は、検証した環境を再利用して接頭代入のたびに全項目を
+並べ直す処理を省いた。シェル試験はバックグラウンド実行でシグナル無視を
+継承したため、前面で全件再実行した。
+
 <a id="ci-wait"></a>
 ## 2026-12-21 · CI executable and process waits / CI 版と終了待ち
 

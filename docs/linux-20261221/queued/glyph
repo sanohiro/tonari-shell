@@ -1,0 +1,31 @@
+case | shell | samples | first glyph p50/p95/max ms | styled glyph p50/p95/max ms
+plain ASCII | fish | 15 | 0.362/0.401/0.401 | —
+plain ASCII | Bash | 15 | 0.116/0.151/0.151 | —
+plain ASCII | Tonari | 15 | 0.114/0.365/0.365 | —
+plain ASCII | Tonari-off | 15 | 0.100/0.302/0.302 | —
+plain ASCII | Previous | 15 | 0.106/0.271/0.271 | —
+quoted ASCII | fish | 15 | 0.350/0.390/0.390 | 0.350/0.390/0.390
+quoted ASCII | Bash | 15 | 0.141/0.155/0.155 | —
+quoted ASCII | Tonari | 15 | 0.105/0.359/0.359 | 0.105/0.359/0.359
+quoted ASCII | Tonari-off | 15 | 0.110/0.285/0.285 | —
+quoted ASCII | Previous | 15 | 0.108/0.304/0.304 | 0.108/0.304/0.304
+command becomes valid | fish | 15 | 5.148/5.601/5.601 | 5.240/5.689/5.689
+command becomes valid | Bash | 15 | 0.123/0.156/0.156 | —
+command becomes valid | Tonari | 15 | 0.131/0.199/0.199 | 0.131/0.199/0.199
+command becomes valid | Tonari-off | 15 | 0.105/0.153/0.153 | —
+command becomes valid | Previous | 15 | 0.134/0.195/0.195 | 0.134/0.195/0.195
+variable start | fish | 15 | 0.337/0.412/0.412 | 0.531/0.627/0.627
+variable start | Bash | 15 | 0.117/0.169/0.169 | —
+variable start | Tonari | 15 | 0.120/0.137/0.137 | 0.120/0.137/0.137
+variable start | Tonari-off | 15 | 0.109/0.145/0.145 | —
+variable start | Previous | 15 | 0.112/0.144/0.144 | 0.112/0.144/0.144
+Japanese commit | fish | 15 | 0.334/0.402/0.402 | 0.334/0.402/0.402
+Japanese commit | Bash | 15 | 0.124/0.159/0.159 | —
+Japanese commit | Tonari | 15 | 0.110/0.257/0.257 | 0.110/0.257/0.257
+Japanese commit | Tonari-off | 15 | 0.104/0.235/0.235 | —
+Japanese commit | Previous | 15 | 0.111/0.132/0.132 | 0.111/0.132/0.132
+consecutive quoted keys | fish | 60 | 0.260/0.416/0.633 | 0.260/0.416/0.633
+consecutive quoted keys | Bash | 60 | 0.101/0.157/0.356 | —
+consecutive quoted keys | Tonari | 60 | 0.095/0.160/0.229 | 0.095/0.160/0.229
+consecutive quoted keys | Tonari-off | 60 | 0.094/0.145/0.215 | —
+consecutive quoted keys | Previous | 60 | 0.095/0.190/0.224 | 0.095/0.190/0.224

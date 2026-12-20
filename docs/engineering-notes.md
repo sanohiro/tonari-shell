@@ -1,5 +1,48 @@
 # Engineering notes / 開発知見
 
+## 2026-12-21 · Queued input and exported values / 連続入力と環境変数
+
+A PTY can return the typed command before its output. End the argument
+with two single quotes in the warm editing probe. Only the executed
+`echo` can now put the measured word directly before CRLF. In
+`editor::line`, a kill followed immediately by ordinary text can skip the
+empty draft. An unbound queued Enter can paint the final frame with its
+newline. Keep the edit actions, key bindings and foreground input boundary.
+Exercise `test_replaced_draft_keeps_bindings_and_foreground_input`.
+
+An equal export reassignment advances the generation without changing
+the external environment. Once `Environment::prepare` has verified the
+snapshot, remember that generation in the session. Clones can share the
+same snapshot and have different bindings. Keep checking dynamic exports.
+For small redirected captures, prepare the reusable `_=` buffer before
+fork. The substitution shell still parents the utility. Run
+`test_revalidated_exports_and_prefixed_commands` and
+`test_here_capture_context`. [Linux measurements](benchmarks.md#queued-input)
+
+端末ではコマンドの入力表示を実行結果と取り違えることがある。起動済みの
+シェルの試験では引数の末尾に空の引用符を付け、実行結果だけが計測対象語の
+直後に改行を出すようにした。行の削除直後に通常文字が届いていれば空行の
+描画を省ける。標準の Enter が続くときは確定行と改行を一度に出力する。
+編集操作とキー設定、子プロセスが読む入力の境界は維持する。
+
+同じ値の再代入でも環境変数の世代は進む。全項目が一致したら照合済みの世代を
+セッションごとに更新する。複製先と共有する環境本体に世代を書き戻すと、
+別々の代入を区別できない。動的な値は毎回確認する。小さなヒア入力を伴う
+コマンド置換では `_=` の領域を fork 前に用意し、実行するコマンドの親には
+置換用シェルを残す。上記の回帰試験と[Linux 実測](benchmarks.md#queued-input)を参照。
+
+Separate observation on 2026-12-21, WSL2 x86-64. The previous
+`/tmp/k4/base` (CI 0f13909, Tonari 0.2.9, BASH_VERSION 5.2.0(1)-tonari)
+and the development build `/tmp/k4/field` consistently print `1 0` for
+`export BASH_SUBSHELL; a=$(/usr/bin/printenv BASH_SUBSHELL <<<hi); echo "$a $BASH_SUBSHELL"`.
+Bash 5.3.20 prints `0 0`. Tonari exports the active depth through
+`environment_changes`. This predates the launch changes and is outside
+this performance pass.
+
+別件の観測。同じ入力で Bash 5.3.20 の期待値は `0 0`、変更前の Tonari
+と試作版は繰り返し `1 0` になった。Tonari は現在の置換の深さを環境に
+反映する。今回の高速化より前からの差で、ここでは挙動を変更していない。
+
 ## 2026-12-21 · Python process timing / Python のプロセス計時
 
 In CPython 3.14.6 on Linux, `Popen._wait(timeout=...)` uses nonblocking
