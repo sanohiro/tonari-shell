@@ -380,25 +380,35 @@ impl<T: AsRef<str>> Matcher<T> {
         extended::session_match(value, self.source(), extended, session)
     }
 
-    pub(crate) fn matches_session(&self, value: &str, session: &crate::Session) -> bool {
-        // On ASCII input a question mark consumes exactly one byte in
-        // every supported locale. Keep escapes, lists and stars on the
-        // native path, including the extra quoting for a trailing escape.
-        if let Self::Native(pattern) = self {
-            let bytes = pattern.as_bytes();
-            if bytes.len() == value.len()
-                && bytes.is_ascii()
-                && !bytes.iter().any(|b| matches!(b, b'*' | b'[' | b'\\'))
-                && value.is_ascii()
-            {
-                return bytes
+    // A plain question mark consumes one ASCII byte in every supported
+    // locale. If that prefix is already as long as the pattern, any extra
+    // input rules out a match without copying the entire subject for fnmatch.
+    fn ascii_questions(&self, value: &str) -> Option<bool> {
+        let Self::Native(pattern) = self else {
+            return None;
+        };
+        let bytes = pattern.as_bytes();
+        if !bytes.is_ascii()
+            || bytes.iter().any(|b| matches!(b, b'*' | b'[' | b'\\'))
+            || !value.as_bytes()[..value.len().min(bytes.len())].is_ascii()
+        {
+            return None;
+        }
+        Some(
+            bytes.len() == value.len()
+                && bytes
                     .iter()
                     .zip(value.bytes())
-                    .all(|(&p, v)| v != 0 && (p == b'?' || p == v));
-            }
+                    .all(|(&p, v)| v != 0 && (p == b'?' || p == v)),
+        )
+    }
+
+    pub(crate) fn matches_session(&self, value: &str, session: &crate::Session) -> bool {
+        if let Some(result) = self.ascii_questions(value) {
+            return result;
         }
         if !matches!(self, Self::Bracket(..) | Self::Native(_)) {
-            return self.matches(value);
+            return self.matches_in_locale(value);
         }
         if !session.shopt.globasciiranges {
             sync_ranges(session);
@@ -410,10 +420,15 @@ impl<T: AsRef<str>> Matcher<T> {
         {
             return extended::session_match(value, source.as_ref(), false, session);
         }
-        self.matches(value)
+        self.matches_in_locale(value)
     }
 
     pub(crate) fn matches(&self, value: &str) -> bool {
+        self.ascii_questions(value)
+            .unwrap_or_else(|| self.matches_in_locale(value))
+    }
+
+    fn matches_in_locale(&self, value: &str) -> bool {
         let accepted = if matches!(self, Self::Native(_))
             || matches!(self, Self::Bracket(p, _) if p.needs_locale)
         {

@@ -1878,6 +1878,16 @@ END
 echo ":$result"
 """, 0, b"[a,2+3][b,7][c,snow][d,HELLO]:snow\n", minimum=5)
 
+    def test_question_pattern_width(self):
+        self.compare(r"""
+p='?b'
+printf -v long '%32768s' ' '
+for x in a ab abc "$long" ".b" "abc雪"; do
+    case "$x" in ?b) printf F;; *) printf -;; esac
+    case "$x" in $p) printf D;; *) printf -;; esac
+done
+""", 0, b"--FD----FD--", minimum=4)
+
     def test_fixed_question_case(self):
         self.compare(r"""
 for key in 500 503 50 5AA 5000 5/a '5?*' '5a ' 400; do
