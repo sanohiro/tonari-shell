@@ -8,76 +8,63 @@ Tonari is a fast, lightweight Bash-compatible shell written in Rust. Use it as y
 
 I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the simplicity of Bash and fish-style completion without extra configuration.
 
-![Starship in Tonari shows an inline suggestion for ls src/ and the selection after two Tabs](docs/media/tonari.png)
+![Starship in Tonari with an inline suggestion for ls src/ and the completion menu after two Tabs](docs/media/tonari.png)
 
 <details>
-<summary>Watch login, completion and history (17s)</summary>
+<summary>Watch a clean login, path completion and history search (18s)</summary>
 
-![Accept a directory, expand a short path and search saved commands](docs/media/vanilla.gif)
+![Accept a directory, expand s/e/high to src/editor/highlight.rs and recall a Git command](docs/media/vanilla.gif)
 
 </details>
 
 <details>
-<summary>Filter completions with Starship (12s)</summary>
+<summary>Watch Starship with a Powerline prompt (12s)</summary>
 
-![Filter 47 source entries to two matches and select the directory](docs/media/starship.gif)
-
-</details>
-
-<details>
-<summary>Compare startup, log processing and UnixBench shell scripts (20s)</summary>
-
-![First prompt, launch and exit, a log report and eight UnixBench workers](docs/media/speed.gif)
+![Filter 47 matches down to two, select session.rs and run the command](docs/media/starship.gif)
 
 </details>
-
-Keystrokes are paced for readability. The timings come from separate runs.
 
 ## 1.0.0 preview
 
-On Linux x86-64 (WSL2), Tonari beat zsh 5.9 in **all 68 comparable ShellBench tests**. Throughput reached at least twice that of zsh in **36 of 68** tests on Linux and **46 of 67** on Apple M1.
+### Everyday use
 
-| Wins vs zsh 5.9 / comparable cases | Linux x86-64 (WSL2) | macOS (M1) |
+**From launch to a completed filename and the output of `echo` in 1.18 ms.** We started a login shell, typed part of a path, pressed Tab to match one of 1,000 files and ran the command. These Linux x86-64 (WSL2) medians exclude typing pauses. The demos slow down the keystrokes so you can follow along.
+
+| Time to see the result | Tonari | Bash |
 |---|---:|---:|
-| [ShellBench](https://github.com/shellspec/shellbench) | **68 / 68** | **65 / 67** |
-| [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | **12 / 12** | **8 / 12** |
+| Start a login shell and see the first prompt | **0.500 ms** | 1.100 ms |
+| Start, complete a path and run `echo` | **1.182 ms** | 1.798 ms |
+| Complete the common prefix of 10,000 filenames | **2.735 ms** | 4.723 ms |
+| Complete the common prefix of 10,000 commands on PATH | **17.592 ms** | 126.055 ms |
 
-We counted a win at 1.05× or higher in both orders. Taking the lower ratio per Linux case, the median was **3.42×** for ShellBench and **2.50×** for Koala.
+With 10,000 commands on PATH, Tab completed the common prefix **7.2× as fast as Bash**. With 100,000 history entries already loaded, typing `q` brought up the oldest matching command as an inline suggestion in **0.221 ms**.
 
-In the separate [shbench](https://github.com/ksh-community/shbench) suite, Tonari beat ksh93 in **12 of 12 cases**, reaching **2× or more in 8**. Tonari also checked syntax faster than Bash 5.2 on all 10 Oils inputs, with a median speed ratio of 1.48×. [Measurements, commands and exclusions](docs/benchmarks.md#linux-final)
+### Scripts
 
-### Interactive use
+**Tonari ran all 125 cases in our Linux script comparison faster than Bash.** In 109 cases it took at most half the time. The chart shows two examples timed separately with [hyperfine](https://github.com/sharkdp/hyperfine).
 
-We ran the Linux x86-64 distribution build (musl) and Bash without profiles on WSL2. We timed each action until the pseudo-terminal received the result and report the median of three 60-session medians.
-
-| Action | Tonari | Bash |
-|---|---:|---:|
-| Start a login shell and see the first prompt | 0.555 ms | 1.157 ms |
-| Display the first character | 0.086 ms | 0.085 ms |
-| Press Tab to complete one filename among 1,000 | 0.339 ms | 0.347 ms |
-| Press Enter to see the output of `echo` | 0.133 ms | 0.134 ms |
-| Press ↑ to recall the previous command | 0.077 ms | 0.078 ms |
-
-With 10,000 matching names, Tab displayed the common prefix in **2.76 ms** for files (Bash 4.68 ms) and **17.75 ms** for commands on PATH (Bash 125.78 ms). [Medians over 15 sessions and test conditions](docs/benchmarks.md#editor-input)
-
-### Running scripts
-
-Median time from launch to exit for eight parallel UnixBench shell script workers on WSL2.
-
-| Tonari | dash | ksh93 | Bash | zsh |
-|---:|---:|---:|---:|---:|
-| **9.335 ms** | 10.227 ms | 11.037 ms | 11.670 ms | 19.443 ms |
-
-In a 1,000-line log report timed with hyperfine, median times were **1.538 ms** for Tonari, 1.607 ms for ksh93 and 5.249 ms for Bash. [Log and terminal measurements](docs/benchmarks.md#linux-records)
+[![Median times for five shells. Tonari summed 10,000 integers in 3.070 ms and processed a 1,000-line log in 1.531 ms.](docs/media/speed.png)](docs/benchmarks.md#preview-five)
 
 <details>
-<summary>Earlier preview measurements for the log report and UnixBench</summary>
+<summary>Compare loops, log processing, function calls and startup (20s)</summary>
 
-[![Log report in 1.576 ms for ksh93 and 2.077 ms for Tonari. Eight workers in 9.603 ms for Tonari and 9.770 ms for dash.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+![Animated comparison of Tonari, Bash, zsh, ksh93 and dash](docs/media/speed.gif)
 
 </details>
 
-[Measurements, versions and commands](docs/benchmarks.md#linux-final) · [More benchmarks](#speed)
+### Public benchmarks
+
+Each column compares Tonari’s speed with one other shell. We took the median of the individual ratios across cases that worked in all five shells. **1.00× means roughly equal performance.**
+
+| Suite | Cases | vs Bash | vs zsh | vs ksh93 | vs dash |
+|---|---:|---:|---:|---:|---:|
+| [ShellBench](https://github.com/shellspec/shellbench) | 47 | 3.28× | 3.17× | 1.34× | 1.19× |
+| [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | 12 | 1.12× | 1.97× | 1.02× | 1.00× |
+| [UnixBench](https://github.com/kdlucas/byte-unixbench) | 4 | 1.23× | 1.82× | 1.15× | 1.00× |
+
+ShellBench measures operations per second. Koala runs text pipelines. For UnixBench we timed its shell scripts with 1, 2, 4 and 8 workers. Some commands favor other shells. For example, ksh93 took 19.52 ms to capture `cut` output 30 times, compared with 22.81 ms for Tonari.
+
+[Linux results, versions and reproduction steps](docs/benchmarks.md#preview-five) · [macOS results](#speed)
 
 ## Built-in fish-style completion and history search
 

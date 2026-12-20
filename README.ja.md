@@ -8,76 +8,63 @@ Tonari は Rust 製の高速で軽量な Bash 互換シェルです。macOS と 
 
 Mac で zsh の起動を待つのがもどかしくて、Tonari を作りました。欲しかったのは、細かい設定なしで Bash の手軽さと fish の補完を両方使えるシェルです。
 
-![Starship を使った Tonari で ls src/ の薄い候補と Tab を2回押した後の候補一覧を表示](docs/media/tonari.png)
+![Starship を使った Tonari で ls src/ に続く薄い補完候補と Tab を2回押した後の一覧を表示](docs/media/tonari.png)
 
 <details>
-<summary>ログイン・補完・履歴を見る（17秒）</summary>
+<summary>設定なしでログインし、パス補完と履歴検索を使う（18秒）</summary>
 
-![ディレクトリの候補を確定し、省略パスを展開して保存履歴を検索](docs/media/vanilla.gif)
+![ディレクトリを確定し、s/e/high を src/editor/highlight.rs に展開して履歴から Git コマンドを実行](docs/media/vanilla.gif)
 
 </details>
 
 <details>
-<summary>Starship で候補を絞り込む（12秒）</summary>
+<summary>Starship の Powerline 風プロンプトで候補を絞り込む（12秒）</summary>
 
-![ソースの候補47件を2件に絞り、ディレクトリを選択](docs/media/starship.gif)
-
-</details>
-
-<details>
-<summary>起動、ログ集計、UnixBench のシェル処理を比較する（20秒）</summary>
-
-![初回プロンプト、起動と終了、ログ集計、UnixBench の8並列処理](docs/media/speed.gif)
+![47件の候補を2件に絞り、session.rs を選んでコマンドを実行](docs/media/starship.gif)
 
 </details>
-
-操作が追えるように入力間隔を調整しています。速度は別に計測しました。
 
 ## 1.0.0 プレビュー
 
-Linux x86-64（WSL2）では ShellBench の**比較可能な68件すべてで zsh 5.9 を上回りました**。処理量が zsh の2倍以上だったのは、Linux で **68件中36件**、Apple M1 で **67件中46件**です。
+### 普段の操作
 
-| zsh 5.9 に勝った件数 / 比較可能な件数 | Linux x86-64（WSL2） | macOS（M1） |
+**ログインシェルの起動から、ファイル名を補完して `echo` の結果が出るまで1.18ミリ秒。** パスを途中まで入力し、Tab で1,000ファイルから1件を選んで実行しました。表は Linux x86-64（WSL2）でキー入力の間に待ち時間を入れずに測った中央値です。動画では操作を追えるように入力を遅くしています。
+
+| 結果が表示されるまでの時間 | Tonari | Bash |
 |---|---:|---:|
-| [ShellBench](https://github.com/shellspec/shellbench) | **68 / 68** | **65 / 67** |
-| [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | **12 / 12** | **8 / 12** |
+| ログインシェルを起動してプロンプトを表示 | **0.500 ms** | 1.100 ms |
+| 起動してパスを補完し、`echo` を実行 | **1.182 ms** | 1.798 ms |
+| ファイル名1万件の共通部分を Tab で補完 | **2.735 ms** | 4.723 ms |
+| PATH 上のコマンド名1万件の共通部分を Tab で補完 | **17.592 ms** | 126.055 ms |
 
-両方の実行順で1.05倍以上なら勝ちとしました。Linux で各ケースの低い方の倍率を取ると、中央値は ShellBench で **3.42倍**、Koala で **2.50倍**でした。
+PATH 上のコマンド名1万件の補完は **Bash の約7.2倍** の速さです。履歴10万件を読み込んだ状態では、`q` の入力から最も古い履歴が候補として表示されるまで **0.221 ms** でした。
 
-別の [shbench](https://github.com/ksh-community/shbench) では ksh93 に **12件中12件で勝ち、8件で2倍以上**。Oils の構文検査では Bash 5.2 に10件すべてで勝ち、倍率の中央値は1.48倍でした。[測定条件・個別の倍率・除外項目](docs/benchmarks.md#linux-final)
+### スクリプトの実行
 
-### 対話操作
+**Tonari プロジェクトのスクリプト試験では、Linux で測った125件すべてで Bash を上回りました。** うち109件は Bash の半分以下の時間で完了しました。グラフは [hyperfine](https://github.com/sharkdp/hyperfine) で別途測った2つの例です。
 
-WSL2 で Linux x86-64 配布用ビルド（musl）と Bash を設定ファイルなしで起動し、結果が疑似端末に届くまでを測りました。各60回の測定を3組行い、各組の中央値のうち中央の値を示します。
-
-| 操作 | Tonari | Bash |
-|---|---:|---:|
-| ログインシェルの起動から初回プロンプトまで | 0.555 ms | 1.157 ms |
-| 最初の1文字を表示 | 0.086 ms | 0.085 ms |
-| 1,000ファイルから Tab で1件を補完 | 0.339 ms | 0.347 ms |
-| Enter で `echo` の結果を表示 | 0.133 ms | 0.134 ms |
-| ↑ で直前のコマンドを表示 | 0.077 ms | 0.078 ms |
-
-1万件から Tab で共通部分を補完すると、ファイル名は **2.76 ms**（Bash 4.68 ms）、PATH 上のコマンド名は **17.75 ms**（Bash 125.78 ms）でした。[各15回の中央値と測定条件](docs/benchmarks.md#editor-input)
-
-### スクリプト実行
-
-UnixBench のシェルスクリプトを WSL2 で8並列実行しました。起動から終了までの中央値です。
-
-| Tonari | dash | ksh93 | Bash | zsh |
-|---:|---:|---:|---:|---:|
-| **9.335 ms** | 10.227 ms | 11.037 ms | 11.670 ms | 19.443 ms |
-
-hyperfine で1,000行のログを集計した中央値は Tonari **1.538 ms**、ksh93 1.607 ms、Bash 5.249 ms でした。[ログと対話操作の測定条件](docs/benchmarks.md#linux-records)
+[![5シェルの実行時間の中央値。Tonari は整数1万個の加算が3.070 ms、1,000行のログ集計が1.531 ms](docs/media/speed.png)](docs/benchmarks.md#preview-five)
 
 <details>
-<summary>以前のプレビュー版のログ集計と UnixBench のグラフ</summary>
+<summary>ループ、ログ集計、関数呼び出し、起動の速さを比較する（20秒）</summary>
 
-[![ログ集計は ksh93 が 1.576 ms、Tonari が 2.077 ms。8並列は Tonari が 9.603 ms、dash が 9.770 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+![Tonari、Bash、zsh、ksh93、dash の実行時間を比較](docs/media/speed.gif)
 
 </details>
 
-[測定値・バージョン・再現手順](docs/benchmarks.md#linux-final) · [その他のベンチマーク](#速度)
+### 公開ベンチマーク
+
+各シェルに対して Tonari が何倍の速さで処理したかを示します。5シェルで共通に実行できた項目ごとに倍率を求め、その中央値を取りました。**1.00倍はほぼ同速です。**
+
+| ベンチマーク | 件数 | 対 Bash | 対 zsh | 対 ksh93 | 対 dash |
+|---|---:|---:|---:|---:|---:|
+| [ShellBench](https://github.com/shellspec/shellbench) | 47 | 3.28倍 | 3.17倍 | 1.34倍 | 1.19倍 |
+| [Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts) | 12 | 1.12倍 | 1.97倍 | 1.02倍 | 1.00倍 |
+| [UnixBench](https://github.com/kdlucas/byte-unixbench) | 4 | 1.23倍 | 1.82倍 | 1.15倍 | 1.00倍 |
+
+ShellBench は毎秒の処理回数、Koala はテキスト処理のパイプライン、UnixBench はシェルスクリプトの1・2・4・8並列実行を測りました。ほかのシェルが速い処理もあります。例えば `cut` の出力を30回取り込む処理は、ksh93 が19.52 ms、Tonari が22.81 ms でした。
+
+[Linux の測定結果・バージョン・再現手順](docs/benchmarks.md#preview-five) · [macOS の測定結果](#速度)
 
 ## fish 風の補完と履歴検索
 

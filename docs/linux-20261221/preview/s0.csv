@@ -1,0 +1,25 @@
+case,order,tonari,bash,zsh,ksh93,dash
+assign.sh: positional params,forward,6227880,545822,526544,1252484,2226386
+assign.sh: positional params,reverse,5824919,520026,519220,1199944,2161477
+cmp.sh: [[ ]],excluded,,,,,
+eval.sh: direct assign,forward,1911406,361890,113075,791184,1726549
+eval.sh: direct assign,reverse,1910178,356273,111974,803317,1734411
+null.sh: blank,excluded,,,,,
+output.sh: echo,forward,1492088,405425,409367,1235536,982926
+output.sh: echo,reverse,1535422,406942,411638,1240561,1019291
+stringop2.sh: substr 1 echo | cut,forward,981,681,637,1037,826
+stringop2.sh: substr 1 echo | cut,reverse,989,690,632,1041,817
+stringop2.sh: substr 2 cut here doc,forward,1049,763,961,1308,1280
+stringop2.sh: substr 2 cut here doc,reverse,1120,830,1006,1376,1286
+stringop3.sh: str remove ^ shortest cut here doc,forward,1047,722,919,1313,1319
+stringop3.sh: str remove ^ shortest cut here doc,reverse,1121,814,1023,1375,1309
+stringop3.sh: str remove ^ longest cut here str,excluded,,,,,
+stringop3.sh: str remove $ longest builtin,forward,4553959,488302,782478,802715,2236689
+stringop3.sh: str remove $ longest builtin,reverse,4677585,485907,785565,820510,2285521
+stringop4.sh: str subst one echo | sed,forward,889,665,650,879,763
+stringop4.sh: str subst one echo | sed,reverse,891,670,648,891,776
+stringop4.sh: str subst all sed here doc,forward,935,750,862,1069,1067
+stringop4.sh: str subst all sed here doc,reverse,938,753,861,1071,1067
+stringop4.sh: str subst front sed here str,excluded,,,,,
+subshell.sh: no subshell,forward,6505990,723888,680956,1537932,2912351
+subshell.sh: no subshell,reverse,6411452,720044,679387,1508498,2892015

@@ -1,0 +1,25 @@
+case,order,tonari,bash,zsh,ksh93,dash
+assign.sh: variable,forward,6321319,804811,1787709,1477846,2960294
+assign.sh: variable,reverse,5958505,756496,1811602,1463352,2772612
+cmp.sh: case,forward,6760378,776028,594079,1595490,2846046
+cmp.sh: case,reverse,6763162,755167,589860,1570919,2871532
+eval.sh: eval assign,forward,1190655,199167,94734,533613,1036789
+eval.sh: eval assign,reverse,1231029,194600,95919,523277,1045803
+null.sh: assign variable,forward,6383131,805338,1701890,989337,1502052
+null.sh: assign variable,reverse,5981977,767602,1562838,1438003,2813314
+output.sh: printf,forward,1287800,391424,406035,961509,989472
+output.sh: printf,reverse,1337012,407185,416031,945851,978630
+stringop2.sh: substr 1 cut here doc,forward,1049,719,913,1314,1296
+stringop2.sh: substr 1 cut here doc,reverse,1252,950,1150,1524,1528
+stringop2.sh: substr 2 cut here str,excluded,,,,,
+stringop3.sh: str remove ^ shortest cut here str,excluded,,,,,
+stringop3.sh: str remove $ shortest builtin,forward,4350193,502153,719638,746470,2374390
+stringop3.sh: str remove $ shortest builtin,reverse,4289204,512062,718971,761512,2334795
+stringop3.sh: str remove $ longest echo | cut,forward,1051,740,701,1109,939
+stringop3.sh: str remove $ longest echo | cut,reverse,968,815,777,1191,983
+stringop4.sh: str subst one sed here doc,forward,842,736,856,1064,1057
+stringop4.sh: str subst one sed here doc,reverse,924,736,853,1065,1056
+stringop4.sh: str subst all sed here str,excluded,,,,,
+stringop4.sh: str subst back builtin,excluded,,,,,
+subshell.sh: brace,forward,3763698,726387,551785,1531309,2909396
+subshell.sh: brace,reverse,3613018,707449,537078,1504050,2808356

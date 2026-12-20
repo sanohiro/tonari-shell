@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-12-21 · Five-shell comparisons / 5シェルの比較
+
+A two-shell pass count cannot be reused for a five-shell table. Bash and
+zsh can both run a local declaration that fails in ksh93, and dash
+rejects here strings. Run each ShellBench witness once in every shell,
+using `command -v foo` only for the function check outside timing. Keep
+the same successful cases across all columns. A median speed ratio of
+one can still hide differences in individual pipelines. Publish per-case
+measurements alongside the summary. [Inputs, commands and results](benchmarks.md#preview-five)
+
+2シェルの比較件数を5シェルの表に流用できない。例えば ksh93 では
+`local`、dash ではヒアストリングを使う項目が失敗した。ShellBench の
+計時前に各ケースを全シェルで1回ずつ確認し、関数の有無だけは
+`command -v foo` で調べる。全列の対象をそろえ、中央値だけでは見えない
+パイプラインごとの違いを[実測と再現手順](benchmarks.md#preview-five)に残した。
+
 ## 2026-12-21 · Queued input and exported values / 連続入力と環境変数
 
 A PTY can return the typed command before its output. End the argument

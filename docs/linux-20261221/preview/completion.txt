@@ -1,0 +1,11 @@
+shell | case | samples | median / p95 (ms unless labeled bytes)
+/tmp/k4/pkg/shell-current/tonari | recent hint | 195 | 0.104 / 0.144
+/tmp/k4/pkg/shell-current/tonari | no hint | 165 | 0.093 / 0.217
+/tmp/k4/pkg/shell-current/tonari | oldest hint: typed key | 15 | 0.078 / 0.252
+/tmp/k4/pkg/shell-current/tonari | oldest hint: visible suggestion | 15 | 0.221 / 0.259
+/tmp/k4/pkg/shell-current/tonari | files | 15 | 2.735 / 3.122
+/tmp/k4/pkg/shell-current/tonari | complete -f | 15 | 2.750 / 2.825
+/tmp/k4/pkg/shell-current/tonari | PATH | 15 | 17.592 / 18.056
+/usr/bin/bash | files | 15 | 4.723 / 4.950
+/usr/bin/bash | complete -f | 15 | 5.852 / 6.199
+/usr/bin/bash | PATH | 15 | 126.055 / 133.662

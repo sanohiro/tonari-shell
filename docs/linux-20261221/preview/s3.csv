@@ -1,0 +1,24 @@
+case,order,tonari,bash,zsh,ksh93,dash
+assign.sh: local var (typeset),excluded,,,,,
+count.sh: typeset -i,excluded,,,,,
+func.sh: no func,forward,6565922,730754,646759,1466954,2828704
+func.sh: no func,reverse,6167431,701779,648479,1405532,2806310
+null.sh: undefined variable,forward,1801978,604014,603558,1240205,2879678
+null.sh: undefined variable,reverse,1813181,598107,600661,1213482,2867297
+stringop1.sh: string length,forward,5370433,643044,1222170,1155705,2326651
+stringop1.sh: string length,reverse,5548647,618759,1220348,1138043,2292410
+stringop2.sh: substr 2 builtin,excluded,,,,,
+stringop3.sh: str remove ^ shortest builtin,forward,4450974,477824,676453,802370,1179627
+stringop3.sh: str remove ^ shortest builtin,reverse,4131362,459729,678545,423235,2060366
+stringop3.sh: str remove ^ longest echo | cut,forward,911,650,732,1113,812
+stringop3.sh: str remove ^ longest echo | cut,reverse,981,698,646,1047,827
+stringop3.sh: str remove $ shortest cut here doc,forward,1059,786,982,1300,1294
+stringop3.sh: str remove $ shortest cut here doc,reverse,1040,769,960,1305,1291
+stringop3.sh: str remove $ longest cut here str,excluded,,,,,
+stringop4.sh: str subst all builtin,excluded,,,,,
+stringop4.sh: str subst front echo | sed,forward,731,559,536,774,645
+stringop4.sh: str subst front echo | sed,reverse,723,545,517,768,642
+stringop4.sh: str subst back here doc,forward,758,594,720,854,822
+stringop4.sh: str subst back here doc,reverse,751,599,725,901,873
+subshell.sh: command subs,forward,2068069,2434,2350,176448,3614
+subshell.sh: command subs,reverse,2086378,2547,2523,187799,3657
