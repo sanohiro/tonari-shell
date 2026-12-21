@@ -486,7 +486,13 @@ pub(super) fn eval_builtin(
                 _ => None,
             };
             if matches!(builtin, Builtin::Read) {
-                session.read(args, here, last_status, cmd.read_redirect_word)
+                session.read(
+                    args,
+                    here,
+                    last_status,
+                    cmd.read_redirect_word,
+                    cmd.line_sizes.as_deref_mut(),
+                )
             } else {
                 crate::session::mapfile::run(session, &cmd.words[0], args, last_status, here)
             }

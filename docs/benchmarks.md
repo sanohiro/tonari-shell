@@ -1,5 +1,1091 @@
 # Startup and execution / 起動と実行性能
 
+<a id="preview-memory"></a>
+## 2026-12-21 · Linux memory for the 1.0.0 preview / 1.0.0 プレビューの Linux メモリ測定
+
+Use the [e20c920 CI build](https://github.com/sanohiro/tonari-shell/actions/runs/50695968321)
+for memory. Its runtime source matches the [speed preview](#preview-five).
+The independently trained x86-64 static musl PIE is 3,000,600 bytes
+and reports 0.2.9. The preview label denotes the planned 1.0.0 release.
+WSL2, Linux 6.18.58.1, Ryzen 9 5950X, CPU 4, Python 3.14.6,
+GNU Bash 5.2.37 and Debian bash-completion 2.16.0-7.
+
+[All checkpoint medians](linux-20261221/memory.csv) include two blocks
+of 15 fresh PTYs per shell. Alternate shell order each round and reverse
+the starting shell for the second block. The README uses the first block.
+Each cell below is PSS / RSS in KiB from the shell PID's
+`/proc/PID/smaps_rollup`. PSS divides shared pages among processes
+mapping them. RSS includes their full size. Other running processes
+can affect PSS. Compare within a block. The earlier [macOS physical
+footprint](#idle-memory-20261216) uses a different accounting method.
+
+| Checkpoint | Tonari | Bash | Tonari repeat | Bash repeat |
+|---|---:|---:|---:|---:|
+| 50,000 saved commands at prompt | 3936 / 3948 | 8222 / 9508 | 3936 / 3948 | 8191 / 9508 |
+| After history 3 | 8012 / 8024 | 8222 / 9508 | 8012 / 8024 | 8191 / 9508 |
+| Empty editor | 2828 / 2840 | 2363 / 3680 | 2828 / 2840 | 2382 / 3740 |
+| Idle after three lists | 4552 / 4564 | 3512 / 4852 | 4528 / 4540 | 3516 / 4820 |
+
+The empty-editor fixture imports an empty file and registers one
+completion. The native-history fixture writes the same 50,000 commands
+in each shell's format and waits 100 ms after the prompt. Check the
+actual history numbers and text twice, then verify clearing. The picker
+fixture uses 20,000 numbered files plus a sentinel. Bash pages the
+matches and Tonari also opens its filter. Dismiss each list and verify
+the argument `files/item-Z` on Enter. Measure idle 100 ms after the
+third dismissal. A preliminary run on 22e2b7e exposed a driver timeout
+from reading a previous prompt. The corrected driver completed both orders.
+
+For the 25 noninteractive cases, five rotations per shell verify the
+answer after each of two executions in one process. After the first
+execution Tonari had lower median RSS in 25/25 and lower PSS in 5/25.
+The 25 cases include an idle control. This set is separate from the
+125 speed comparisons.
+
+Use a private environment with empty /etc/profile, /etc/inputrc and
+/etc/bash.bashrc. The driver supplies temporary homes and INPUTRC=/dev/null
+for PTY cases. Run the interactive commands again with the two shell paths
+reversed. T is the absolute path to the downloaded executable.
+
+```sh
+driver=tools/bench_shell_memory.py
+taskset -c 4 python3 "$driver" "$T" /bin/bash --runs 15 --pty --only empty-editor
+taskset -c 4 python3 "$driver" "$T" /bin/bash --runs 15 --saved-history
+taskset -c 4 python3 "$driver" "$T" /bin/bash --runs 15 --picker 20000
+taskset -c 4 python3 "$driver" "$T" /bin/bash --runs 5 --bash-completion /usr/share/bash-completion/bash_completion
+```
+
+Linux ではシェル本体の PSS / RSS（KiB）を同時に記録した。共有ページを
+按分する PSS は他プロセスの影響を受ける。macOS の物理フットプリントとは
+計算方法が異なる。シェルを交互に起動して各15回測り、先に実行するシェルを
+入れ替えて再測定した。README は最初の組の中央値。履歴は同じ5万件を
+各シェルの形式で保存し、プロンプト表示の100 ms 後と履歴表示後を比較した。
+補完は連番の2万件と別名の1件を用意し、Bash は一覧をページ表示、Tonari は
+絞り込みまで行った。3回とも引数を確認し、最後の操作の100 ms 後に測定した。
+別の非対話試験は待機対照を含む25件を各5回測定。初回実行後に Tonari の
+RSS が小さかったのは25件、PSS が小さかったのは5件だった。
+
+<a id="preview-macos"></a>
+## 2026-12-21 · Everyday use on Apple M1 / Apple M1 での普段の操作
+
+The README now uses the [Linux preview](#preview-five) workloads on
+macOS 27.2.1 arm64, APFS, Python 3.14.11 and Homebrew Bash 5.3.20.
+Built 4e469e6 locally with nightly-2026-11-20 and the distribution PGO
+recipe. The runtime source matches 22e2b7e. The executable reports
+0.2.9 and links only to libSystem. macOS ran without CPU pinning.
+On this Mac, main (8765e1a6) → PR (4e469e6) grew from 2,248,224 to
+2,248,272 B (+48), with `__TEXT,__text` going from 2,030,564 to 2,036,752 B
+(+6,188). The 0f13909 control was 2,248,272 B. Each build trained separately.
+
+| Median (ms) / 中央値 | Tonari | Bash | Tonari, repeat | Bash, repeat |
+|---|---:|---:|---:|---:|
+| Login to first prompt / 初回プロンプト | 3.223 | 7.994 | 3.310 | 8.132 |
+| Login through Tab to `echo` output / 起動から補完後の出力まで | 3.860 | 79.008 | 3.963 | 79.296 |
+| Tab, 10,000 filenames / ファイル名1万件 | 4.229 | 92.465 | 4.088 | 93.463 |
+| Tab, 10,000 commands on PATH / コマンド名1万件 | 89.078 | 221.047 | 91.152 | 222.999 |
+| Visible hint, 100,000 entries / 履歴10万件からの候補表示 | 0.316 | — | 0.305 | — |
+
+The README uses the first run throughout. The [log for both runs](macos-20261221/preview.txt)
+includes p95 and labels the Tonari builds by commit. In each run, rotate
+0f13909, 4e469e6 and Bash for 12 warmups and 360 fresh PTYs per shell.
+Start at exec with profiles disabled. For each session, add the time
+to the first prompt and the time from the first key to the output of
+`echo files/report-final.csv`, then take the median. Tab selects the
+only match for `files/report-` among 1,000 files. This step alone took
+0.483 ms in Tonari and 70.798 ms in Bash (repeat 0.488 and 70.989 ms).
+
+For the 10,000-name cases, rotate 4e469e6 and Bash for three warmups
+and 15 trials each. Stop at the visible `-0` added by Tab, then check
+the full line after typing `@`. The Tonari history test stops when the
+suffix of `quartz oldest` appears after `q`. The PATH p95 varied from
+95.686 to 279.828 ms for Tonari and 228.660 to 265.703 ms for Bash.
+
+Apple M1 でも Linux と同じ操作を測り、README には初回の測定一式を掲載した。
+macOS では CPU を固定せず、0f13909、4e469e6、Bash の順序を毎回入れ替えた。
+各12回の予熱後、起動ファイルを読まないログインシェルを各360回起動した。起動からプロンプト
+までと最初のキーから出力までを試行ごとに足し、その中央値を取った。
+Bash では所要時間の大半が1,000件から1件を補完する Tab にかかり、再測定でも
+同じ傾向だった。1万件の補完は各3回の予熱後に15回ずつ測り、共通部分の
+表示後に入力行を検証した。履歴は Tonari だけで、読み込み済みの10万件から
+最も古い候補が見えるまでを測った。
+
+Build 0f13909 in a separate checkout with the same command and set
+`BASE` to the absolute path of its executable. Run the following from
+4e469e6. / 別の作業ツリーで 0f13909 も同じ手順でビルドし、実行ファイルの
+絶対パスを `BASE` に設定してから、4e469e6 で実行する。
+
+```sh
+T=$(sh tools/build-release.sh)
+B=/opt/homebrew/bin/bash
+export PYTHONPATH=tools
+tmp=$(mktemp -d)
+sed 's/elapsed = timed_keys(fd, b"\\t@", b"@")/elapsed = timed_keys(fd, b"\\t", suffix)\
+        os.write(fd, b"@")/' tools/bench_completion.py > "$tmp/tab.py"
+for run in 1 2; do
+  python3.14 docs/linux-20261221/queued/daily.py "$BASE" "$T" "$B"
+  python3.14 "$tmp/tab.py" "$T" --bash "$B" --files 10000 --runs 15
+done
+```
+
+<a id="preview-five"></a>
+## 2026-12-21 · 1.0.0 preview on five shells / 5シェルでのプレビュー測定
+
+For the Linux README results, use the x86-64
+[22e2b7e CI binary](https://github.com/sanohiro/tonari-shell/actions/runs/50689697515)
+(2,981,112 B, static musl PIE, .text 2,740,240 B). “1.0.0 preview”
+identifies the upcoming release. This executable reports 0.2.9.
+WSL2, Ryzen 9 5950X, Python 3.14.6, Bash 5.2.37, zsh 5.9, ksh93u+m
+1.0.10 and dash 0.5.12-12. The five-shell sample set differs from the
+[earlier zsh comparison](#linux-final).
+
+### Everyday use / 普段の操作
+
+[Daily PTY results](linux-20261221/preview/ci.daily) use the same
+[360-session sequence](#queued-input) on CPU 4. Start an interactive
+login shell without profiles. Send `e`, then `cho files/report-`,
+Tab, Enter and wait for the output. The reported total is the median
+of paired times. There is no delay for human typing. The single-core
+p95 from first key to output was 1.022 ms vs Bash 0.818 ms.
+[Completion](linux-20261221/preview/completion.txt) measures one Tab
+to the common prefix. With 100,000 saved entries loaded, measure
+`q` to the visible suffix of the oldest entry. Use three warmups and
+15 trials with empty system startup files. Reproduce the Tab probe
+using the change below to the driver, leaving its full redraw check
+outside the timing.
+
+[125 cases](linux-20261221/preview/ci.csv) use the [blocking wait
+driver](#ci-wait) and include repeated inputs across groups. Compare
+the median of nine runs after two warmups. Tonari had lower medians
+than Bash in 125/125, ksh93 in 123/124, zsh in 15/15 and dash in
+14/15. The median of `bash_median_ms / tonari_median_ms` over all
+125 rows was 6.803×. The everyday ranges use the smallest and largest
+Bash/Tonari time ratios for the four tasks on each platform.
+
+125行それぞれで Bash の実行時間の中央値を Tonari の中央値で割ると、
+倍率の中央値は6.803倍でした。普段の操作は各 OS で測った4項目の
+倍率の最小値と最大値を示しています。
+
+With [61 trials](linux-20261221/preview/ci.script), 15 launches
+of /usr/bin/true took 6.853 ms vs dash 6.839. Capturing cut 30 times
+took 22.810 ms vs ksh93 19.522. These comparisons are separate from the
+public suites and [hyperfine](linux-20261221/preview/ci.hf).
+
+| hyperfine 1.19.0, median ms | Tonari | Bash | zsh | ksh93 | dash |
+|---|---:|---:|---:|---:|---:|
+| Sum 0 through 9,999 | 3.070 | 30.604 | 31.036 | 15.276 | 10.547 |
+| Report on 1,000 lines | 1.531 | 5.169 | 22.253 | 1.568 | 11.594 |
+| 1,000 function calls | 0.778 | 3.898 | 16.016 | 2.020 | 1.356 |
+| Launch and exit | 0.302 | 0.748 | 6.597 | 0.741 | 0.469 |
+| Direct cut ×30 | 14.213 | 19.205 | 26.706 | 15.145 | 14.026 |
+
+Use -N, five warmups, 101 runs for launch and 31 for each script,
+zsh -f, LC_ALL=C. Verify stdout, stderr and exit status before timing.
+The report counts 100 server errors and sums 49,500 bytes.
+Hyperfine flagged outliers. In a [driver check under concurrent
+ShellBench load](linux-20261221/preview/concurrent.hf), the log
+result reversed (1.727 vs 1.702 ms for ksh93). Treat it as a close
+result. The GIFs replay real PTY output at a readable pace. The speed
+animation shows the four hyperfine rows above the direct cut test.
+The Starship 1.28.1 Bash integration used a Powerline-style prompt
+in a demo checkout with the same src tree. The no-profile recording
+used a test history and a project directory.
+
+### Public suites / 公開ベンチマーク
+
+The ratios are medians across individual cases, each weighted once.
+Tonari throughput divided by peer throughput for ShellBench, peer
+elapsed time divided by Tonari time otherwise. Calculate the ratio
+before rounding. A value above 1 favors Tonari. These are selected
+upstream workloads. UnixBench reports elapsed times for its shell
+scripts only.
+
+| Suite | Shared cases | vs Bash | vs zsh | vs ksh93 | vs dash |
+|---|---:|---:|---:|---:|---:|
+| ShellBench | 47 | 3.284× | 3.172× | 1.339× | 1.188× |
+| Koala | 12 | 1.120× | 1.965× | 1.020× | 1.003× |
+| UnixBench | 4 | 1.231× | 1.818× | 1.152× | 1.002× |
+
+Of 70 ShellBench cases, 23 could not be compared across all five
+shells. The remaining 47 beat Bash by at least 5% in both orders.
+The controller timed out 22 times across attempts. All 94 orders
+finished after retries. UnixBench with eight workers took 9.562 ms
+for Tonari, 11.483 for Bash, 16.731 for zsh, 10.927 for ksh93 and
+9.772 for dash. The pipeline and completion tables use serial reruns
+after ShellBench finished. The earlier concurrent UnixBench run
+gave 10.751 ms for Tonari and 11.428 for dash with eight workers.
+
+- [ShellBench 4b04d18](https://github.com/shellspec/shellbench/tree/4b04d18ecd170948fcbb52a130c708fd3e08e1af).
+  Check the result, exit status and diagnostics in all five shells.
+  The witness tests for foo with `command -v` after one iteration.
+  Time the original sample body with the upstream controller using
+  one second each of warmup and measurement per shell. Use the lower
+  throughput ratio from forward and reverse orders. Split the ordered
+  cases by index modulo five. Shards ran concurrently on disjoint CPU
+  pairs. [Exclusions and retries](linux-20261221/preview/controllers.txt).
+  A controller can miss a readiness signal. Retry unfinished samples,
+  retaining every completed order. Throughput CSVs
+  [0](linux-20261221/preview/s0.csv), [1](linux-20261221/preview/s1.csv),
+  [2](linux-20261221/preview/s2.csv), [3](linux-20261221/preview/s3.csv),
+  [4](linux-20261221/preview/s4.csv).
+- [Koala 268b8de](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts).
+  Run six unmodified scripts on README.md and docs/benchmarks.md from
+  1e1dbcf. Require successful exit, empty stderr and byte-identical,
+  nonempty stdout against Bash on every run. LC_ALL=C.
+- [UnixBench 357c271](https://github.com/kdlucas/byte-unixbench/tree/357c27188a54d3963bc4372dc7bf5c545e89e0fd).
+  The selected shell runs multi.sh and replaces /bin/sh in the worker
+  invocation. The unmodified tst.sh sorts, formats, filters and removes
+  files. Check driver status and diagnostics. Worker output is discarded.
+  LC_ALL=en_US.UTF-8. Both pipeline suites rotate the five shells after
+  each round with five warmups, 15 timed rounds and blocking waits.
+  [Individual times](linux-20261221/preview/pipes.csv).
+
+Run from the repository root. Set BASE to the [0f13909 CI binary](https://github.com/sanohiro/tonari-shell/actions/runs/50686699703),
+T to the 22e2b7e CI binary and K to ksh93. Use absolute paths for
+those binaries and the three upstream checkouts. The PTY test used an isolated environment
+with /etc/profile, /etc/inputrc and /etc/bash.bashrc empty.
+
+```sh
+export PYTHONPATH=tools
+p=docs/linux-20261221/preview
+taskset -c 4 python3 docs/linux-20261221/queued/daily.py "$BASE" "$T" /bin/bash
+tmp=$(mktemp -d)
+sed 's/elapsed = timed_keys(fd, b"\\t@", b"@")/elapsed = timed_keys(fd, b"\\t", suffix)\n        os.write(fd, b"@")/' tools/bench_completion.py > "$tmp/tab.py"
+taskset -c 4 python3 "$tmp/tab.py" "$T" --bash /bin/bash --files 10000 --runs 15
+taskset -c 4 python3 "$p/scripts.py" "$T" "$K"
+for n in 0 1 2 3 4; do
+  taskset -c "$((12+4*n)),$((14+4*n))" python3 "$p/shells.py" "$SB" "$T" "$K" "$n" > "$tmp/s$n.csv" &
+done
+wait
+timeout 240 taskset -c 4-11 python3 "$p/pipelines.py" "$KOALA/oneliners/scripts" "$UB" "$T" "$K" > "$tmp/pipes.csv"
+python3 "$p/ratios.py"
+```
+
+If a shard stops, pass `--resume "$tmp/s$n.csv"` on the same command,
+write to a separate file and append only the new data rows. The last
+command above checks the committed CSVs.
+
+README の Linux の数値は配布用 CI バイナリで測定した。対話は
+入力を意図的に遅らせず、端末に結果が届くまでを測る。GIF は同じ実行
+ファイルの端末出力を読みやすい速さで再生した。履歴は読み込み済み。
+自前の125件にはグループ間で重複がある。動画の数値は別に測った
+hyperfine の中央値。負荷によってログ集計では ksh93 と順位が入れ替わった。
+公開ベンチは5シェル共通で実行できた項目にそろえ、項目ごとの倍率の中央値を
+示す。ShellBench は70件のうち全シェルで比較できた47件で両順の低い倍率を採用。Koala は各回の出力を Bash と
+照合した。UnixBench はシェルスクリプトの起動から終了までを測り、各
+ワーカーの出力は破棄される。上記の手順で再現できる。
+
+<a id="queued-input"></a>
+## 2026-12-21 · Replacing a draft and launching utilities / 入力の置換と外部コマンド
+
+Same WSL2 host as [the CI run](#ci-wait). BASE is 0f13909 CI.
+Local 02fc7c1, fresh `sh tools/build-release.sh` static PIE, 2,991,896 B
+(.text 2,750,510 B). These are independently trained builds. CPU 4,
+rotating order. A foreground response ends at the command's output.
+The original warm probe could match the typed command. Repeat all shells
+with `echo warmNNN''`, which keeps the same argument and makes the
+output marker unique. This supersedes earlier warm echo results.
+
+| Median µs | BASE | Tonari | Bash 5.2 |
+|---|---:|---:|---:|
+| Running shell, Ctrl-U + echo + Enter | 189.5 | 143.0 | 213.3 |
+| Fresh, first key | 92.9 | 86.7 | 86.2 |
+| Tab, 1,000 files | 351.7 | 347.0 | 359.6 |
+| Enter after Tab | 148.7 | 142.5 | 138.5 |
+| Up | 79.3 | 78.7 | 78.4 |
+| First key to output | 718.3 | 693.7 | 734.8 |
+| Start to output | 1349.6 | 1255.3 | 1918.3 |
+
+[Warm](linux-20261221/queued/final.keys) is the median of three
+120-cycle medians. Other rows use 360 fresh PTYs with 12 warmups.
+[CPU 4](linux-20261221/queued/daily4) p95 first key to output was
+1,094.5 / 1,071.4 / 885.3 µs. On [CPUs 4–7](linux-20261221/queued/daily47)
+it was 975.1 / 898.4 / 942.1 µs. Individual keys remain close.
+`Keys::pending_text` checks one byte. `editor::line` keeps normal
+decoding and combines the final frame with `Terminal::submit`.
+The Tab search and history recall paths are unchanged.
+
+[61 launches per row](linux-20261221/queued/final.script), two warmups,
+blocking driver from [the previous comparison](#ci-wait), ms.
+
+| Case | BASE | Tonari | Bash | ksh93 | dash |
+|---|---:|---:|---:|---:|---:|
+| /usr/bin/true ×15 | 7.252 | 7.040 | 9.765 | 7.840 | 7.022 |
+| /usr/bin/true ×20 | 9.251 | 9.024 | 12.263 | 9.832 | — |
+| Captured cut ×30 | 24.664 | 23.251 | 33.364 | 20.125 | — |
+
+Most of the difference between CI and local builds also appeared in
+a local editor-only build. With the same previous training data and
+PATH=/usr/bin:/bin, 65 trials of loops/cut gave 20.943 → 20.871 ms
+after preparing the environment entry in the parent. Keep the removed
+child allocation. Preserve [the utility's parent](#here-capture).
+On this machine `strace -ff` on `var=$(cut -c3-5 <<< string)` showed
+eight reads of /proc/self/maps including EOF. Reserving 4096 bytes
+in `main_stack_bounds` reduced this to two. The read still grows as
+needed. A short-field loop for read (1.638 vs 1.633 ms log report)
+and inline argv for commands without operands (6.865 vs 6.841 ms for
+15 launches) did not consistently beat the editor-only control.
+Discarded both. The trials reused the earlier PGO profile, discarding
+incompatible counters.
+
+[Environment results](linux-20261221/queued/equal), 11 rotating
+samples after two warmups. With 2,000 exports, one equal reassignment
+and 80 prefixed launches, BASE took 81.862 ms, Tonari 65.122,
+Bash 1357.368, ksh93 82.189 and dash 64.142. At 500 and 1,000
+exports the BASE and Tonari pairs were 47.605 → 44.362 and
+58.415 → 50.966. At 2,000 exports and 40 launches the pair was
+43.511 → 35.232. `Environment::prepare` reuses the verified snapshot
+and `overlay` can avoid sorting all exported bindings at each launch.
+Changing the value instead gave 65.066 → 64.521 ms. The [hyperfine repeat](linux-20261221/queued/hyperfine)
+used the CI section's settings and reported outliers. The log median
+was 1.503 ms vs 1.585 for ksh93. For 30 direct cut calls dash took
+14.143 vs Tonari 14.436 ms. Run from the repository root with absolute executable paths.
+
+```sh
+export PYTHONPATH=tools
+d=docs/linux-20261221
+taskset -c 4 python3 "$d/interactive.py" "$BASE" "$T" /bin/bash
+taskset -c 4 python3 "$d/queued/daily.py" "$BASE" "$T" /bin/bash
+taskset -c 4 python3 "$d/queued/envcheck.py" "$BASE" "$T" /bin/bash /bin/dash "$KSH"
+```
+
+[Nine-trial repeat](linux-20261221/queued/matrix.csv) of the blocking
+driver below, same cases and environment. Tonari led Bash in 125/125
+(median ratio 6.70×, 109 at least 2×), ksh93 in 123/124 and zsh in
+15/15. The dash external result reversed at nine runs (6.869 vs
+6.887 ms). Treat that comparison as parity. [Glyph repeat](linux-20261221/queued/glyph)
+with the same 15-sample settings as CI still shows slower medians
+when a command becomes valid or a variable starts.
+
+The first background invocation of the shell suite inherited ignored
+SIGINT and SIGQUIT from GNU Bash 5.2.37. Both reference and tested
+shells failed signal cases. Rerunning in the foreground with Bash 5.3.20
+as reference passed 982 tests with 10 skips. The Rust suite passed 163.
+
+従来の Ctrl-U 試験は入力の表示でも終了できたため、引数の末尾に空の
+引用符を追加して出力まで測り直した。起動済みシェルで約25%短縮。
+最初の文字から出力までは中央値で Bash より速い。CPU 4 に固定した場合は
+遅い側の5%で Bash が速い。外部コマンド反復は dash とほぼ同じで、
+cut の出力取り込みは ksh93 が速い。ビルド間の差には学習条件も影響する。
+同じ値の再代入後は、検証した環境を再利用して接頭代入のたびに全項目を
+並べ直す処理を省いた。シェル試験はバックグラウンド実行でシグナル無視を
+継承したため、前面で全件再実行した。
+
+<a id="ci-wait"></a>
+## 2026-12-21 · CI executable and process waits / CI 版と終了待ち
+
+[0f13909 Linux CI](https://github.com/sanohiro/tonari-shell/actions/runs/50686699703)
+static PIE (2,991,800 B, .text 2,750,942 B), WSL2 Ryzen 9 5950X,
+CPU 4, Python 3.14.6. Use 43686e1 CI for BASE. Alternate shells after two
+warmups, nine measured runs. Check stdout, stderr and status. Lower median
+counts as a win. Relative speed is the median of peer/Tonari times.
+The 125 cases include repeated inputs across groups.
+
+| Peer | With timeout | Blocking wait | ≥2× blocking | Median ratio blocking |
+|---|---:|---:|---:|---:|
+| Bash 5.2.37 | 122/125 | 125/125 | 106 | 6.63× |
+| ksh93u+m 1.0.10 | 123/124 | 123/124 | 81 | 2.36× |
+| zsh 5.9 | 14/15 | 15/15 | 12 | 3.99× |
+| dash | 12/15 | 14/15 | 7 | 1.79× |
+
+[Original driver](linux-20261221/ci/matrix.csv) ·
+[Blocking wait](linux-20261221/ci/syncfull.csv) ·
+[61-run repeats](linux-20261221/ci/recheck.csv) ·
+[61-run controls](linux-20261221/ci/sync.csv)
+
+```sh
+driver=docs/x64-20261218/run.py
+temp=$(mktemp -d)
+sed 's/, timeout=10)/)/' "$driver" > "$temp/blocking.py"
+for file in "$driver" "$temp/blocking.py"; do
+  PYTHONPATH=tools timeout 600 taskset -c 4 python3 "$file" "$BASE" "$T" "$K" --runs 9
+done
+```
+
+The two capture cases run the same `x=$(pwd); echo "$x"`. Over 61 trials,
+portable/capture went from 1.609 to 0.562 ms for Tonari and 1.227 to
+1.274 ms for Bash. For development/repo (two Git calls), medians went
+from 3.766 to 2.751 and 3.289 to 3.342 ms respectively. In a separate
+61-run check, wrapping Python's time.sleep to count calls while forwarding
+the original delay found [59 and 56 one-ms sleeps for Tonari versus 0
+and 3 for Bash](linux-20261221/ci/waits.txt). Use the blocking figures
+for these launch comparisons. The remaining losses are loops/cut vs ksh93
+and portable/external vs dash.
+
+[Fresh PTYs](linux-20261221/ci/daily4.txt) and
+[CPUs 4–7](linux-20261221/ci/daily4-7.txt) use the preview interaction for
+360 sessions after 12 warmups per shell. Measure elapsed time from writing
+e to the echo output including the middle packet. Add each exec-to-prompt
+interval before taking the median. No typing delays. CI medians in ms,
+Tonari vs Bash, were 1.252 vs 1.822 including startup and 0.677 vs 0.697
+after the prompt. The latter p95 was 1.024 vs 0.814.
+[10k Tab](linux-20261221/ci/single.txt) and [glyphs](linux-20261221/ci/glyph.txt)
+repeat the tests above without BASE. For suggestions use
+`tools/bench_inline_completion.py --runs 31 --files 1000` with
+[empty history](linux-20261221/ci/inline.txt) and
+[--saved](linux-20261221/ci/inline--saved.txt).
+[Startup](linux-20261221/ci/start.txt) used `tools/bench_startup.py` with 31 trials.
+
+[Hyperfine](linux-20261221/ci/scripts.res.txt) and
+[reverse order](linux-20261221/ci/rev.res.txt) used -N, five warmups,
+101 launches for `-c :` and 31 for scripts, empty HOME, LC_ALL=C,
+PATH=/usr/bin:/bin and zsh -f. Check results before timing. Run the
+preview log report, sum 0 through 9999 in a while loop using test and
+arithmetic expansion, increment 1000 times through a function, or
+run `cut -d: -f2 data` on foo:bar 30 times. The latter differs from
+loops/cut which captures output. Hyperfine flagged outliers.
+
+上表は結果と終了状態を照合したスクリプト比較。重複を含む各ケースを
+2回予備実行後に9回測定し、中央値が小さい方を勝ちとした。終了待ちに
+タイムアウトを指定すると一部の短い処理で Python 側の待ちが加算された。
+全シェルで通常の終了待ちに変えて全件を再実行すると、Bash に負けた
+3件の順位が逆転。ksh93 には cut の出力取り込み、dash には外部コマンド
+反復で負けた。対話は各360回。起動込みでは速く、起動後の入力から出力までの
+遅い側の5%では Bash が優位だった。hyperfine は両順で計測し外れ値警告あり。
+
+<a id="editor-input"></a>
+## 2026-12-21 · Input and completion / 入力と補完
+
+Ryzen 9 5950X, WSL2 Linux x86-64, CPU 4 unless specified, Bash 5.2.37,
+fish 4.0.2. The two local static PIEs used `sh tools/build-release.sh`
+with independent PGO training. 43686e1 → bc62cdb, 3,002,104 → 3,012,920
+bytes, .text 2,761,490 → 2,771,549. No native macOS run.
+
+Repeat the [previous preview](#linux-redraw) and its Tab-only control.
+The previous README gave the median of three blocks of 60 fresh PTYs for each
+action. In µs, Tonari / Bash were 555 / 1157 for login, 86 / 85 for the
+first character, 339 / 347 for Tab, 133 / 134 for Enter and 77 / 78 for
+Up. The few µs separating individual keys varied across runs. Tab p95
+reached 640 µs vs 424 for Bash in block 2.
+[Block 1](linux-20261221/preview1.csv) ·
+[Block 2](linux-20261221/preview2.csv) ·
+[Block 3](linux-20261221/preview3.csv) ·
+[10,000 matches](linux-20261221/single.txt)
+
+For the [interleaved check](linux-20261221/check.txt), use six warmups
+and 120 fresh PTYs per block. Also measure 120 cycles after five warmups
+inside one shell per block. Send e, Ctrl-U plus a distinct echo command
+and Enter, then Up and Enter. Verify both outputs. Range of three block
+medians in µs. Sum Tab and Enter from the same session before taking
+the median.
+
+| Action | 43686e1 | bc62cdb | Bash |
+|---|---:|---:|---:|
+| First key | 87.7–88.2 | 85.5–85.7 | 82.3–83.7 |
+| Tab | 346.2–351.7 | 337.8–338.6 | 344.3–350.3 |
+| Enter | 140.9–142.4 | 133.8–134.8 | 133.6–134.0 |
+| Up | 76.1–76.9 | 75.5–76.0 | 75.6–76.0 |
+| Paired Tab + Enter | 493.7–495.9 | 471.4–475.6 | 479.7–490.4 |
+| Warm key | 80.5–169.1 | 71.3–74.5 | 71.9–74.7 |
+| Warm Ctrl-U + command | 218.7–242.0 | 180.3–188.0 | 142.9–149.1 |
+| Warm Up | 78.1–78.9 | 73.6–87.8 | 74.6–77.9 |
+
+[CPUs 4–7](linux-20261221/fmulti.txt) also favored Tonari for paired
+Tab and Enter in all three blocks. Bash led on Enter and Up separately.
+[Individual glyphs](linux-20261221/glyph.txt) include argv checks.
+Tonari led Bash on quoted ASCII, variable start, a Japanese character
+and consecutive quoted keys. Bash led on plain ASCII and when a function
+name became valid. The glyph test overlapped a build on CPUs 14–23.
+
+```sh
+PYTHONPATH=tools taskset -c 4 python3 docs/linux-20261221/interactive.py "$BASE" "$T" /bin/bash
+taskset -c 4 python3 tools/bench_key_paint.py "$T" --previous "$BASE" --bash /bin/bash --fish /usr/bin/fish --runs 15 --case ASCII --case 'Japanese commit' --case 'command becomes valid' --case consecutive --case 'variable start'
+```
+
+- `Highlight::can_append` avoids a lexical scan for an initial simple word.
+  `Highlight::verify` skips unrelated operand polls. `update_paths` compares
+  displayed underlines, keeping metadata checks. In a fresh PTY with an
+  existing file named file, type cat followed by 1, 2, 4 or 8 copies of
+  `file `. After 10 ms of quiet, send x, y, DEL, y six times, draining
+  to the same idle boundary after each key. The first x took 52, 71, 109
+  or 185 output bytes before and one after. All 24 redundant full frames
+  disappeared. [Data](linux-20261221/fpath.txt) include median time to
+  first output in µs, the first four byte counts, total carriage returns
+  and whether the initial underline appeared. No uniform latency gain.
+- `Keys::append_burst` defers the 4 KiB buffer until a second literal byte.
+  `Bindings::lookup` uses a generated CSI table and keeps custom bindings.
+  `EditorState::render_frame` can append a new history suggestion. Linux
+  yields before speculative work for a prefix without a cached hint.
+  `inline::suffix` skips parsing an obvious empty trailing word. The
+  [directory and command scans](#linux-redraw) still check matches.
+- Trials with reused PGO (incompatible counters discarded) progressed
+  from paint changes (3,004,952 bytes, Enter 131–132 µs) through key
+  decoding (3,004,248), empty suffix and yield (3,004,856), incremental
+  hints and a worker yield (3,004,824) to a cancellable 1 ms wait before
+  speculative command coloring with a visible hint (3,004,152). The last
+  step reduced warm key medians from 143–165 to 73–74 µs vs Bash 72.
+  The wait is after the hint. The final build retains the prefix yield
+  and avoids an additional yield in the history worker. Painting the
+  first byte separately (3,012,952 bytes) saved under 1 µs but increased
+  paired time in two of three blocks. Keep burst coalescing.
+
+同じ WSL2 上で配布用の静的 PIE を個別に学習。以前の README は60回ずつ3組の
+中央値の中央の値。表は旧版・新版・Bash を順に入れ替えて各120回測った
+3組の中央値の範囲で、単位は µs。Tab と Enter は同じ試行の所要時間を
+足してから集計した。CPU 4 と CPU 4–7 の計6組すべてで、この合計は
+Bash より短かった。初文字や Enter 単独は条件で順位が変わり、同じシェルで
+Ctrl-U と別コマンドをまとめて送る試験ではまだ Bash が速い。
+
+パスの存在確認を維持し、下線の範囲が変わらない場合の再描画を省いた。
+矢印キーの表引き、空の補完語の解析省略、履歴候補の差分表示も採用。
+候補を表示済みのコマンド名は外部探索の前に最大 1 ms だけ次のキーを待つ。
+連続入力時の初文字の中央値は 143–165 から 73–74 µs に短縮した。
+先頭1バイトだけを分離する試作は改善が 1 µs 未満で、一連の操作が
+3組中2組で遅くなったため見送った。Mac 実機は未計測。
+
+<a id="linux-redraw"></a>
+## 2026-12-20 · First frame and Tab / 初回描画と Tab
+
+WSL2 x86-64, Ryzen 9 5950X, CPU 4, Bash 5.2.37. Local static PIE
+`76e4cb4` → `1e8a6e8`, 2,988,472 → 3,002,104 bytes, .text 2,747,979 →
+2,761,490 bytes. Both used `sh tools/build-release.sh` with separate PGO
+training. Repeat the [preview command](#linux-records) three times.
+README uses the median of the three 60-session medians for each action.
+[Run 1](linux-20261220/1e8a6e8/preview1.csv) ·
+[Run 2](linux-20261220/1e8a6e8/preview2.csv) ·
+[Run 3](linux-20261220/1e8a6e8/preview3.csv)
+
+| PTY action (ms) | Tonari | Bash | Tonari p95 range | Bash p95 range |
+|---|---:|---:|---:|---:|
+| Login | 0.557 | 1.160 | 0.594–0.625 | 1.232–1.299 |
+| First key | 0.087 | 0.087 | 0.099–0.907 | 0.104–0.109 |
+| Tab, unique file | 0.348 | 0.350 | 0.453–0.633 | 0.463–0.486 |
+| Enter to echo | 0.135 | 0.135 | 0.156–0.413 | 0.156–0.168 |
+| Up | 0.078 | 0.078 | 0.104–0.111 | 0.096–0.111 |
+
+Rotate the two builds and Bash through `bench_preview.interact`, six warmups
+then 120 fresh PTYs per shell per block. Range of three block medians in µs.
+Tab plus Enter sums paired times before taking the median.
+
+| Action | Before | After | Bash |
+|---|---:|---:|---:|
+| First key | 90.5–90.6 | 86.7–87.6 | 85.3–87.7 |
+| Tab | 354.4–357.2 | 345.4–351.1 | 347.0–348.2 |
+| Enter | 179.4–181.7 | 136.4–139.5 | 135.7–136.6 |
+| Up | 86.8–87.0 | 77.9–78.5 | 77.1–77.4 |
+| Tab plus Enter | 525.3–531.7 | 487.9–493.4 | 485.2–486.6 |
+
+The earlier [Enter gap](#linux-records) narrowed to a few µs. In a separate
+control on the d0b3395 CI executable (2,978,968 bytes), setting
+`TONARI_SYNTAX_HIGHLIGHT=0` reduced Enter from 176–180 to 144–145 µs.
+A PTY write trace showed a second full frame to color the builtin.
+`Highlight::prime_command` avoids that repaint on full frames. The trial
+with the old profile (2,991,512 bytes, mismatched counts discarded) gave
+137–139 µs with color on. Retain the change. First-key and Enter tails
+still vary. Login uses the same prompt path. Ordinary appended keys retain
+incremental paint and `terminal_read` signal handling.
+
+同じ WSL2 で配布用ビルドを個別に学習。上表は各60回の中央値を3回測った
+中央の値と p95 の範囲。下表は旧版・新版・Bash を各120回ずつ順番を変えて
+測った3組の中央値の範囲。組み込みの色付けによる再描画を省き、Enter と
+履歴の差は数 µs まで縮まった。初文字と Enter の遅い試行にはばらつきが残る。
+
+### Common prefix among 10,000 names / 1万件の共通部分
+
+Use three warmups then 15 rotating fresh PTYs per case. Only the serial
+repeat supplies the README figures. The first run overlapped shell tests.
+Median / p95 in ms, from Tab to the inserted `-0` in `item-00000.dat`
+through `item-09999.dat`. Verify the draft with Ctrl-L after appending
+`@`. This measures the visible prefix. It excludes selection and listing
+the entire directory.
+
+| Prefix | 76e4cb4 | 1e8a6e8 | Bash |
+|---|---:|---:|---:|
+| `: files/item` | 2.766 / 2.837 | 2.799 / 2.891 | 4.735 / 5.034 |
+| `demo files/item` with `complete -f demo` | 2.768 / 2.993 | 2.797 / 3.296 | 5.883 / 6.031 |
+| `item` on PATH | 17.684 / 18.695 | 17.718 / 24.158 | 126.232 / 127.241 |
+
+[First](linux-20261220/1e8a6e8/tab1.txt) ·
+[Serial](linux-20261220/1e8a6e8/tab2.txt) ·
+[Original Tab plus @](linux-20261220/1e8a6e8/typeahead.txt).
+The original harness sends Tab and @ together. `preview::during` can
+display @ while `complete::at` still processes matches. Its 0.147–0.157 ms
+medians measure typeahead. Tab alone reaches the directory scan, including
+executable checks for command names. A cached listing would need to track
+filesystem changes. This advantage over Bash predates the redraw change.
+
+Use empty system profile, inputrc and bash.bashrc. Set BASE and T to the
+two executable paths. This temporary copy changes only the timed marker
+and the timing of the following character.
+
+```sh
+taskset -c 4 python3 tools/bench_completion.py "$BASE" "$T" --bash /bin/bash --files 10000 --runs 15
+tmp=$(mktemp -d)
+sed 's/elapsed = timed_keys(fd, b"\\t@", b"@")/elapsed = timed_keys(fd, b"\\t", suffix)\n        os.write(fd, b"@")/' tools/bench_completion.py > "$tmp/solo.py"
+PYTHONPATH=tools taskset -c 4 python3 "$tmp/solo.py" "$BASE" "$T" --bash /bin/bash --files 10000 --runs 15
+```
+
+従来の試験は Tab と @ を同時に送り、探索中でも表示できる @ までを測る。
+今回は Tab だけを送り、1万件に共通する `-0` が表示されてから @ を追加し、
+Ctrl-L で行全体を照合した。候補一覧の全件表示や選択は含まない。予備3回、
+本測定15回の中央値 / p95。初回はシェル試験と並行したので、README には
+単独実行の値を使った。大規模補完の優位は描画変更前からある。Mac は未再測定。
+
+<a id="linux-final"></a>
+## 2026-12-20 · Release candidate measurements / 最終候補の再測定
+
+The static PIE at `76e4cb4` includes the [read and pattern changes](#linux-records).
+Use the [same hardware, revisions and thresholds](#linux-sweep). The median
+is computed across individual speed ratios. The three count columns overlap.
+Run `python3 docs/linux-20261220/summarize.py` to check the figures.
+
+| Suite | Peer | Cases | ≥1.05× | ≥1.5× | ≥2× | Median |
+|---|---|---:|---:|---:|---:|---:|
+| ShellBench | zsh | 68 | 68 | 42 | 36 | 3.421 |
+| Koala | zsh | 12 | 12 | 9 | 9 | 2.498 |
+| shbench | ksh93 | 12 | 12 | 11 | 8 | 3.809 |
+| Oils | bash-5.2 | 10 | 10 | 3 | 1 | 1.476 |
+| Oils | zsh | 10 | 10 | 10 | 10 | 6.345 |
+| UnixBench | bash-5.2 | 4 | 4 | 0 | 0 | 1.299 |
+| UnixBench | dash | 4 | 1 | 0 | 0 | 1.032 |
+| UnixBench | ksh93 | 4 | 4 | 0 | 0 | 1.234 |
+| UnixBench | zsh | 4 | 4 | 4 | 4 | 2.293 |
+
+[ShellBench](linux-20261220/76e4cb4/sb.csv),
+[Koala](linux-20261220/76e4cb4/koala.csv),
+[Oils](linux-20261220/76e4cb4/oils.tsv) and
+[UnixBench](linux-20261220/76e4cb4/unix.tsv) ran sequentially after the
+local tests. Use CPUs 4–11 for UnixBench as in the original preview.
+[shbench](linux-20261220/76e4cb4/sh.tsv) and
+[Fibonacci](linux-20261220/76e4cb4/fib.tsv) repeated the ksh93 comparison
+on CPU 12 during local tests. Use only "$T" and "$K" in the shbench
+commands below. [Seven controller timeouts](linux-20261220/76e4cb4/retries.txt) completed
+on retry. All 68 comparable ShellBench samples cleared 5% both ways.
+Three sed workloads had reversed in the earlier concurrent run below.
+The new read and pattern paths do not explain all of this variation.
+
+The fastest UnixBench competitor was dash. Only eight workers cleared
+the 5% margin (9.335 vs 10.227 ms). In shbench, charsplit took 5.867 ms
+against 402.727 ms for ksh93 and utf8split took 11.639 against 477.657 ms.
+These ratios apply to individual workloads.
+
+上の表は `76e4cb4` の配布設定ビルド。同じ入力・基準で再計測し、
+各倍率の件数にはそれ以上の結果も含めた。shbench はローカル試験中に
+別コアで ksh93 と再比較し、ほかの4種類は試験後に順次計測した。
+UnixBench で最速の相手は dash。差が5%を超えたのは8並列だけ。
+[ログ・対話操作と個別の高速化](#linux-records)は別に計測した。
+
+<a id="linux-sweep"></a>
+## 2026-12-20 · Linux margins / Linux での速度差
+
+Use the [PR build at e5b9486](https://github.com/sanohiro/tonari-shell/actions/runs/50628962199)
+for all five suites below. Linux x86-64 musl static PIE, 3,001,080 B,
+Ryzen 9 5950X, Pengwin 13 on WSL2. These runs share a host. ShellBench
+ran on CPUs 6 and 8 while tests, builds and other measurements ran on
+separate cores. Small gaps can change with load.
+
+Ratios use competitor time divided by Tonari time, or Tonari throughput
+divided by competitor throughput. For ShellBench and Koala take the lower
+ratio across both orders. For elapsed script times compare medians.
+Each count includes larger gains. The last column is the median of the
+case ratios. [Recompute all rows](linux-20261220/summarize.py) with
+`python3 docs/linux-20261220/summarize.py --build e5b9486`.
+
+| Suite | Peer | Cases | ≥1.05× | ≥1.5× | ≥2× | Median |
+|---|---|---:|---:|---:|---:|---:|
+| ShellBench | zsh | 68 | 65 | 42 | 36 | 3.120 |
+| Koala | zsh | 12 | 12 | 9 | 6 | 2.129 |
+| shbench | bash-5.3 | 10 | 10 | 10 | 9 | 26.467 |
+| shbench | ksh93 | 12 | 12 | 11 | 8 | 3.646 |
+| shbench | zsh | 11 | 11 | 10 | 10 | 20.126 |
+| shbench | fastest peer | 12 | 12 | 10 | 8 | 3.646 |
+| Oils | bash-5.2 | 10 | 10 | 3 | 1 | 1.471 |
+| Oils | zsh | 10 | 10 | 10 | 10 | 8.981 |
+| UnixBench | bash-5.2 | 4 | 4 | 0 | 0 | 1.310 |
+| UnixBench | dash | 4 | 0 | 0 | 0 | 1.041 |
+| UnixBench | ksh93 | 4 | 4 | 0 | 0 | 1.254 |
+| UnixBench | zsh | 4 | 4 | 4 | 0 | 1.709 |
+
+- [ShellBench](linux-20261220/sb.csv) and [Koala](linux-20261220/koala.csv)
+  used the revisions, commands, inputs and exclusions in the
+  [preview](#public-preview). [Nine controller timeouts](linux-20261220/retries.txt)
+  completed on retry. Three sed cases reversed direction with order.
+  This changes the [earlier 68/68 observation](#here-capture) to 65/68
+  at the same threshold in this run.
+- [shbench](linux-20261220/sh.tsv) used the 12 workloads in
+  `tools/bench_workloads.py`. Run 11 with the default size, then
+  [Fibonacci](linux-20261220/fib.tsv) with penalty 24 (n=11) for every shell.
+  GNU Bash 5.3.20 timed out at 40 s on extglob and gsub. zsh 5.9 rejected
+  the braces syntax. These three are excluded only for the affected
+  competitors. The bundled assertions check results. The charsplit script
+  generates fresh random input of fixed length using jot.
+- [Oils](linux-20261220/oils.tsv) runs all ten files in
+  `benchmarks/osh-parser-files.txt` with `-n`. This tests syntax checking.
+  On this machine ltmain.sh took 5.521 vs 6.334 ms for Bash 5.2.37, and
+  configure took 8.085 vs 11.873 ms. The [earlier M1 results](#m1-workloads)
+  still apply to that build and machine.
+- [UnixBench](linux-20261220/unix.tsv) used the same worker substitution
+  as the [preview](#readme-preview). Tonari led dash by 1.7–4.9% on the
+  four medians. The 8-worker times were 10.662 vs 11.090 ms. This difference
+  is too small for the 5% margin. The driver discards worker results.
+
+Use the [pinned workload revisions](#m1-workloads). One warmup, then
+rotate shell order. Use Bash 5.3.20 for shbench, Bash 5.2.37 elsewhere,
+ksh93u+m 1.0.10, zsh 5.9 and system dash. The shbench driver prepended
+a private directory containing Debian athena-jot 9.0-8+b1 and rs 20200313-1
+to its child PATH. With both in /usr/bin the unmodified driver suffices.
+
+```sh
+taskset -c 4 python3 tools/bench_workloads.py oils "$T" /bin/bash /bin/zsh --source "$OILS" --runs 11
+taskset -c 24-31 python3 tools/bench_workloads.py unixbench "$T" /bin/bash "$K" /bin/zsh /bin/dash --source "$UNIX" --runs 15
+shbench_run() {
+    taskset -c 12 python3 tools/bench_workloads.py shbench "$T" "$BASH53" "$K" /bin/zsh --source "$SHBENCH" --timeout 40 --runs 3 "$@"
+}
+shbench_run --case fibonacci --penalty 24
+shbench_run --case braces --case charsplit --case extglob --case gsub --case numfor --case numloop --case parens --case plus-equals --case printf --case sieve --case utf8split
+```
+
+上の5種類は変更前の CI 配布版 `e5b9486` を同じ WSL2 実機で計測。
+別コアでほかの計測やビルドを並行した。時間は相手の中央値を Tonari で割り、
+処理量は逆に割る。ShellBench と Koala は両順の小さい方を採用。最後の列は
+各ケースの倍率の中央値。shbench の「fastest peer」は各処理で完走した相手の
+最速値。Fibonacci は全員 n=11。Bash の時間切れ2件と zsh の非対応構文1件は
+該当する相手だけ除外。Oils は構文検査で、過去に M1 で Bash に負けた2件も
+この Linux 環境では上回った。Mac 実機は今回未計測。UnixBench は全並列度で
+dash と5%未満の僅差であり、計測負荷で順序が変わり得る。
+
+<a id="linux-records"></a>
+## 2026-12-20 · Log report and pattern matching / ログ集計とパターン照合
+
+Linux x86-64 on the same WSL2 machine. Compare `e5b9486` with
+`76e4cb4` (2,988,472 B, .text 2,747,979 B) built locally with
+`sh tools/build-release.sh`. Use the [preview harness](#readme-preview)
+on CPU 4. Each PTY action uses 60 fresh sessions per shell and checks
+the text returned. The hyperfine 1.19.0 log report verifies 100 errors
+and 49,500 bytes before measuring 30 launches after three warmups.
+[Before](linux-20261220/preview.csv) and [after](linux-20261220/76e4cb4/preview.csv),
+medians and p95 in ms. Training and system load vary. Only the report
+uses both changes.
+
+| Operation | Before | After | Bash 5.2 | ksh93 |
+|---|---:|---:|---:|---:|
+| Log report | 1.720 | 1.538 | 5.249 | 1.607 |
+| First prompt | 0.556 | 0.563 | 1.173 | — |
+| First key | 0.088 | 0.088 | 0.083 | — |
+| Tab | 0.361 | 0.354 | 0.350 | — |
+| Enter to echo | 0.156 | 0.165 | 0.136 | — |
+| Up | 0.090 | 0.088 | 0.078 | — |
+
+Two further hyperfine blocks (6 warmups and 65 trials on CPU 4) gave
+1.672 → 1.530 and 1.670 → 1.530 ms, ksh93 1.602 and 1.588 ms.
+The margin over ksh93 stays below 5%. Bash leads on the individual
+keys after startup. In the [script controls](linux-20261220/76e4cb4/controls.csv)
+30 captures of cut took 23.583 ms vs ksh93 at 20.173 ms. An earlier
+[30-trial run](linux-20261220/cut.csv) had the same ordering. Retain the
+[redirected parent semantics](#here-capture). An apparent Cargo.lock
+slowdown during the first trial (1.263 → 2.125 ms) did not repeat over
+61 runs (2.206 → 2.223 ms) or with the final binary (1.314 → 1.243 ms).
+Both traced builds made 213 reads, 214 seeks and 27 writes.
+
+Early trials used the local `e5b9486` training profile (3,006,072 B
+baseline, changed counters discarded). Reusing the classification of
+literal read names lowered the report from 1.819 to 1.696 ms. Byte-wise
+whitespace trimming only reached 1.685 ms and was dropped. Matching
+ASCII question marks directly improved 1.677 to 1.613 ms, then direct
+top-level read dispatch improved 1.634 to 1.613 ms in a separate pair.
+Skipping option parsing gave 1.609 → 1.609 ms on repeat and was dropped.
+
+[Pattern probes](linux-20261220/patterns.py), CPU 10, 15 rotating trials
+after two warmups. The first rows use 30,000 case statements. The last
+two use 80 passes over 64 misses against a 32 KiB string. Both fixed
+and variable patterns used to copy the subject for every native call.
+
+| Probe | Before | After | Bash 5.2 | ksh93 |
+|---|---:|---:|---:|---:|
+| codes | 8.017 | 4.506 | 47.880 | 15.687 |
+| miss | 4.746 | 2.778 | 33.336 | 9.799 |
+| fixed | 13.557 | 0.625 | 49.879 | 4.498 |
+| dynamic | 13.757 | 0.833 | 50.107 | 2.334 |
+
+The inverse control repeats `case "$x" in PATTERN) exit 1;; esac` 10,000
+times with `x=x` and 8,192 literal question marks in PATTERN (CPU 10,
+one warmup then five runs). Medians were 1.845 ms before, 40.501 ms
+when the trial `bdb8d90` (3,009,304 B) scanned the pattern per match,
+1.271 ms with classification at compile time, and 339.130 ms for Bash.
+
+```sh
+taskset -c 4 python3 tools/bench_preview.py "$T" /bin/bash "$K" /bin/zsh /bin/dash
+taskset -c 10 python3 docs/linux-20261220/patterns.py "$BEFORE" "$T" /bin/bash "$K"
+PYTHONPATH=tools taskset -c 4 python3 docs/x64-20261218/run.py "$BEFORE" "$T" "$K" --runs 21 --case development/stats --case development/functions --case development/lock --case loops/cut --case korn/case --case korn/test --case default/short --case loops/catalog
+```
+
+WSL2 の同一実機でログの結果を検証し、hyperfine で予備3回、本計測30回。
+追加の65回ずつの測定でも ksh93 より短いが差は5%未満。起動後の各キーは
+Bash、cut の反復は ksh93 が先行。変数名の分類、直接呼び出しと単純な
+`?` 照合は残し、空白処理とオプション解析の試作は効果が小さく撤回した。
+長い値に短いパターンを当てる試験では、照合ごとのコピーを解消した。
+逆に長いパターンを短い値に当てる試験で発生した退行は、判定を初回に移して
+解消。表の単位はミリ秒。ケースごとの条件・実行コマンドは上記のとおり。
+
+<a id="public-preview"></a>
+## 2026-12-20 · Public suites against zsh / 公開ベンチによる zsh 比較
+
+The previous README used the [new Linux run](#linux-final) and the historical
+M1 results below. 以前の README では Linux の[再測定値](#linux-final)と
+以下の M1 実測値を使用した。
+
+Use the [Linux x86-64 static PIE](https://github.com/sanohiro/tonari-shell/actions/runs/50617717892)
+from `f8236ab` (2,998,200 B, Tonari 0.2.9) before the local read and editor
+experiments below. Pengwin 13 on WSL2, Ryzen 9 5950X, zsh 5.9, Bash 5.2.37
+for output checks, Python 3.14.6, LC_ALL=C. Use the same revisions and
+thresholds as the [December 18 M1 measurements](#shellbench-and-koala--外部ベンチ).
+The Mac results are historical measurements of `2f93523`. Compare within
+each machine. The WSL2 machine also ran builds and tests on other cores.
+
+[ShellBench](https://github.com/shellspec/shellbench/tree/4b04d18ecd170948fcbb52a130c708fd3e08e1af)
+measures operations per second. Run the upstream controller on each sample
+in both orders, one second of warmup and one second timed per shell. First
+compare a single iteration against Bash. Exclude the invalid empty loop
+and zsh's `print` (an external command in this Linux environment). GNU
+`expr substr` works here, so Linux includes one more case than macOS.
+The controller timed out once on each of four samples and completed on
+retry (first order: shortest prefix removal with cut and a here string,
+suffix replacement with a here document. Reverse order: longest suffix
+removal with cut and a here string, single replacement with sed and a
+here document). All 18 close or mixed results invoked cut or sed.
+[Both orders and exclusions](preview-20261220/shellbench.csv).
+
+[Koala](https://github.com/kbensh/koala/tree/268b8de57d4e335e7e0f6fa8b2c73991e68c0c29/oneliners/scripts)
+runs six unchanged pipelines with two fixed inputs from `1e1dbcf` (3,894
+and 1,165,208 B). Include launch, tools and exit. Compare stdout to Bash.
+After one warmup pair per order take ten pairs per order and use median
+elapsed time. [All measurements by order](preview-20261220/koala.csv).
+
+Count a win at a throughput ratio of at least 1.05 in both orders (for
+elapsed time use zsh / Tonari). Apply the same rule for losses in reverse.
+Report all other results as close or mixed. No overall speed multiplier.
+
+| Platform | Suite | Wins / 勝 | ≥2× | Close or mixed / 僅差・逆転 | Losses / 負 | Excluded / 除外 |
+|---|---|---:|---:|---:|---:|---:|
+| Linux x86-64 (WSL2) [d63ce56](#here-capture) | ShellBench | 68 | 36 | 0 | 0 | 2 |
+| Linux x86-64 (WSL2) f8236ab | ShellBench | 50 | 36 | 18 | 0 | 2 |
+| macOS (M1) | ShellBench | 65 | 46 | 2 | 0 | 3 |
+| Linux x86-64 (WSL2) | Koala | 12 | 6 | 0 | 0 | 0 |
+| macOS (M1) | Koala | 8 | 0 | 4 | 0 | 0 |
+
+```sh
+# Use the pinned checkouts above and absolute executable paths.
+taskset -c 6,8 python3 tools/bench_shellbench.py "$SPEC" "$TONARI" /bin/zsh /bin/bash
+taskset -c 10-13 python3 tools/bench_koala.py "$KOALA/oneliners/scripts" "$TONARI" /bin/zsh /bin/bash --revision 1e1dbcf --pairs 10
+```
+
+Linux は読み取り・編集の変更前に CI が作った上記の配布用ビルド、Mac は
+12月18日の M1 実測。負荷や機種の違う環境同士では比較しない。WSL2 では
+別コアでビルドやテストも実行。両順で処理量の比が 1.05 以上なら勝ち、
+逆なら負け、残りは僅差または逆転。時間は zsh / Tonari で判定した。
+ShellBench は各シェルで予備1秒と計測1秒。Bash と結果を照合し、空ループと
+`print` を除外。Linux では GNU `expr substr` が動くため Mac より1件多い。
+ShellBench の4件は制御側の時間切れ後、再試行で完了した。僅差・逆転の18件は
+すべて cut または sed を呼ぶ。Koala は上記の固定入力2種類と6本のパイプラインで起動・終了を含めて測定し、
+標準出力を Bash と照合。各順で予備1組、本計測10組の中央値を使う。
+
+<a id="here-capture"></a>
+## 2026-12-20 · ShellBench rerun / コマンド置換の再計測
+
+Linux x86-64 on the WSL2 system above. Compare the static PIE from
+`2715c26` (2,994,296 B) with `d63ce56` (2,986,904 B, .text 2,746,286 B), trained separately.
+For ShellBench use the same pinned sources, CPUs 6 and 8, Bash output
+checks, exclusions and two-order threshold as above. This time the build
+and shell tests finished before timing. [All rows](preview-20261220/shellbench-rerun.csv).
+
+Tonari exceeded zsh 5.9 by at least 5% in all 68 comparable cases in
+both orders, with 36 at 2× or higher. The lowest ratio across all 136
+comparisons was 1.09144 for single substitution with sed and a here
+string. The controller timed out [12 times on nine samples](preview-20261220/shellbench-retries.txt)
+in the Tonari-first order. All completed within the existing retry limit.
+
+比較可能な68件すべてで実行順を入れ替えても zsh 5.9 を5%以上上回り、
+36件で2倍以上。最小比は sed と here-string による1箇所置換の1.09144倍。
+Tonari 先攻の9件で制御側のタイムアウトが計12回発生し、すべて既存の
+再試行上限内に完了した。
+
+The original three single-order reversals were substring 1 with cut and
+a here document, longest prefix removal with cut and a here string,
+and single replacement with sed and a here document. [Repeating these](preview-20261220/shellbench-control.csv)
+three alone on `2715c26` already gave 1.08–1.12× zsh in both orders.
+One reverse-order substring trial timed out before completing on retry.
+The change in win count cannot be attributed to the code alone.
+
+To isolate launch cost, run 30 captures of `cut -c3-5 <<< "$string"`
+in one shell and check for `rin`. Rotate shell order after two warmups.
+Report medians in ms including launch. Use ksh93u+m 1.0.10, Bash 5.2.37
+and the inherited PATH with en_US.UTF-8. The four exploratory
+builds reused the original PGO profile, with mismatched counters discarded.
+
+| Preparation / 準備 | Runs | Before | Trial | ksh93 | Bash |
+|---|---:|---:|---:|---:|---:|
+| Repeat PATH lookup in child | 18 | 26.254 | 27.561 | 21.398 | 33.913 |
+| Warm environment only | 18 | 26.179 | 26.045 | 21.505 | 34.049 |
+| Resolve path before fork | 18 | 26.372 | 25.839 | 21.651 | 34.511 |
+| Also prepare stdin actions | 18 | 27.252 | 26.184 | 22.219 | 35.432 |
+| Final, fresh PGO | 60 | 26.284 | 25.465 | 21.460 | 34.229 |
+
+[60-run ranges](preview-20261220/capture-rerun.csv). The separate
+[script matrix](preview-20261220/scripts-rerun.csv) uses the same driver
+with `--runs 8` and no case filters. Tonari had lower median times than
+Bash on 125/125, ksh93 on 123/124, dash and zsh on 15/15 portable cases.
+The sole miss was loops/cut. These are median comparisons without the
+ShellBench margin. The 60-run control on portable/external was close
+at 7.701 ms for Tonari and 7.815 ms for dash.
+
+別のスクリプト比較では同じドライバーを対象指定なし、8回で実行。
+中央値で Bash に125/125、ksh93 に123/124、dash と zsh に各15/15。
+ksh93 が速かったのは loops/cut。ここでは ShellBench の5%基準を適用
+していない。外部コマンドの対照試験は60回で dash と僅差だった。
+
+```sh
+sh tools/build-release.sh
+taskset -c 6,8 python3 tools/bench_shellbench.py "$SPEC" "$TONARI" /usr/bin/zsh /usr/bin/bash
+PYTHONPATH=tools python3 docs/x64-20261218/run.py "$BEFORE" "$TONARI" "$KSH93" --runs 60 --case loops/cut --case portable/external
+```
+
+For a large-input control, create a 4 MiB value with
+`printf -v v "%4194304s" ""` and capture `/usr/bin/wc -c` 15 times
+with either `<<< "$v"` or a here document containing `$v` and a newline.
+Check for 4,194,305 bytes each time. Preflight in `3a886d6` expanded the
+oversized input twice. Bounding it before cloning reduced here-string
+time from 120.3 to 91.7–94.1 ms and here-document time from 114.1 to
+84.7–88.6 ms on review. Both overlapped the original build's range.
+
+4 MiB の変数を here-string とヒアドキュメントで15回ずつ渡し、
+毎回改行込みで 4,194,305 B になることを確認した。試作時の二重展開を
+解消し、どちらも変更前の所要時間の範囲に戻った。
+
+`strace -f` shows a substitution child launching the utility in Tonari.
+ksh93 can run it directly. The extra process preserves the
+[observable parent](compatibility.md) required for Bash compatibility.
+The utility and its own file and process costs remain in all samples.
+
+上と同じ WSL2 実機でビルドとシェル試験の終了後に再計測した。
+ShellBench の入力、除外条件、実行順、勝敗の基準は同じ。前回片方の順で
+逆転した3件は、変更前の `2715c26` でも単独再測定で両順とも zsh の
+1.08〜1.12倍。部分文字列の逆順1件はタイムアウト後の再試行で完了した。
+勝数の差には測定環境も影響している。変更自体の効果は同一シェル内で
+cut を30回呼び出す処理を各版で交互に実行し、出力と中央値で確認した。
+先頭4案は変更前の学習データを流用。ksh93 は置換用の子プロセスを省ける。
+Tonari では Bash と同じ親 PID を維持しつつ、起動前の準備を親側へ移した。
+
+<a id="bare-decimal"></a>
+## 2026-12-20 · Decimal printf fields / printf の十進変換
+
+Pengwin 13 WSL2, Ryzen 9 5950X, Linux x86-64 static PIE. Compare
+`4c6592b` (2,986,904 B, same runtime as `d63ce56`) with `74607b4`
+(3,006,072 B), each trained by `sh tools/build-release.sh`. Bash 5.2.37,
+ksh93u+m 1.0.10. Rotate the executables, check output and exit status,
+then take median elapsed ms including startup after two warmups.
+Run the original script cases with 21 samples per shell.
+
+```sh
+PYTHONPATH=tools python3 docs/x64-20261218/run.py "$BEFORE" "$TONARI" "$KSH93" --runs 21 --case korn/fmt --case korn/subst --case continuations/fmt --case loops/format --case loops/plain --case reuse/plain --case portable/printf
+```
+
+| Case | Before | After | Bash | ksh93 |
+|---|---:|---:|---:|---:|
+| portable/printf | 11.9617 | 11.8474 | 94.7052 | 35.6999 |
+| korn/fmt | 9.5876 | 8.8382 | 41.3483 | 21.1052 |
+| korn/subst | 0.6956 | 0.6138 | 22.7136 | 1.5693 |
+| reuse/plain | 5.7293 | 5.5662 | 24.9202 | 12.7665 |
+| continuations/fmt | 9.5549 | 8.8266 | 39.5277 | 21.0192 |
+| loops/format | 27.5649 | 27.6062 | 119.5599 | 62.6330 |
+| loops/plain | 26.4453 | 26.2022 | 116.5854 | 61.1533 |
+
+For the first two rows below run `set -- {1..10000}` then
+`printf "%d\n" "$@"` or `printf "%d:%i:%u:%04d\n" "$@"`.
+For the loop run
+`for ((i=0;i<20000;i++)); do printf "%s:%d\n" item "$i"; done >/dev/null; echo "$i"`.
+The path control runs `file=src/session/read.rs; for ((i=0;i<30000;i++)); do x=${file##*/}; done; echo "$x"`.
+Use the same rotating subprocess method on CPU 4, 17 samples each,
+`LC_ALL=en_US.UTF-8`, `PATH=/usr/bin:/bin`.
+
+| Case | Before | After | Bash | ksh93 |
+|---|---:|---:|---:|---:|
+| decimal | 1.9143 | 1.7209 | 20.4672 | 4.0764 |
+| mix | 1.9243 | 1.7774 | 9.1398 | 3.8784 |
+| loop | 13.626 | 12.7829 | 56.9933 | 21.0344 |
+| path | 5.0491 | 5.347 | 64.6867 | 31.4902 |
+
+The path control was slower again on repeat (5.029 → 5.321 ms).
+It never calls printf. With the same training profile the control
+went from 5.054 to 4.875 ms, so the direction varies between builds.
+The decimal list improved again on repeat (1.910 → 1.708 ms).
+
+A first trial reusing the original profile (2,986,264 B, mismatched
+counters discarded) took 1.934 → 1.716 ms for the decimal list and
+13.706 → 12.910 ms for the loop. Keep the direct decimal conversion.
+A separate single-byte memchr/memrchr trial in `resolve_simple_rhs`
+(2,982,968 B, same profile) gave mixed results. With the script driver
+above, 15 runs against the decimal trial gave 3.806 → 3.868 ms for
+`portable/trim`, 5.976 → 5.925 for `reuse/basename` and 6.662 → 6.837
+for `reuse/mix`. Keep the original substring search.
+
+WSL2 実機で実行順を交代し、出力と終了状態を照合。予備2回の後、上の表は
+各21回、下は CPU 4 固定で各17回の中央値（起動込み、ms）。既に Bash より
+速い整数出力でも、単純な十進変換の書式解析を省くと一括出力と反復実行で
+効果が出た。幅付きの `%04d` と文字列だけの書式は対照用。パスの区切りを
+1バイト検索に変えた案は15回の比較で改善と悪化が混在したため撤回した。
+
+printf を呼ばないパス抽出の対照試験は個別学習版で再測定しても約6%遅く、
+学習データを揃えた版では逆に速かった。ビルドによって方向が変わる。
+
+<a id="field-read-preview"></a>
+## 2026-12-20 · Field reads and editor work / 行の読み取りと編集
+
+Pengwin 13 on WSL2, Ryzen 9 5950X CPU 4, native Linux x86-64. Build
+`f8236ab` and `0856532` separately with `sh tools/build-release.sh`.
+Each static PIE used its own training run. Repeat the
+[preview commands](#readme-preview) with `tools/bench_preview.py` and
+hyperfine 1.19.0. Median / p95 ms. ShellBench ran concurrently on CPUs 6,8.
+
+| Work / 処理 | Before / 変更前 | After / 変更後 | Bash 5.2.37 | ksh93u+m 1.0.10 |
+|---|---:|---:|---:|---:|
+| 1,000 log lines / ログ集計 | 2.029 / 2.087 | 1.666 / 1.715 | 5.290 / 5.415 | 1.627 / 1.712 |
+| Tab | 0.404 / 0.445 | 0.362 / 0.438 | 0.366 / 0.435 | — |
+| Enter → echo | 0.137 / 0.224 | 0.164 / 0.423 | 0.139 / 0.176 | — |
+| First key / 初文字 | 0.090 / 0.107 | 0.090 / 0.985 | 0.086 / 0.114 | — |
+| ↑ | 0.090 / 0.098 | 0.090 / 0.115 | 0.080 / 0.139 | — |
+| Whole file / .text (B) | 3,005,560 / 2,764,930 | 2,995,896 / 2,755,379 | — | — |
+
+With the original training profile, predicting line lengths first gave
+1.713 ms for the report vs 2.015 before. Prevalidating literal names and
+trimming default IFS directly gave 1.664 ms. Borrowing the record from
+the input buffer gave 1.650 ms, within variation. Keep the existing copy,
+assignment dispatch and shared-offset checks. The final code with the
+original profile gave 1.695 ms (3,006,776 B). PGO warned of changed control
+flow and discarded mismatched counters in these experiments. The table
+uses fresh profiles. Do not attribute the size difference to code alone.
+
+Yielding before speculative Linux inline lookups reduced Tab latency on one
+CPU. On CPUs 0–5 the gap narrowed or reversed. Combining the final frame
+and paste reset removed one write. In independent review, type ` echo z` (leading space) with
+only `zebrazz` present, wait for the hint and time `e`, Right, Enter as one
+packet through the next prompt. With `HISTCONTROL=ignorespace` and separate unpinned runs, 60 trials per build
+gave 0.417 / 0.450 → 0.378 / 0.432 ms using the original profile. Verify
+one reset and the printed filename. Enter alone after Tab was slower above.
+First-key tail latency varied. No general editor speedup claim.
+
+```sh
+taskset -c 4 python3 tools/bench_inline_completion.py --runs 31 --files 1000 "$BASE" "$FINAL"
+taskset -c 4 python3 tools/bench_inline_completion.py --runs 31 --files 1000 --saved "$BASE" "$FINAL"
+```
+
+The first saved-history run timed out on the host's custom prompt.
+With empty /etc/profile, /etc/inputrc and /etc/bash.bashrc, the first file
+hint for `cat files/it` took 0.840 → 0.849 ms and a saved suggestion
+0.410 → 0.409 ms (original profile). No native macOS run here.
+
+上表は Linux x86-64 で前後を個別に学習した静的 PIE。CPU 4 で中央値 / p95 を
+測定し、CPU 6,8 では ShellBench を実行。変更前の学習データを使った試作では
+行長の予測で 2.015 → 1.713 ms、固定の変数名の事前検証と既定 IFS の
+処理で 1.664 ms。入力バッファの直接参照は 1.650 ms と差が小さく見送り、
+通常の代入処理を維持した最終案は 1.695 ms。制御フローが変わった関数の
+カウンタは破棄された。再学習でサイズも変動する。
+
+Linux で候補の探索前に実行機会を譲ると単一 CPU の Tab が短縮。複数 CPU では
+差が縮むか逆転。確定時の書き込みを1回減らし、補完確定から次のプロンプトまで
+独立レビューで 0.417 → 0.378 ms。CPU を固定せずビルドごとに測定し、
+`HISTCONTROL=ignorespace` と先頭の空白で履歴への追加を避けた。一方、Tab 直後の Enter 単独は上表では遅く、
+初文字の p95 も変動。保存履歴の初回試行はホスト独自のプロンプトで時間切れ。
+上記3ファイルを空にした測定ではファイル候補も保存履歴もほぼ同じ。Mac は未計測。
+
 <a id="audit-117-follow-up"></a>
 ## 2026-12-20 · Issue 117 follow-up / 残件の性能確認
 
@@ -95,26 +1181,99 @@ Bash の 2/3 を超える。PTY は /bin/sh の起動を含み、測定範囲が
 計測スクリプトで取り直した。サイズはローカルの release ビルドで測定した。
 
 <a id="readme-preview"></a>
-## 2026-12-20 · 1.0.0 preview / README 用の事前計測
+## 2026-12-20 · 1.0.0 preview, distribution build / 配布用ビルド
+
+The README now measures the [Linux CI artifact](https://github.com/sanohiro/tonari-shell/actions/runs/50616260051)
+(`shell-current`, PR head `ae2478e`, static musl, 2,973,816 B). The preview
+uses Tonari 0.2.9. Pengwin 13 on WSL2, Ryzen 9 5950X, Linux x86-64.
+Median / nearest-rank p95 in ms unless indicated. Lower is faster.
+Shell versions match the GNU comparison below.
+
+README の計測を通常の Cargo ビルドから Linux x86-64 の配布用バイナリに変更。
+1.0.0 公開前の Tonari 0.2.9 で測定。比較相手の版は下の GNU 版の表と共通。
+単位は ms、特記以外は中央値 / p95。小さいほど速い。
+
+### Interactive use / 対話操作
+
+| Shell | Prompt / 初回表示 | Key / 初文字 | Tab | Enter (echo) | ↑ / 履歴 |
+|---|---:|---:|---:|---:|---:|
+| Tonari | 0.580 / 0.655 | 0.084 / 0.094 | 0.403 / 0.742 | 0.411 / 0.482 | 0.087 / 0.117 |
+| Bash | 1.141 / 1.243 | 0.098 / 0.104 | 0.345 / 0.445 | 0.132 / 0.186 | 0.078 / 0.103 |
+
+CPU 4, six warmups, 60 fresh PTYs per shell, alternating order.
+Time exec to prompt with `--noprofile --norc -il`, then each key to the
+matching PTY bytes. Type `echo files/report-`, complete the unique
+`final.csv` suffix among 1,000 files, print the path and recall it.
+Verify the output again after recall. No saved history or GUI rendering.
+An initial harness lost prompts arriving with output. Preserve the
+remaining bytes for the prompt check. Bash led on Tab, echo and recall.
+
+CPU 4 で各6回の予備測定後、順番を交替して各60回。毎回新しい疑似端末で
+起動からプロンプト、各キーから対応する出力の受信までを測る。画面描画は含まない。
+保存履歴なしで上記の接頭辞から1,000件中唯一の候補を補完し、実行後に↑で
+呼び戻して再度パスの出力を確認。初版で出力と同時に届いたプロンプトを
+読み捨てたため、受信済み部分を引き継ぐよう修正した。Tab、echo、↑ は Bash が先行した。
+
+### Scripts / スクリプト
+
+| Shell | Launch / 起動 `-c true` | Log / ログ集計 | UnixBench ×1 | ×2 | ×4 | ×8 |
+|---|---:|---:|---:|---:|---:|---:|
+| Tonari | 0.521 / 0.596 | 2.077 / 2.150 | 5.272 | 5.918 | 7.152 | 9.603 |
+| Bash | 0.943 / 1.028 | 5.138 / 5.270 | 6.565 | 7.358 | 8.518 | 11.292 |
+| ksh93 | 0.918 / 1.036 | 1.576 / 1.638 | 6.063 | 6.914 | 8.128 | 10.719 |
+| zsh | 1.985 / 2.120 | 23.413 / 23.923 | 11.108 | 11.973 | 13.588 | 17.594 |
+| dash | 0.645 / 0.785 | 11.244 / 11.497 | 5.068 | 5.818 | 6.883 | 9.770 |
+| fish | 1.535 / 1.674 | — | — | — | — | — |
+
+On CPU 4 rotate six shells for six warmups and 60 launch trials. Use
+[hyperfine](https://github.com/sharkdp/hyperfine) 1.19.0 with `-N`, three warmups
+and 30 runs per shell in table order for a 1,000-line synthetic access log.
+Preflight checks 100 HTTP 5xx responses and 49,500 bytes. ksh93 led here.
+fish only runs the launch comparison because the scripts use sh syntax.
+
+[UnixBench](https://github.com/kdlucas/byte-unixbench/tree/357c27188a54d3963bc4372dc7bf5c545e89e0fd)
+columns show elapsed medians including startup on CPUs 4–11. Replace the
+hardcoded worker shell in multi.sh with the shell under test. Run tst.sh
+unchanged (sort, od, grep, tee, wc, cleanup). Rotate after one warmup
+for 15 rounds. Check driver status and empty output. The driver discards
+worker results. These are script timings, separate from the UnixBench index.
+dash led at 1–4 workers. The eight-worker gap was small.
+
+起動は CPU 4 で予備6回、順番を変えながら60回。ログ集計は同じ CPU で
+hyperfine を使い、表の順に予備3回と本計測30回。1,000行から HTTP 5xx が
+100件、計49,500バイトになることを事前検証した。最速は ksh93。
+sh 構文を使うため fish は起動のみ。UnixBench は multi.sh の呼び出し先を
+比較対象にして tst.sh をそのまま実行。CPU 4〜11、予備1回、順番を変え15回。
+起動込みの中央値で、総合指数とは別。親の終了状態と出力が空なことを確認し、
+各子の処理結果は元の仕様通り破棄する。1〜4並列は dash が先行し、8並列は僅差。
+
+```sh
+# Set TONARI to the executable and UNIX to the pinned UnixBench checkout.
+taskset -c 4 python3 tools/bench_preview.py "$TONARI" /bin/bash /bin/ksh93 /bin/zsh /bin/dash
+taskset -c 4 python3 tools/bench_readme.py "$TONARI" /bin/dash /bin/bash /bin/ksh93 /bin/zsh /bin/fish
+taskset -c 4-11 python3 tools/bench_workloads.py unixbench "$TONARI" /bin/bash /bin/ksh93 /bin/zsh /bin/dash --source "$UNIX" --runs 15
+```
+
+## 2026-12-20 · Previous GNU preview / 旧 GNU 版での事前計測
 
 “1.0.0 Preview” names the demo. The measured binary was Tonari 0.2.9 at
-`0b653e8`, a local release build (3,891,664 B). Pengwin 13 on WSL2,
+`72e8948`, a local release build (3,938,184 B). Pengwin 13 on WSL2,
 Linux x86-64, Ryzen 9 5950X, CPU 4. Six warmups then 60 rounds per
 case, rotating the first shell. Times in ms, median / nearest-rank p95.
 
-「1.0.0 Preview」はデモの表題。実測は `0b653e8` の Tonari 0.2.9
-（ローカル release ビルド、3,891,664 B）。WSL2 上の Pengwin 13、
+「1.0.0 Preview」はデモの表題。実測は `72e8948` の Tonari 0.2.9
+（ローカル release ビルド、3,938,184 B）。WSL2 上の Pengwin 13、
 Linux x86-64、Ryzen 9 5950X の CPU 4 で、先頭を入れ替えながら
 予備6回、本計測60回。単位は ms、中央値 / p95（昇順57番目）。
 
 | Shell | First prompt / 初回表示 | `-c true` | 10,000 increments / 1万回加算 |
 |---|---:|---:|---:|
-| Tonari | 0.931 / 1.080 | 0.902 / 0.969 | 3.104 / 3.313 |
-| dash 0.5.12 | — | 0.639 / 0.695 | 8.306 / 8.501 |
-| Bash 5.2.37 | 1.144 / 1.208 | 0.937 / 1.039 | 20.990 / 21.510 |
-| ksh93u+m 1.0.10 | — | 0.894 / 0.960 | 8.991 / 9.356 |
-| zsh 5.9 | — | 7.641 / 7.860 | 27.829 / 28.704 |
-| fish 4.0.2 | — | 1.516 / 1.622 | — |
+| Tonari | 0.892 / 0.991 | 0.870 / 0.967 | 3.123 / 3.260 |
+| dash 0.5.12 | — | 0.643 / 0.690 | 8.204 / 8.455 |
+| Bash 5.2.37 | 1.144 / 1.264 | 0.946 / 1.045 | 20.769 / 21.153 |
+| ksh93u+m 1.0.10 | — | 0.918 / 1.009 | 9.169 / 9.437 |
+| zsh 5.9 | — | 6.508 / 6.711 | 26.375 / 26.711 |
+| fish 4.0.2 | — | 1.530 / 1.769 | — |
 
 ```sh
 cargo build --release --locked
@@ -127,7 +1286,7 @@ from Debian 1.0.10-2. Only Bash and Tonari used the PTY login test
 Python process launch, output capture and exit. The loop checks `10000`
 on stdout. fish uses different syntax and skips it. An initial fish run
 reported missing rbenv and bass in system scripts. The recorded runs use
-fish `-N` and zsh `-f` with a temporary HOME. The video uses these
+fish `-N` and zsh `-f` with a temporary HOME. The original video used these
 medians and illustrative animation timing.
 
 実行ファイルのパスは環境に合わせる。今回は Debian 1.0.10-2 から取り出した
@@ -137,6 +1296,53 @@ ksh93 を使用。PTY ログイン試験は Bash と Tonari に `--noprofile --n
 初回の fish はシステム設定で rbenv と bass が見つからず失敗した。掲載値は
 一時 HOME で fish に `-N`、zsh に `-f` を指定した結果。動画の棒の長さは
 中央値を示し、アニメーションの時間は説明用に調整した。
+
+<a id="linux-gnu-launch"></a>
+## 2026-12-20 · GNU/Linux launch cost / Linux 通常ビルドの起動時間
+
+The earlier README at `0b653e8` measured 0.902 ms for Tonari and 0.894 ms for
+ksh93. Before the link change the README harness gave 0.915 vs 0.912 ms
+on `8765e1a`. The first revised run is in the preview table above. A repeat
+gave 0.866 vs 0.903 ms. The original charts used the first run for every shell. zsh varied from 6.508 to 10.846 ms between those two runs.
+
+For the direct comparison, copy both local builds to the same directory.
+Use the x86-64 static PIE from PR #126 for the musl control. Pengwin 13
+on WSL2, CPU 4 of a Ryzen 9 5950X, Rust 1.96.0, GCC 14. Same temporary HOME,
+C locale and output checks as above. Twelve warmups then 300 launches
+per executable and case in rotating order. Median / p95 in ms.
+
+| Binary | Bytes | true | echo ok | variable assignment and echo |
+|---|---:|---:|---:|---:|
+| GNU `8765e1a` | 3,902,680 | 0.825 / 0.884 | 0.830 / 0.963 | 0.830 / 0.972 |
+| GNU `72e8948` | 3,938,184 | 0.785 / 0.958 | 0.772 / 0.931 | 0.762 / 0.814 |
+| Static musl control | 2,966,744 | 0.515 / 0.555 | 0.518 / 0.578 | 0.512 / 0.602 |
+| ksh93u+m 1.0.10 | 1,506,944 | 0.916 / 1.110 | 0.905 / 1.029 | 0.902 / 0.932 |
+| Bash 5.2.37 | — | 0.936 / 1.068 | 0.941 / 1.116 | 0.940 / 1.114 |
+| dash 0.5.12 | — | 0.636 / 0.683 | 0.635 / 0.731 | 0.632 / 0.755 |
+
+```sh
+taskset -c 4 python3 tools/bench_readme.py --launch BEFORE AFTER KSH93 MUSL /bin/bash /bin/dash
+taskset -c 4 python3 tools/bench_startup.py --runs 31 BEFORE AFTER
+```
+
+The first trial with `cargo rustc --release --locked --bin tonari -- -lstatic:-bundle=gcc_eh`
+gave 0.768 vs 0.823 ms for `true`. Keep the 35,504 extra bytes in the
+local GNU build. All three medians improved. The p95 for `true` increased
+in the recorded comparison. In the separate clean PTY test the first
+prompt moved from 0.906 / 1.014 to 0.838 / 0.920 ms. First key echo
+was 0.088 / 0.183 vs 0.088 / 0.936 ms. The first-key tail was noisy,
+so no editing speedup is claimed. The published Linux package stays on
+the static musl recipe.
+
+以前の README は Tonari 0.902 ms、ksh93 0.894 ms。変更前の再測定では
+0.915 対 0.912 ms だった。変更後は上の表に全シェルの初回測定を掲載した。
+再実行でも 0.866 対 0.903 ms だった。zsh は両回で 6.508 から 10.846 ms
+まで変動した。別途、同じディレクトリに変更前後の実行ファイルを置き、
+予熱 12 回後に起動順を入れ替えて各 300 回測った。表は中央値 / p95。
+通常の GNU ビルドは 35,504 B 増えたが、3 種類の起動の中央値が改善した。
+`true` の p95 は増えた。PTY での初回表示中央値は 0.906 から 0.838 ms、
+最初のキーの表示中央値はどちらも 0.088 ms だった。キー表示の p95 は
+ばらつきが大きい。配布用の静的 musl ビルドは従来どおり。
 
 <a id="darwin-small-blocks"></a>
 ## 2026-12-20 · Small blocks on macOS / macOS の小さなメモリブロック
@@ -872,6 +2078,7 @@ completion. Exclude an early attempt before the executable existed.
 
 
 <a id="external-iterations"></a>
+<a id="m1-workloads"></a>
 ## 2026-12-18 · shbench, Oils and UnixBench / 外部負荷の反復比較
 
 Apple M1, macOS arm64. Compare 224b4fe7 and this change using each revision's

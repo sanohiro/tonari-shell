@@ -8,38 +8,107 @@ Tonari is a fast, lightweight Bash-compatible shell written in Rust. Use it as y
 
 I wanted a faster prompt than I got with zsh on my Mac. I built Tonari for the simplicity of Bash and fish-style completion without extra configuration.
 
-![Starship in Tonari shows an inline suggestion for ls src/ and the selection after two Tabs](docs/media/tonari.png)
+![Starship in Tonari with an inline suggestion for ls src/ and the completion menu after two Tabs](docs/media/tonari.png)
 
 <details>
-<summary>Watch login, completion and history (17s)</summary>
+<summary>Watch a clean login, path completion and history search (18s)</summary>
 
-![Accept a directory, expand a short path and search saved commands](docs/media/vanilla.gif)
+![Accept a directory, expand s/e/high to src/editor/highlight.rs and recall a Git command](docs/media/vanilla.gif)
 
 </details>
 
 <details>
-<summary>Filter completions with Starship (12s)</summary>
+<summary>Watch Starship with a Powerline prompt (12s)</summary>
 
-![Filter 47 source entries to two matches and select the directory](docs/media/starship.gif)
+![Filter 47 matches down to two, select session.rs and run the command](docs/media/starship.gif)
+
+</details>
+
+## Speed and memory · 1.0.0
+
+- **Everyday use** — Across four startup and Tab completion tasks, Tonari ran **1.5–7.2× as fast as Bash on Linux** and **2.5–21.9× on macOS**.
+- **Scripts** — Tonari beat Bash in all 125 cases in our Linux suite, with a **median speedup of 6.8×**. It also beat ksh93 and dash in most comparable cases.
+- **Memory** — Tonari had **lower median memory use (RSS) than Bash** in all 29 Linux memory tests.
+
+[![Median times for five shells. Tonari summed 10,000 integers in 3.070 ms and processed a 1,000-line log in 1.531 ms.](docs/media/speed.png)](docs/benchmarks.md#preview-five)
+
+<details>
+<summary>Compare loops, log processing, function calls and startup (20s)</summary>
+
+![Animated comparison of Tonari, Bash, zsh, ksh93 and dash](docs/media/speed.gif)
 
 </details>
 
 <details>
-<summary>Compare startup and loop times (15s)</summary>
+<summary>See times for each task on Linux and macOS</summary>
 
-![Median times to the first prompt, to launch and exit six shells, and to run 10,000 increments in five shells](docs/media/speed.gif)
+The tables show medians with login profiles disabled and no pauses between keystrokes. The path completion test used a directory with 1,000 files. The demos slow down the keystrokes so you can follow along.
+
+#### Linux (x86-64, WSL2)
+
+| Time to see the result | Tonari | Bash 5.2.37 |
+|---|---:|---:|
+| Start a login shell and see the first prompt | **0.500 ms** | 1.100 ms |
+| Start, complete a path and run `echo` | **1.182 ms** | 1.798 ms |
+| Complete the common prefix of 10,000 filenames | **2.735 ms** | 4.723 ms |
+| Complete the common prefix of 10,000 commands on PATH | **17.592 ms** | 126.055 ms |
+
+#### macOS (Apple M1)
+
+| Time to see the result | Tonari | Bash 5.3.20 |
+|---|---:|---:|
+| Start a login shell and see the first prompt | **3.223 ms** | 7.994 ms |
+| Start, complete a path and run `echo` | **3.860 ms** | 79.008 ms |
+| Complete the common prefix of 10,000 filenames | **4.229 ms** | 92.465 ms |
+| Complete the common prefix of 10,000 commands on PATH | **89.078 ms** | 221.047 ms |
+
+With 100,000 history entries loaded, typing `q` brought up the oldest entry as an inline suggestion in **0.221 ms on Linux** and **0.316 ms on macOS**.
 
 </details>
 
-Keystrokes are paced for readability. The timings come from separate runs.
+<details>
+<summary>Compare five shells on scripts and public benchmarks (Linux)</summary>
 
-## 1.0.0 preview
+In our suite, Tonari was faster than Bash in 125 of 125 cases, ksh93 in 123 of 124, dash in 14 of 15 and zsh in 15 of 15. The chart above uses separate [hyperfine](https://github.com/sharkdp/hyperfine) measurements.
 
-With startup files disabled, Tonari reached the first login prompt in **0.931 ms** and Bash in **1.144 ms** on this WSL2 machine. The charts below measure separate processes running `true` or a shell loop, including launch and exit.
+Across the three public suites, Tonari ran **1.1–3.3× as fast as Bash**. Each cell shows the median speed ratio for cases shared by all five shells. A ratio of 1.00× means roughly equal performance.
 
-[![Six shells launching and exiting, then five running 10,000 increments. Tonari took 0.902 ms and 3.104 ms respectively.](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+| Suite | Cases | vs Bash | vs zsh | vs ksh93 | vs dash |
+|---|---:|---:|---:|---:|---:|
+| ShellBench | 47 | 3.28× | 3.17× | 1.34× | 1.19× |
+| Koala | 12 | 1.12× | 1.97× | 1.02× | 1.00× |
+| UnixBench | 4 | 1.23× | 1.82× | 1.15× | 1.00× |
 
-[Measurements, versions and commands](docs/benchmarks.md#readme-preview) · [More benchmarks](#speed)
+</details>
+
+<details>
+<summary>Compare memory use with Bash (Linux x86-64, WSL2)</summary>
+
+| Median RSS at the prompt (KiB) | Tonari | Bash 5.2.37 |
+|---|---:|---:|
+| 50,000 saved commands at startup | 3,948 | 9,508 |
+| After running `history 3` in that shell | 8,024 | 9,508 |
+| Empty history at startup | 2,840 | 3,680 |
+| After opening and closing a list of 20,000 completions three times | 4,564 | 4,852 |
+
+We measured four interactive tasks and 25 scripts after their first run. Bash used less memory in some tests when shared pages were counted proportionally (PSS). [Method and full results](docs/benchmarks.md#preview-memory)
+
+</details>
+
+<details>
+<summary>Earlier macOS measurements (Apple M1)</summary>
+
+In a separate Apple M1 comparison, Tonari used less memory than Bash after the first run in [22 of 25 workloads](docs/benchmarks.md#scalar-memory-20261216).
+
+| [Idle shell footprint](docs/benchmarks.md#idle-memory-20261216) (median on Apple M1, macOS) | Tonari | GNU Bash 5.3.20 |
+|---|---:|---:|
+| Empty history | 1,184 KiB | 2,736 KiB |
+| 50,000 saved commands | 2,400 KiB | 7,024 KiB |
+| After opening and closing a list of 20,000 completions three times | 2,528 KiB | 4,240 KiB |
+
+</details>
+
+Pre-release measurements, versions and reproduction steps for [Linux](docs/benchmarks.md#preview-five) and [macOS](docs/benchmarks.md#preview-macos)
 
 ## Built-in fish-style completion and history search
 
@@ -92,26 +161,6 @@ Tonari implements Bash syntax and behavior from scratch in Rust. [CI](.github/wo
 | brainbash | Brainfuck interpreter written in Bash | Ran unmodified and printed `A` |
 
 [Full test results](docs/compatibility.md#external-results) · [Differences from Bash](docs/compatibility.md#intentional-differences)
-
-## Speed
-
-With both shells already running on Apple M1, Tonari had a lower median first-run time than Bash in [all 25 workloads tested](docs/benchmarks.md#idle-memory-20261216).
-
-| Task (median on Apple M1, macOS) | Tonari | GNU Bash 5.3.20 |
-|---|---:|---:|
-| [Login to first prompt with bash-completion](docs/benchmarks.md#scalar-memory-20261216) | 32.8 ms | 57.7 ms |
-| [Tab to eighth visible name in a directory with 4,000 symlinks](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
-| [Launch with nvm and run `node --version`](docs/benchmarks.md#expansion-command-review) | 204 ms | 259 ms |
-
-## Memory
-
-In a separate Apple M1 comparison, Tonari used less memory than Bash after the first run in [22 of 25 workloads](docs/benchmarks.md#scalar-memory-20261216).
-
-| [Idle shell footprint](docs/benchmarks.md#idle-memory-20261216) (median on Apple M1, macOS) | Tonari | GNU Bash 5.3.20 |
-|---|---:|---:|
-| Empty history | 1,184 KiB | 2,736 KiB |
-| 50,000 saved commands | 2,400 KiB | 7,024 KiB |
-| After opening and closing a list of 20,000 completions three times | 2,528 KiB | 4,240 KiB |
 
 ## Acknowledgments
 

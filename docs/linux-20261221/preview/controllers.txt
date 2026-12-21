@@ -1,0 +1,45 @@
+cmp.sh: [[ ]] incompatible ['dash']
+null.sh: blank incompatible ['tonari', 'bash', 'zsh', 'ksh93', 'dash']
+Controller timeout for stringop2.sh: substr 1 echo | cut, order tonari,bash,zsh,ksh93,dash, attempt 1
+Controller timeout for stringop2.sh: substr 1 echo | cut, order tonari,bash,zsh,ksh93,dash, attempt 2
+stringop3.sh: str remove ^ longest cut here str incompatible ['dash']
+Controller timeout for stringop4.sh: str subst one echo | sed, order tonari,bash,zsh,ksh93,dash, attempt 1
+Controller timeout for stringop4.sh: str subst one echo | sed, order tonari,bash,zsh,ksh93,dash, attempt 2
+Controller timeout for stringop4.sh: str subst one echo | sed, order dash,ksh93,zsh,bash,tonari, attempt 1
+stringop4.sh: str subst front sed here str incompatible ['dash']
+Controller timeout for stringop2.sh: substr 1 cut here doc, order tonari,bash,zsh,ksh93,dash, attempt 1
+Controller timeout for stringop2.sh: substr 1 cut here doc, order tonari,bash,zsh,ksh93,dash, attempt 2
+Controller timeout for stringop2.sh: substr 1 cut here doc, order dash,ksh93,zsh,bash,tonari, attempt 1
+stringop2.sh: substr 2 cut here str incompatible ['dash']
+stringop3.sh: str remove ^ shortest cut here str incompatible ['dash']
+stringop4.sh: str subst all sed here str incompatible ['dash']
+stringop4.sh: str subst back builtin incompatible ['dash']
+assign.sh: local var incompatible ['ksh93']
+output.sh: print incompatible ['tonari', 'bash', 'zsh', 'ksh93', 'dash']
+stringop2.sh: substr 1 cut here str incompatible ['dash']
+Controller timeout for stringop2.sh: substr 2 expr, order tonari,bash,zsh,ksh93,dash, attempt 1
+stringop4.sh: str subst one sed here str incompatible ['dash']
+stringop4.sh: str subst front builtin incompatible ['dash']
+assign.sh: local var (typeset) incompatible ['dash']
+count.sh: typeset -i incompatible ['dash']
+stringop2.sh: substr 2 builtin incompatible ['dash']
+Controller timeout for stringop3.sh: str remove $ shortest cut here doc, order tonari,bash,zsh,ksh93,dash, attempt 1
+stringop3.sh: str remove $ longest cut here str incompatible ['dash']
+stringop4.sh: str subst all builtin incompatible ['dash']
+Controller timeout for cmp.sh: [ ], order dash,ksh93,zsh,bash,tonari, attempt 1
+count.sh: increment incompatible ['dash']
+Controller timeout for func.sh: func, order dash,ksh93,zsh,bash,tonari, attempt 1
+stringop2.sh: substr 1 builtin incompatible ['dash']
+Controller timeout for stringop3.sh: str remove ^ shortest echo | cut, order dash,ksh93,zsh,bash,tonari, attempt 1
+Controller timeout for stringop3.sh: str remove ^ shortest echo | cut, order dash,ksh93,zsh,bash,tonari, attempt 2
+Controller timeout for stringop3.sh: str remove ^ shortest echo | cut, order dash,ksh93,zsh,bash,tonari, attempt 3
+Controller timeout for stringop3.sh: str remove ^ longest cut here doc, order tonari,bash,zsh,ksh93,dash, attempt 1
+Controller timeout for stringop3.sh: str remove ^ longest cut here doc, order tonari,bash,zsh,ksh93,dash, attempt 2
+stringop3.sh: str remove $ shortest cut here str incompatible ['dash']
+stringop4.sh: str subst one builtin incompatible ['dash']
+Controller timeout for stringop4.sh: str subst front here doc, order tonari,bash,zsh,ksh93,dash, attempt 1
+stringop4.sh: str subst back sed here str incompatible ['dash']
+Controller timeout for subshell.sh: external command, order dash,ksh93,zsh,bash,tonari, attempt 1
+Controller timeout for subshell.sh: external command, order dash,ksh93,zsh,bash,tonari, attempt 2
+Controller timeout for subshell.sh: external command, order dash,ksh93,zsh,bash,tonari, attempt 3
+Controller timeout for subshell.sh: external command, order dash,ksh93,zsh,bash,tonari, attempt 1

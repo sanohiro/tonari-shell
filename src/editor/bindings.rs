@@ -160,7 +160,7 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
 }
 
 // Built from the same definitions as bind -p, including vi command prefixes.
-const fn default_keys(map: Keymap, escape: bool) -> [(Option<Action>, bool); 128] {
+const fn default_keys(map: Keymap, prefix: &[u8]) -> [(Option<Action>, bool); 128] {
     let mut table = [(None, false); 128];
     let mut a = 0;
     while a < ACTIONS.len() {
@@ -169,8 +169,11 @@ const fn default_keys(map: Keymap, escape: bool) -> [(Option<Action>, bool); 128
         let mut k = 0;
         while k < keys.len() {
             let key = keys[k];
-            let index = escape as usize;
-            if escape && (key[0] != 0x1b || key.len() == 1) {
+            let mut index = 0;
+            while index < prefix.len() && index < key.len() && key[index] == prefix[index] {
+                index += 1;
+            }
+            if index != prefix.len() || index == key.len() {
                 k += 1;
                 continue;
             }
@@ -186,16 +189,16 @@ const fn default_keys(map: Keymap, escape: bool) -> [(Option<Action>, bool); 128
     }
     table
 }
-static FIRST_KEY: [[(Option<Action>, bool); 128]; 3] = [
-    default_keys(Keymap::Emacs, false),
-    default_keys(Keymap::Insert, false),
-    default_keys(Keymap::Command, false),
-];
-static ESC_KEY: [[(Option<Action>, bool); 128]; 3] = [
-    default_keys(Keymap::Emacs, true),
-    default_keys(Keymap::Insert, true),
-    default_keys(Keymap::Command, true),
-];
+const fn keymaps(prefix: &[u8]) -> [[(Option<Action>, bool); 128]; 3] {
+    [
+        default_keys(Keymap::Emacs, prefix),
+        default_keys(Keymap::Insert, prefix),
+        default_keys(Keymap::Command, prefix),
+    ]
+}
+static FIRST_KEY: [[(Option<Action>, bool); 128]; 3] = keymaps(b"");
+static ESC_KEY: [[(Option<Action>, bool); 128]; 3] = keymaps(b"\x1b");
+static CSI_KEY: [[(Option<Action>, bool); 128]; 3] = keymaps(b"\x1b[");
 
 #[derive(Clone)]
 pub(super) enum Binding {
@@ -448,6 +451,7 @@ impl Bindings {
         let defaults = match seq {
             [byte @ 0..=127] => Some(FIRST_KEY[self.map as usize][*byte as usize]),
             [0x1b, byte @ 0..=127] => Some(ESC_KEY[self.map as usize][*byte as usize]),
+            [0x1b, b'[', byte @ 0..=127] => Some(CSI_KEY[self.map as usize][*byte as usize]),
             _ => None,
         };
         if let Some((default, prefix)) = defaults {
@@ -1179,23 +1183,26 @@ mod tests {
     use super::*;
     #[test]
     fn escape_prefix_table_matches_each_keymap() {
-        for map in [Keymap::Emacs, Keymap::Insert, Keymap::Command] {
-            for byte in 0..128_u8 {
-                let seq = [0x1b, byte];
-                let mut expected = (None, false);
-                for &(action, _, keys) in ACTIONS {
-                    for &binding in map.defaults(action, keys) {
-                        if binding == seq {
-                            expected.0.get_or_insert(action);
-                        } else if binding.starts_with(&seq) {
-                            expected.1 = true;
+        for (prefix, table) in [
+            (b"\x1b".as_slice(), &ESC_KEY),
+            (b"\x1b[".as_slice(), &CSI_KEY),
+        ] {
+            for map in [Keymap::Emacs, Keymap::Insert, Keymap::Command] {
+                for byte in 0..128_u8 {
+                    let mut seq = prefix.to_vec();
+                    seq.push(byte);
+                    let mut expected = (None, false);
+                    for &(action, _, keys) in ACTIONS {
+                        for &binding in map.defaults(action, keys) {
+                            if binding == seq {
+                                expected.0.get_or_insert(action);
+                            } else if binding.starts_with(&seq) {
+                                expected.1 = true;
+                            }
                         }
                     }
+                    assert!(table[map as usize][byte as usize] == expected, "{seq:?}");
                 }
-                assert!(
-                    ESC_KEY[map as usize][byte as usize] == expected,
-                    "ESC {byte}"
-                );
             }
         }
     }

@@ -294,7 +294,10 @@ bind 'set completion-query-items 0'
 """)
     with terminal(shell, home, "/usr/bin:/bin", rc, prompt=PROMPT, with_pid=True) as (pid, fd):
         os.write(fd, b'echo "$BASH_VERSION"\r')
-        banner = read_until(fd, PROMPT, initial=read_until(fd, b"\x1b[?2004l"))
+        # The submitted frame may contain the old prompt before echo runs.
+        # Wait for the next editor session before inspecting the version.
+        banner = read_until(fd, b"\x1b[?2004h")
+        read_until(fd, PROMPT, initial=banner.split(b"\x1b[?2004h", 1)[1])
         is_tonari = b"-tonari\r\n" in banner
         yield "ready", *memory(pid), 0.
 

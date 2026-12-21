@@ -152,7 +152,8 @@ impl Highlight {
         if same
             && self.path.as_ref().is_none_or(|(line, _)| line != text)
             && text.len() <= LIMIT
-            && self.simple_tail(start)
+            && (start == 0 && self.spans.is_empty() && self.word_tail.is_none()
+                || self.simple_tail(start))
             && (suffix
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -296,10 +297,46 @@ impl Highlight {
         draw_text(&text[offset..view.end], width, out, pos);
     }
 
+    fn known(word: &str, session: &crate::Session) -> bool {
+        crate::completion_spec::KEYWORDS.contains(&word)
+            || session.functions.contains_key(word)
+            || session.reads_aliases() && session.aliases.get(word).is_some()
+            || crate::execute::builtin_names().contains(&word)
+                && !session.disabled_builtins.contains(word)
+    }
+
+    // A full redraw can include names resolved entirely in memory. Leave
+    // filesystem probes until after the first frame, as for incremental edits.
+    pub(super) fn prime_command(&mut self, text: &str, session: &crate::Session) {
+        if self.enabled
+            && text.len() <= LIMIT
+            && let Some(word) = first_word(text)
+            && self.command.as_ref().is_none_or(|(prior, _)| prior != word)
+            && Self::known(word, session)
+        {
+            self.command = Some((word.into(), Style::Command));
+            self.source.clear();
+        }
+    }
+
+    fn update_paths(&mut self, text: &str, paths: Vec<Range<usize>>) -> bool {
+        // Compare with the underlines actually painted. A cached
+        // operand can have the same offsets but different spelling.
+        let changed = self.source != text
+            || self
+                .spans
+                .iter()
+                .filter_map(|(range, style)| (*style == Style::Path).then_some(range))
+                .ne(paths.iter());
+        self.path = Some((text.into(), paths));
+        changed
+    }
+
     pub(super) fn verify(
         &mut self,
         text: &str,
         session: &crate::Session,
+        has_hint: bool,
         waiting: &dyn Fn() -> bool,
     ) -> bool {
         if !self.enabled || text.len() > LIMIT {
@@ -310,16 +347,15 @@ impl Highlight {
         };
         let mut changed = false;
         if self.command.as_ref().is_none_or(|(prior, _)| prior != word) && !waiting() {
-            let known = crate::completion_spec::KEYWORDS.contains(&word)
-                || session.functions.contains_key(word)
-                || session.reads_aliases() && session.aliases.get(word).is_some()
-                || crate::execute::builtin_names().contains(&word)
-                    && !session.disabled_builtins.contains(word);
-            let found = if known {
+            let found = if Self::known(word, session) {
                 Some(true)
             } else if session.shopt.autocd {
                 // A directory can be a command. Leave ambiguous names neutral.
                 None
+            } else if has_hint && text.trim_start() == word && super::input::poll_readable(0, 1) {
+                // While the user types through a suggestion, let the next
+                // key cancel this speculative PATH lookup before spawning.
+                return false;
             } else if word.contains('/') {
                 let path = word.to_owned();
                 check_path(waiting, move || crate::execute::executable(path.as_ref()))
@@ -335,11 +371,13 @@ impl Highlight {
                         Style::Missing
                     },
                 ));
-                changed = true;
+                // A missing name stays neutral until the first word ends.
+                changed = found || text.trim_start().len() > word.len();
             }
         }
         let line = text.trim_start_matches([' ', '\t']);
-        if self.path.as_ref().is_none_or(|(line, _)| line != text)
+        if crate::complete::inline::checks_operands(word)
+            && self.path.as_ref().is_none_or(|(line, _)| line != text)
             && !waiting()
             && let Some(operands) =
                 session.passive_lookup(|| crate::complete::inline::operands(line, session))
@@ -362,12 +400,7 @@ impl Highlight {
                     Some(found)
                 },
             ) {
-                changed |= !paths.is_empty()
-                    || self
-                        .path
-                        .as_ref()
-                        .is_some_and(|(_, prior)| !prior.is_empty());
-                self.path = Some((text.into(), paths));
+                changed |= self.update_paths(text, paths);
             }
         }
         if changed {
@@ -630,6 +663,20 @@ mod tests {
             comments: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn only_repaint_changed_underlines() {
+        let mut h = enabled();
+        h.path = Some(("cat file".into(), vec![4..8]));
+        h.prepare("cat file x");
+        assert!(!h.update_paths("cat file x", vec![4..8]));
+        // Same offsets, new spelling. The old underline was not painted.
+        h.prepare("cat next x");
+        assert!(h.update_paths("cat next x", vec![4..8]));
+        h.source.clear();
+        h.prepare("cat next x");
+        assert!(h.update_paths("cat next x", vec![]));
     }
 
     #[test]

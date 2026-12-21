@@ -1,0 +1,24 @@
+case,order,tonari,bash,zsh,ksh93,dash
+assign.sh: local var,excluded,,,,,
+count.sh: posix,forward,5366095,572605,1274451,911795,2107753
+count.sh: posix,reverse,5017592,546597,1261414,895652,2024939
+eval.sh: command subs,forward,1487607,2415,2591,151476,3353
+eval.sh: command subs,reverse,1501853,2461,2605,152053,3700
+null.sh: define function,forward,6881147,812196,1625942,1364855,2857470
+null.sh: define function,reverse,7169288,795017,1628572,1384519,2761171
+output.sh: print,excluded,,,,,
+stringop2.sh: substr 1 cut here str,excluded,,,,,
+stringop2.sh: substr 2 expr,forward,1465,1032,1030,1560,1442
+stringop2.sh: substr 2 expr,reverse,1623,1166,1157,1550,1425
+stringop3.sh: str remove ^ longest builtin,forward,4272863,470203,803913,831665,1948193
+stringop3.sh: str remove ^ longest builtin,reverse,4249546,464103,764913,799758,1883332
+stringop3.sh: str remove $ shortest echo | cut,forward,987,704,645,1046,817
+stringop3.sh: str remove $ shortest echo | cut,reverse,983,680,635,1038,815
+stringop3.sh: str remove $ longest cut here doc,forward,1050,769,965,1314,1287
+stringop3.sh: str remove $ longest cut here doc,reverse,1035,764,970,1319,1286
+stringop4.sh: str subst one sed here str,excluded,,,,,
+stringop4.sh: str subst front builtin,excluded,,,,,
+stringop4.sh: str subst back echo | sed,forward,723,548,523,719,592
+stringop4.sh: str subst back echo | sed,reverse,718,541,521,767,627
+subshell.sh: subshell,forward,5961609,2553,2349,211693,3844
+subshell.sh: subshell,reverse,5996738,2712,2499,228707,3889

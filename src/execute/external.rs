@@ -5,7 +5,6 @@ pub(crate) struct Environment {
     original_underscore: *const libc::c_char,
     buffer: String,
     entries: Vec<EntrySpan>,
-    generation: Option<(u64, u64)>,
     has_dynamic: bool,
     parent: Option<Rc<Environment>>,
 }
@@ -50,13 +49,6 @@ impl EntrySpan {
     }
 }
 
-fn is_dynamic_env_name(name: &str) -> bool {
-    matches!(
-        name,
-        "BASHOPTS" | "SHELLOPTS" | "BASHPID" | "BASH_ARGV0" | "BASH_SUBSHELL" | "LINENO"
-    )
-}
-
 struct LaunchPointers {
     pointers: Vec<*const libc::c_char>,
     underscore_entry: Vec<u8>,
@@ -94,11 +86,7 @@ impl Environment {
             .chain(self.own_changes())
     }
 
-    fn overlay(
-        base: &Rc<Self>,
-        overrides: &[(&str, Option<&str>)],
-        generation: (u64, u64),
-    ) -> io::Result<Rc<Self>> {
+    fn overlay(base: &Rc<Self>, overrides: &[(&str, Option<&str>)]) -> io::Result<Rc<Self>> {
         let total_bytes: usize = overrides
             .iter()
             .map(|(k, v)| k.len() + v.map_or(0, |s| s.len() + 2))
@@ -147,7 +135,6 @@ impl Environment {
             }),
             buffer,
             entries,
-            generation: Some(generation),
             has_dynamic: false,
             parent: Some(base.clone()),
         }))
@@ -162,7 +149,7 @@ impl Environment {
         let generation = session.env_generation();
         let cacheable = !replace && assignments.is_empty() && arrays.names().next().is_none();
         if cacheable && let Some(cached) = &*session.external_env.borrow() {
-            if !cached.has_dynamic && cached.generation == Some(generation) {
+            if !cached.has_dynamic && session.external_env_generation.get() == generation {
                 return Ok(cached.clone());
             }
             let mut live = session.environment_changes(assignments);
@@ -173,6 +160,9 @@ impl Environment {
                     .is_some_and(|(k, v)| key == k && value.as_deref() == v)
             }) && entries.next().is_none()
             {
+                // An equal reassignment leaves the snapshot valid. Record
+                // this in the session, since clones can share the same Rc.
+                session.external_env_generation.set(generation);
                 return Ok(cached.clone());
             }
         }
@@ -181,7 +171,9 @@ impl Environment {
                 let cached = session.external_env.borrow();
                 cached
                     .as_ref()
-                    .filter(|env| !env.has_dynamic && env.generation == Some(generation))
+                    .filter(|env| {
+                        !env.has_dynamic && session.external_env_generation.get() == generation
+                    })
                     .cloned()
             };
             if let Some(base) = base {
@@ -199,7 +191,6 @@ impl Environment {
 
                 if let Some(cached) = &*session.external_command_env.borrow()
                     && cached.parent.as_ref().is_some_and(|p| Rc::ptr_eq(p, &base))
-                    && cached.generation == Some(generation)
                     && cached.entries.len() == overrides.len()
                     && cached
                         .own_changes()
@@ -208,7 +199,7 @@ impl Environment {
                 {
                     return Ok(cached.clone());
                 }
-                let env = Self::overlay(&base, &overrides, generation)?;
+                let env = Self::overlay(&base, &overrides)?;
                 let retained = env.entries.capacity() * size_of::<EntrySpan>()
                     + env.buffer.capacity()
                     + env.launch.borrow().pointers.capacity() * size_of::<*const libc::c_char>();
@@ -279,7 +270,7 @@ impl Environment {
         let mut entries = Vec::with_capacity(changes.len());
         let mut has_dynamic = false;
         for (k, v) in &changes {
-            has_dynamic |= is_dynamic_env_name(k);
+            has_dynamic |= Session::DYNAMIC_ENV_NAMES.contains(&k);
             entries.push(EntrySpan::push(&mut buffer, k, v.as_deref()));
         }
         let mut effective: Vec<_> = entries.to_vec();
@@ -335,7 +326,6 @@ impl Environment {
             }),
             buffer,
             entries,
-            generation: cacheable.then_some(generation),
             has_dynamic,
             parent: None,
         });
@@ -350,6 +340,9 @@ impl Environment {
             + env.buffer.capacity()
             + env.launch.borrow().pointers.capacity() * size_of::<*const libc::c_char>();
         if retained <= crate::session::CHILD_ENVIRONMENT_CACHE_BYTES {
+            if cacheable {
+                session.external_env_generation.set(generation);
+            }
             *cache.borrow_mut() = Some(env.clone());
         }
         Ok(env)
@@ -464,7 +457,6 @@ impl External {
                 Rc::new(Environment {
                     buffer: String::new(),
                     entries: Vec::new(),
-                    generation: None,
                     has_dynamic: false,
                     parent: None,
                     original_underscore: std::ptr::null(),
@@ -500,6 +492,9 @@ impl External {
         launch.pointers[slot] = if self.environment.export_command_path() {
             if launch.underscore_entry.get(2..) != Some(path.to_bytes_with_nul()) {
                 launch.underscore_entry.clear();
+                launch
+                    .underscore_entry
+                    .reserve(2 + path.to_bytes_with_nul().len());
                 launch.underscore_entry.extend_from_slice(b"_=");
                 launch
                     .underscore_entry

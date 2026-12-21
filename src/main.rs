@@ -1,3 +1,8 @@
+// Keep the default unwinder for builds that propagate Rust panics.
+#[cfg(all(tonari_static_unwind, panic = "abort"))]
+#[link(name = "gcc_eh", kind = "static", modifiers = "-bundle")]
+unsafe extern "C" {}
+
 // Diagnostics are best-effort, including when stderr is no longer writable.
 macro_rules! stderr_text {
     ($($arg:tt)*) => { crate::write_stderr(format_args!($($arg)*)) };

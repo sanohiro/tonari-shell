@@ -1,0 +1,24 @@
+case,order,tonari,bash,zsh,ksh93,dash
+cmp.sh: [ ],forward,2933856,429446,316120,1322800,1235247
+cmp.sh: [ ],reverse,2756410,424082,307192,1254470,1229376
+count.sh: increment,excluded,,,,,
+func.sh: func,forward,1821650,268086,104020,874747,2031550
+func.sh: func,reverse,1927417,387647,110217,894514,2156180
+null.sh: : command,forward,6259903,693809,624171,1317058,2781172
+null.sh: : command,reverse,6378515,715778,628299,1403445,2718479
+stringop2.sh: substr 1 builtin,excluded,,,,,
+stringop2.sh: substr 2 echo | cut,forward,980,684,625,1041,825
+stringop2.sh: substr 2 echo | cut,reverse,992,691,638,1038,825
+stringop3.sh: str remove ^ shortest echo | cut,forward,981,684,649,1039,825
+stringop3.sh: str remove ^ shortest echo | cut,reverse,1190,822,787,1198,983
+stringop3.sh: str remove ^ longest cut here doc,forward,1293,998,1221,1578,1610
+stringop3.sh: str remove ^ longest cut here doc,reverse,1319,997,1202,1583,1608
+stringop3.sh: str remove $ shortest cut here str,excluded,,,,,
+stringop4.sh: str subst one builtin,excluded,,,,,
+stringop4.sh: str subst all echo | sed,forward,918,683,665,929,809
+stringop4.sh: str subst all echo | sed,reverse,908,686,668,930,812
+stringop4.sh: str subst front here doc,forward,954,780,884,1086,1073
+stringop4.sh: str subst front here doc,reverse,953,775,882,1095,1065
+stringop4.sh: str subst back sed here str,excluded,,,,,
+subshell.sh: external command,forward,2122,1693,1531,2115,2191
+subshell.sh: external command,reverse,2137,1671,1505,2098,2199

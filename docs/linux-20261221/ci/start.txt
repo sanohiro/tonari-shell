@@ -1,0 +1,13 @@
+scenario | shell | exec to prompt | first echo (median / p95 ms)
+clean | Tonari | 0.630 / 0.702 | 0.089 / 0.123
+clean | /usr/bin/bash | 1.191 / 1.328 | 0.081 / 0.103
+forced interactive | Tonari | 0.640 / 0.693 | 0.087 / 0.131
+forced interactive | /usr/bin/bash | 1.163 / 1.254 | 0.086 / 0.110
+system inputrc | Tonari | 0.675 / 0.780 | 0.095 / 0.108
+system inputrc | /usr/bin/bash | 1.198 / 1.337 | 0.082 / 0.105
+user inputrc | Tonari | 0.637 / 0.743 | 0.094 / 0.101
+user inputrc | /usr/bin/bash | 1.166 / 1.288 | 0.082 / 0.104
+large environment | Tonari | 0.838 / 0.915 | 0.097 / 0.124
+large environment | /usr/bin/bash | 1.439 / 1.512 | 0.100 / 0.128
+4 MiB journal | Tonari | 2.196 / 2.334 | 0.284 / 0.379
+8 MiB journal | Tonari | 2.148 / 2.349 | 0.646 / 0.758

@@ -90,7 +90,14 @@ fn main_stack_bounds() -> Option<(usize, usize)> {
     // musl's pthread_getattr_np reports only the currently mapped main
     // stack. Linux grows this mapping toward the preceding VMA.
     let origin = MAIN_STACK_ORIGIN.get();
-    let maps = std::fs::read("/proc/self/maps").ok()?;
+    // procfs reports a zero length. Reserve a page for ordinary process
+    // maps instead of reading them through a series of tiny buffers.
+    use std::io::Read;
+    let mut maps = Vec::with_capacity(4096);
+    std::fs::File::open("/proc/self/maps")
+        .ok()?
+        .read_to_end(&mut maps)
+        .ok()?;
     let mut previous_end = 0usize;
     for line in maps.split(|&byte| byte == b'\n') {
         let range = std::str::from_utf8(line.split(|&byte| byte == b' ').next()?).ok()?;

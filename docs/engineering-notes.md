@@ -1,5 +1,332 @@
 # Engineering notes / 開発知見
 
+## 2026-12-21 · Linux preview memory and PTY boundaries / Linux のメモリ測定と端末出力の境界
+
+On WSL2, `tools/bench_shell_memory.py --picker 20000` could time out
+waiting for Bash's pager after Tonari had printed “Tab select”.
+Reproduced with `/tmp/k4/pkg/shell-current/tonari` (22e2b7e CI, 0.2.9).
+The PTY command `printf '%s\n' "${BASH_VERSION-}"` confirmed
+`5.2.0(1)-tonari`. The submitted `echo "$BASH_VERSION"` frame contained
+the old prompt before the paste-mode reset. The version arrived in
+the next read. The driver now waits for bracketed paste to resume and
+looks for the next prompt after that boundary. Repeat the picker in
+both shell orders and verify the argument after each dismissal.
+
+Use both PSS and RSS for the same process at the same checkpoint.
+Sharing changes the order between shells. Also check the first history
+command after startup, since the prompt can precede history loading.
+[Linux measurements and commands](benchmarks.md#preview-memory)
+
+WSL2 で上記の補完試験を行うと、Tonari が候補を表示しているのに測定側が
+Bash のページ送りを待って停止する現象を再現した。バージョン確認の入力を
+確定した画面には直前のプロンプトが含まれ、バージョンは次の読み取りで
+届いた。測定側でブラケットペーストの再開を待ち、その後のプロンプトを
+確認するように修正した。実行順を入れ替え、一覧を閉じた後の引数も検証した。
+メモリの大小は共有ページの数え方や履歴の初回利用で変わるため、同じ時点で
+PSS と RSS を記録する。[測定結果とコマンド](benchmarks.md#preview-memory)
+
+## 2026-12-21 · Timing the completed command / 補完後の出力までの計測
+
+On Apple M1, most of the time Homebrew Bash 5.3.20 took to launch,
+complete a path and print it elapsed between Tab and the completed
+filename. The first prompt alone misses this wait. Keep the two
+measurements separate. Run the [same PTY sequence as on Linux](benchmarks.md#preview-macos)
+and compare the `prompt`, `tab` and `startup-output` columns. The
+driver checks the completed name and the output after Enter.
+
+Apple M1 の Homebrew Bash 5.3.20 では、起動からパスを補完して出力するまでの
+時間の大半を、Tab を押してからファイル名が表示されるまでに費やした。
+初回プロンプトだけではこの待ち時間が分からないので、出力までの時間も
+別に示す。[Linux と同じ端末試験](benchmarks.md#preview-macos)で補完した
+名前と Enter 後の出力を確認し、`prompt`、`tab`、`startup-output` の列を比べる。
+
+## 2026-12-21 · Five-shell comparisons / 5シェルの比較
+
+A two-shell pass count cannot be reused for a five-shell table. Bash and
+zsh can both run a local declaration that fails in ksh93, and dash
+rejects here strings. Run each ShellBench witness once in every shell,
+using `command -v foo` only for the function check outside timing. Keep
+the same successful cases across all columns. A median speed ratio of
+one can still hide differences in individual pipelines. Publish per-case
+measurements alongside the summary. [Inputs, commands and results](benchmarks.md#preview-five)
+
+2シェルの比較件数を5シェルの表に流用できない。例えば ksh93 では
+`local`、dash ではヒアストリングを使う項目が失敗した。ShellBench の
+計時前に各ケースを全シェルで1回ずつ確認し、関数の有無だけは
+`command -v foo` で調べる。全列の対象をそろえ、中央値だけでは見えない
+パイプラインごとの違いを[実測と再現手順](benchmarks.md#preview-five)に残した。
+
+## 2026-12-21 · Queued input and exported values / 連続入力と環境変数
+
+A PTY can return the typed command before its output. End the argument
+with two single quotes in the warm editing probe. Only the executed
+`echo` can now put the measured word directly before CRLF. In
+`editor::line`, a kill followed immediately by ordinary text can skip the
+empty draft. An unbound queued Enter can paint the final frame with its
+newline. Keep the edit actions, key bindings and foreground input boundary.
+Exercise `test_replaced_draft_keeps_bindings_and_foreground_input`.
+
+An equal export reassignment advances the generation without changing
+the external environment. Once `Environment::prepare` has verified the
+snapshot, remember that generation in the session. Clones can share the
+same snapshot and have different bindings. Keep checking dynamic exports.
+For small redirected captures, prepare the reusable `_=` buffer before
+fork. The substitution shell still parents the utility. Run
+`test_revalidated_exports_and_prefixed_commands` and
+`test_here_capture_context`. [Linux measurements](benchmarks.md#queued-input)
+
+端末ではコマンドの入力表示を実行結果と取り違えることがある。起動済みの
+シェルの試験では引数の末尾に空の引用符を付け、実行結果だけが計測対象語の
+直後に改行を出すようにした。行の削除直後に通常文字が届いていれば空行の
+描画を省ける。標準の Enter が続くときは確定行と改行を一度に出力する。
+編集操作とキー設定、子プロセスが読む入力の境界は維持する。
+
+同じ値の再代入でも環境変数の世代は進む。全項目が一致したら照合済みの世代を
+セッションごとに更新する。複製先と共有する環境本体に世代を書き戻すと、
+別々の代入を区別できない。動的な値は毎回確認する。小さなヒア入力を伴う
+コマンド置換では `_=` の領域を fork 前に用意し、実行するコマンドの親には
+置換用シェルを残す。上記の回帰試験と[Linux 実測](benchmarks.md#queued-input)を参照。
+
+Separate observation on 2026-12-21, WSL2 x86-64. The previous
+`/tmp/k4/base` (CI 0f13909, Tonari 0.2.9, BASH_VERSION 5.2.0(1)-tonari)
+and the development build `/tmp/k4/field` consistently print `1 0` for
+`export BASH_SUBSHELL; a=$(/usr/bin/printenv BASH_SUBSHELL <<<hi); echo "$a $BASH_SUBSHELL"`.
+Bash 5.3.20 prints `0 0`. Tonari exports the active depth through
+`environment_changes`. This predates the launch changes and is outside
+this performance pass.
+
+別件の観測。同じ入力で Bash 5.3.20 の期待値は `0 0`、変更前の Tonari
+と試作版は繰り返し `1 0` になった。Tonari は現在の置換の深さを環境に
+反映する。今回の高速化より前からの差で、ここでは挙動を変更していない。
+
+## 2026-12-21 · Python process timing / Python のプロセス計時
+
+In CPython 3.14.6 on Linux, `Popen._wait(timeout=...)` uses nonblocking
+waitpid followed by sleeps starting at 1 ms. A process can close its
+output before it is reapable. On WSL2 this affected short Tonari and
+Bash commands at different rates and reversed comparisons. Count
+`subprocess.time.sleep` calls and repeat with blocking waitpid. Keep
+a timeout around the driver to bound the run. [Both measurements](benchmarks.md#ci-wait)
+
+Linux の CPython 3.14.6 でタイムアウト付きの終了待ちを使うと、出力が
+閉じた時点で終了状態を回収できない場合にまず 1 ms 休止する。WSL2 では
+シェルごとに発生率が異なり、短い処理の順位が逆転した。上記の関数の
+呼び出し回数を数え、計測全体に制限時間を設けた通常の終了待ちでも比較する。
+[両方式の実測](benchmarks.md#ci-wait)を参照。
+
+## 2026-12-21 · Editor redraws and separate observations / 再描画と別件の観測
+
+`Highlight::update_paths` compares validated operands with the underlines
+in the rendered frame. Two spellings can occupy the same range. Verify
+with `cargo test --locked only_repaint_changed_underlines`. When a history
+hint is already on screen, an unfinished command can start a PATH worker
+for every keystroke. Give the next input up to 1 ms to cancel that work.
+An idle external name can therefore receive its color up to one polling
+interval later. See [Linux PTY measurements](benchmarks.md#editor-input).
+
+下線の更新は実際に描いた範囲と照合する。文字数が同じ別のパスへの
+置き換えも上記テストで確認できる。履歴候補を表示済みのとき、コマンド名の
+入力途中で毎回 PATH 探索を始めず、最大 1 ms の間に次の入力が来れば
+そちらを優先する。外部コマンドの色付け開始はその分遅れる場合がある。
+[Linux の計測](benchmarks.md#editor-input)を参照。
+
+Separate PTY observations on WSL2, reproduced on Tonari 0.2.9 at
+`/tmp/keys/final` (43686e1 source) and `/tmp/k2/quiet` (editor trial).
+`printf '%s\n' "${BASH_VERSION-}"` gave `5.2.0(1)-tonari`. Causes unconfirmed.
+These predate the redraw work.
+
+- After `bind '"xy": self-insert'`, typing `echo xy` prints x. Bash 5.3
+  inserts y. With `complete -W 'alphabet' echo` and `bind '"h": self-insert'`,
+  type `echo alp`, wait for the hint and send h, Right and Enter together.
+  It prints alph instead of accepting alphabet.
+- Underline an existing foo in `cat foo`, remove foo from another process,
+  then send x and DEL together. Ctrl-L still underlines the absent file.
+  With a private PATH containing zzabcdef, type zzab, create executable
+  zzabc externally and type c. The longer suffix remains visible although
+  typing zzabc at a fresh prompt offers none.
+
+上記2つの実行ファイルで再現した既存の別件で、原因は未確認。
+複数キーの self-insert は Bash の末尾文字と異なり先頭文字を挿入し、
+明示的に割り当てた h と右矢印を続けて送ると表示中の候補を受理しない。
+編集中に外部でファイルを削除すると下線が残る場合がある。完全一致する
+実行ファイルを追加した場合にも、以前の長い候補が残ることがある。
+
+## 2026-12-20 · Command color on recall / 履歴呼び出し時のコマンド色
+
+On WSL2, a PTY trace showed a plain line followed by the same line with
+a green builtin name after recall. The second write can overlap the next
+keystroke. For full redraws, `EditorState::render_frame` now resolves
+keywords, functions, active aliases and enabled builtins in memory before
+painting. Keep filesystem checks in `Highlight::verify` after display.
+Incremental edits can emit adjacent spans of the same color. Use Ctrl-L
+when checking contiguous spans and check the first frame separately with
+`python3 tests/shell.py "$T" -k recall_colors -k syntax_colors`.
+[PTY measurements and controls](benchmarks.md#linux-redraw)
+
+WSL2 の疑似端末で履歴を呼び出すと、組み込み名を緑にするために同じ行を
+もう一度書き出していた。次のキー操作と重なるため、全体を描くときは
+予約語、関数、有効なエイリアスと組み込みを先にメモリ上で判定する。
+ファイルの確認は初回表示後に残す。差分描画では同色の範囲が分かれるので、
+連続した色の検査では Ctrl-L で再描画し、履歴の初回表示は別に検査する。
+上記コマンドと[計測記録](benchmarks.md#linux-redraw)で確認できる。
+
+## 2026-12-20 · Repeated record processing / レコード処理の反復
+
+In `PreparedCommand::literal_builtin`, classify the spelling of literal
+`read -r` targets once. Never cache the binding. `assign_fields` still
+checks export state, references and variable attributes at each write.
+Keep the input offset check for other consumers and file edits. The direct
+top-level dispatch retains arithmetic status and substitution cleanup.
+Verify with `python3 tests/shell.py "$T" -k raw_read_fields -k loop_read`.
+
+In `Matcher::matches_session` and `matches`, a simple `?` pattern with
+an ASCII subject prefix can reject a longer value without allocating a
+C string. Compiling that distinction once avoids scanning a long pattern
+for each short subject. The trial at `bdb8d90` scanned every time, which
+made the inverse workload slower. Keep the locale-aware fallback when
+the relevant bytes include non-ASCII text. Test with
+`python3 tests/shell.py "$T" -k question_pattern_width -k fixed_question_case`. See [measurements](benchmarks.md#linux-records).
+
+リテラルの `read -r` では代入先の名前の種類を初回に判定する。変数の
+参照先、属性、export 状態は毎回確認し、他の読み手やファイルの変更を
+見落とさないよう入力位置も確認する。トップレベルで直接呼ぶ場合も
+算術展開用の終了状態とプロセス置換の後処理を維持した。
+
+単純な `?` パターンでは先頭の必要な範囲が ASCII なら、長すぎる値の
+全体を C 文字列にコピーせずに不一致を判定できる。逆に短い値と長い
+パターンでは、試作版 `bdb8d90` がパターン全体を毎回調べて遅くなった。
+種類の判定をコンパイル時に移し、非 ASCII の照合はロケールに従う。
+上記テストと[計測記録](benchmarks.md#linux-records)を参照。
+
+## 2026-12-20 · Decimal output in printf / printf の十進出力
+
+In `session::printf::render`, bare `%d`, `%i` and `%u` were still parsing
+a field specification and formatting through `write!`. Reusing the operand
+parsers preserves octal, hex and character input and diagnostic ordering.
+Append the decimal digits from the existing itoa buffer directly. These
+fields consume no cache slot on any repetition. Keep widths, precision
+and flags on the general path. Check `tests/shell.py -k printf` and the
+[loop and bulk measurements](benchmarks.md#bare-decimal). ShellBench's
+literal `printf "test\n"` does not exercise numeric formatting.
+
+`session::printf::render` では、幅などの指定がない `%d`、`%i`、`%u` にも
+書式解析と `write!` が残っていた。引数の読み取りは共通にして、八進・
+十六進・文字入力と診断順を保ち、itoa の十進表現を出力に直接追加する。
+繰り返し時もこれらの変換にキャッシュ枠は使わない。幅・精度・フラグ付きは
+従来どおり。上記テストと[一括出力・反復実行](benchmarks.md#bare-decimal)
+で確認できる。ShellBench の printf は固定文字列なので対象外。
+
+## 2026-12-20 · Here input in command substitution / コマンド置換の標準入力
+
+On Linux x86-64 WSL2, the trial executable `/tmp/wins/cached` printed
+`0:2` for the following input. Bash 5.3 and Tonari at `2715c26` printed
+`0:3`. The trial sampled exported LINENO before entering the child.
+
+```sh
+export LINENO
+a=$(
+ printenv LINENO <<<hi)
+echo "$?:$a"
+```
+
+A second reproducible trial regression in `/tmp/wins/candidate` (`3a886d6`)
+printed `hi` for `echo "${ set -n; }$(cat <<<hi)"`. Bash 5.3 and the
+previous Tonari printed an empty line. Direct launch bypassed the
+statement evaluator's noexec check after the first expansion changed it.
+
+Linux x86-64 WSL2 の試作版 `/tmp/wins/cached` は、上の入力で
+子シェルに入る前に export 済みの LINENO を読み、Bash 5.3 と
+`2715c26` の `0:3` に対して `0:2` を返した。次の試作版
+`/tmp/wins/candidate`（`3a886d6`）では上の echo が空行の代わりに
+`hi` を出力した。先の展開で有効になった noexec を文の評価器で
+確認する前に起動したため。どちらも再現を確認した。
+
+`prepare_here_capture` now checks noexec and dynamic exports before
+preparing a launch. It counts borrowed input bytes before cloning so
+large values expand once. For a short, inert input it builds argv, the
+environment and stdin file actions before fork. The substitution shell
+still launches the external command and waits for it. Removing that
+process would change the utility's parent. Check `tests/shell.py` with
+`-k here_capture` and `-k redirected_capture_parent_identity`. The
+[measurements](benchmarks.md#here-capture) separate launch savings from
+variation between ShellBench runs.
+
+`prepare_here_capture` は起動準備の前に noexec と動的変数の export を
+確認する。入力の長さをコピー前に数え、大きな値の展開を一度に抑える。
+副作用のない短い入力では、引数・環境・標準入力の設定を fork 前に用意し、
+置換用シェルが外部コマンドを起動して終了を待つ。このプロセスを省くと
+外部コマンドから見える親が変わる。上記のテストで確認できる。
+[実測記録](benchmarks.md#here-capture)では、起動準備の短縮と
+ShellBench の実行ごとのばらつきを分けて示す。
+
+## 2026-12-20 · Reusing raw read lengths / 行長の再利用
+
+With the [log report](benchmarks.md#field-read-preview), `strace -c` showed
+2,001 lseek calls for 1,000 records. Extending the loop's byte-count
+predictions to literal `read -r k v` cut that to 1,035. Never retain unread
+file contents. A body reader, file edits and changed IFS must remain
+visible. Check `tests/shell.py` with `-k raw_read_fields -k loop_read`.
+Keep [public suite results](benchmarks.md#public-preview) tied to the
+tested build. Linux also runs GNU expr substr, so its denominator differs.
+
+[ログ集計](benchmarks.md#field-read-preview)の1,000行で lseek は2,001回。
+固定名の `read -r k v` でも行のバイト数だけを予測すると1,035回に減った。
+未読の内容は保持せず、途中の読み取り、書き換え、IFS 変更を反映する。
+上記テストで確認。[公開ベンチ](benchmarks.md#public-preview)は測定版を明記。
+Linux は GNU expr substr も実行できるため比較件数が異なる。
+
+## 2026-12-20 · Queued acceptance / 連続入力での補完確定
+
+On WSL2 x86-64, the experimental 0.2.9 binary `/tmp/opt/second` (based on
+`f8236ab`) reproduced a regression with no history and a file named
+`zebrazz`. Type `echo z`, wait for the dim suffix, then send `e`, Right,
+Enter in one packet. It printed `ze` instead of `zebrazz`. The extra
+worker-side check for readable stdin saw the queued Enter even during
+explicit acceptance. Removing that check restored the result in
+`/tmp/opt/third`. Keep cancellation under the caller's predicate.
+Run `tests/shell.py` with `-k accept_before_queued_enter`.
+
+WSL2 x86-64 で試作版 `/tmp/opt/second`（0.2.9、`f8236ab` ベース）に再現。
+履歴なしで `zebrazz` を置き、`echo z` の薄い補完が出たら e、右矢印、Enter を
+一括送信すると、期待した `zebrazz` が `ze` になった。試作で追加したワーカーの
+入力確認が明示的な確定時にも後続の Enter を検知したため。確認を外し、
+中断の判断を呼び出し元に戻した `/tmp/opt/third` で上記の回帰テストが通った。
+
+## 2026-12-20 · Timing the release / 配布版の計測
+
+The static musl CI build already launched faster than dash here. The GNU
+link change cannot explain that result. Keep the build identity with each
+measurement and check interaction separately. A shorter time to first
+prompt did not predict Tab or history latency. Reproduce with
+[the PTY, hyperfine and UnixBench commands](benchmarks.md#readme-preview).
+
+この環境で静的 musl 配布版は GNU 版のリンク変更前から dash より起動が速い。
+ビルドを明記し、初回表示とキー操作を分けて測る。初回表示の優位は Tab や
+履歴呼び出しには及ばなかった。[再現手順](benchmarks.md#readme-preview)
+
+## 2026-12-20 · Linux startup and the unwinder / Linux 起動時のリンク
+
+The original README comparison used a local Cargo release. On native x86-64
+GNU/Linux, `strace -e openat,mmap target/release/tonari -c true` showed
+that even a shell doing no I/O mapped libgcc_s. The compiler's libgcc_eh
+archive can satisfy Rust's unwind references during linking. Check
+`readelf -d target/release/tonari | grep NEEDED` after a locked release
+build. On Pengwin the list changed from libgcc_s and libc to libc alone.
+Cargo's build script did not expose the final crate's abort policy in
+the initial probe. Check `panic = "abort"` in the binary itself.
+Skip the optimization for cross builds, missing archives, non-GNU targets
+and builds that unwind panics. This keeps the static musl release path
+independent of the host compiler's unwinder.
+[Measurements and controls](benchmarks.md#linux-gnu-launch)
+
+旧 README で使った通常の Cargo ビルドでは、`true` だけでも libgcc_s の読み込みが
+発生した。GNU/Linux のネイティブビルドでコンパイラ付属の libgcc_eh が
+利用できる場合は、リンク時にアンワインド用シンボルを解決する。
+上記の readelf で Pengwin 上の共有依存が libc のみになることを確認した。
+最初の試行ではビルドスクリプトで最終バイナリの panic 設定を判定できなかったため、
+実行ファイル側で確認する。クロスビルド、アーカイブのない環境、panic を
+巻き戻す設定、配布用の静的 musl ビルドは従来のリンク方法を維持する。
+
 ## 2026-12-20 · Closing the December 19 audit / 12 月 19 日の監査の残件
 
 The earlier status rollback is superseded. GNU `builtins/common.c` sets

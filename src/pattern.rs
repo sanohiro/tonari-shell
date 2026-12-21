@@ -212,7 +212,10 @@ pub(crate) enum Matcher<T> {
     Star(T, usize),
     Stars(T, usize, usize),
     AsciiList(T, [u64; 2]),
-    Native(CString),
+    Native {
+        pattern: CString,
+        ascii_questions: bool,
+    },
     Bracket(Box<bracket::BracketPattern>, T),
     Invalid,
 }
@@ -283,9 +286,23 @@ impl<T: AsRef<str>> Matcher<T> {
             }
             let mut quoted = text.to_owned();
             quoted.push('\\');
-            return CString::new(quoted).map_or(Self::Invalid, Self::Native);
+            return CString::new(quoted).map_or(Self::Invalid, |pattern| Self::Native {
+                pattern,
+                ascii_questions: false,
+            });
         }
-        CString::new(text).map_or(Self::Invalid, Self::Native)
+        // Classify once. A loop can match the same long pattern against
+        // thousands of short subjects.
+        let ascii_questions = !pathname
+            && text.is_ascii()
+            && !text
+                .as_bytes()
+                .iter()
+                .any(|b| matches!(b, b'*' | b'[' | b'\\'));
+        CString::new(text).map_or(Self::Invalid, |pattern| Self::Native {
+            pattern,
+            ascii_questions,
+        })
     }
 
     // Call with the matching locale active for Native. Directory entries also
@@ -329,7 +346,7 @@ impl<T: AsRef<str>> Matcher<T> {
             Self::AsciiList(_, mask) => {
                 matches!(value, &[b] if b.is_ascii() && mask[(b / 64) as usize] & (1 << (b % 64)) != 0)
             }
-            Self::Native(pattern) => {
+            Self::Native { pattern, .. } => {
                 let test = |name: &CStr| unsafe {
                     libc::fnmatch(
                         pattern.as_ptr(),
@@ -359,7 +376,7 @@ impl<T: AsRef<str>> Matcher<T> {
             | Self::Star(s, _)
             | Self::Stars(s, ..)
             | Self::Bracket(_, s) => s.as_ref(),
-            Self::Native(s) => s.to_str().unwrap(),
+            Self::Native { pattern, .. } => pattern.to_str().unwrap(),
             Self::Invalid => "",
         }
     }
@@ -380,9 +397,36 @@ impl<T: AsRef<str>> Matcher<T> {
         extended::session_match(value, self.source(), extended, session)
     }
 
+    // A plain question mark consumes one ASCII byte in every supported
+    // locale. If that prefix is already as long as the pattern, any extra
+    // input rules out a match without copying the entire subject for fnmatch.
+    fn ascii_questions(&self, value: &str) -> Option<bool> {
+        let Self::Native {
+            pattern,
+            ascii_questions: true,
+        } = self
+        else {
+            return None;
+        };
+        let bytes = pattern.as_bytes();
+        if !value.as_bytes()[..value.len().min(bytes.len())].is_ascii() {
+            return None;
+        }
+        Some(
+            bytes.len() == value.len()
+                && bytes
+                    .iter()
+                    .zip(value.bytes())
+                    .all(|(&p, v)| v != 0 && (p == b'?' || p == v)),
+        )
+    }
+
     pub(crate) fn matches_session(&self, value: &str, session: &crate::Session) -> bool {
-        if !matches!(self, Self::Bracket(..) | Self::Native(_)) {
-            return self.matches(value);
+        if let Some(result) = self.ascii_questions(value) {
+            return result;
+        }
+        if !matches!(self, Self::Bracket(..) | Self::Native { .. }) {
+            return self.matches_in_locale(value);
         }
         if !session.shopt.globasciiranges {
             sync_ranges(session);
@@ -394,11 +438,16 @@ impl<T: AsRef<str>> Matcher<T> {
         {
             return extended::session_match(value, source.as_ref(), false, session);
         }
-        self.matches(value)
+        self.matches_in_locale(value)
     }
 
     pub(crate) fn matches(&self, value: &str) -> bool {
-        let accepted = if matches!(self, Self::Native(_))
+        self.ascii_questions(value)
+            .unwrap_or_else(|| self.matches_in_locale(value))
+    }
+
+    fn matches_in_locale(&self, value: &str) -> bool {
+        let accepted = if matches!(self, Self::Native { .. })
             || matches!(self, Self::Bracket(p, _) if p.needs_locale)
         {
             localized(|| self.accepts(value.as_bytes(), false, None))
@@ -1142,7 +1191,7 @@ fn paths(
             });
         // A final dot followed only by ASCII letters or digits is literal,
         // even if earlier characters require fnmatch. Check it once per name.
-        let required_extension = if matches!(matcher, Some(Matcher::Native(_))) {
+        let required_extension = if matches!(matcher, Some(Matcher::Native { .. })) {
             part.rfind('.')
                 .map(|i| &part.as_bytes()[i..])
                 .filter(|suffix| {

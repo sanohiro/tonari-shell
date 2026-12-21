@@ -1,0 +1,11 @@
+shell | case | samples | median / p95 (ms unless labeled bytes)
+Tonari | recent hint | 195 | 0.105 / 0.142
+Tonari | no hint | 165 | 0.092 / 0.234
+Tonari | oldest hint: typed key | 15 | 0.168 / 0.225
+Tonari | oldest hint: visible suggestion | 15 | 0.199 / 0.277
+Tonari | files | 15 | 2.716 / 3.212
+Tonari | complete -f | 15 | 2.735 / 2.779
+Tonari | PATH | 15 | 17.585 / 19.443
+/usr/bin/bash | files | 15 | 4.681 / 4.773
+/usr/bin/bash | complete -f | 15 | 5.776 / 6.218
+/usr/bin/bash | PATH | 15 | 125.174 / 129.446

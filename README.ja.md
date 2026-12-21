@@ -8,38 +8,107 @@ Tonari は Rust 製の高速で軽量な Bash 互換シェルです。macOS と 
 
 Mac で zsh の起動を待つのがもどかしくて、Tonari を作りました。欲しかったのは、細かい設定なしで Bash の手軽さと fish の補完を両方使えるシェルです。
 
-![Starship を使った Tonari で ls src/ の薄い候補と Tab を2回押した後の候補一覧を表示](docs/media/tonari.png)
+![Starship を使った Tonari で ls src/ に続く薄い補完候補と Tab を2回押した後の一覧を表示](docs/media/tonari.png)
 
 <details>
-<summary>ログイン・補完・履歴を見る（17秒）</summary>
+<summary>設定なしでログインし、パス補完と履歴検索を使う（18秒）</summary>
 
-![ディレクトリの候補を確定し、省略パスを展開して保存履歴を検索](docs/media/vanilla.gif)
+![ディレクトリを確定し、s/e/high を src/editor/highlight.rs に展開して履歴から Git コマンドを実行](docs/media/vanilla.gif)
 
 </details>
 
 <details>
-<summary>Starship で候補を絞り込む（12秒）</summary>
+<summary>Starship の Powerline 風プロンプトで候補を絞り込む（12秒）</summary>
 
-![ソースの候補47件を2件に絞り、ディレクトリを選択](docs/media/starship.gif)
+![47件の候補を2件に絞り、session.rs を選んでコマンドを実行](docs/media/starship.gif)
+
+</details>
+
+## 速度とメモリ使用量・1.0.0
+
+- **普段の操作**　起動や Tab 補完など4つの操作で、Bash の **約1.5〜7.2倍**（Linux）、**約2.5〜21.9倍**（macOS）の速さでした。
+- **スクリプト**　Linux での独自テスト125項目すべてで Bash より速く、**中央値で6.8倍**。ksh93 や dash と比べても、ほとんどの項目で上回りました。
+- **メモリ**　Linux で測った全29項目で、**RSS の中央値が Bash を下回りました**。
+
+[![5シェルの実行時間の中央値。Tonari は整数1万個の加算が3.070 ms、1,000行のログ集計が1.531 ms](docs/media/speed.png)](docs/benchmarks.md#preview-five)
+
+<details>
+<summary>ループ、ログ集計、関数呼び出し、起動の速さを比較する（20秒）</summary>
+
+![Tonari、Bash、zsh、ksh93、dash の実行時間を比較](docs/media/speed.gif)
 
 </details>
 
 <details>
-<summary>起動とループの速度を比較する（15秒）</summary>
+<summary>Linux と macOS での操作別の時間を見る</summary>
 
-![初回プロンプト、6シェルの起動と終了、5シェルの1万回加算の中央値](docs/media/speed.gif)
+ログインプロファイルを読み込まずに測った中央値です。パスの補完にはファイルが1,000件あるディレクトリを使いました。動画では操作を追えるように入力を遅くしていますが、測定時はキー入力の間に待ち時間を入れていません。
+
+#### Linux (x86-64, WSL2)
+
+| 結果が表示されるまでの時間 | Tonari | Bash 5.2.37 |
+|---|---:|---:|
+| ログインシェルを起動してプロンプトを表示 | **0.500 ms** | 1.100 ms |
+| 起動してパスを補完し、`echo` を実行 | **1.182 ms** | 1.798 ms |
+| ファイル名1万件の共通部分を Tab で補完 | **2.735 ms** | 4.723 ms |
+| PATH 上のコマンド名1万件の共通部分を Tab で補完 | **17.592 ms** | 126.055 ms |
+
+#### macOS (Apple M1)
+
+| 結果が表示されるまでの時間 | Tonari | Bash 5.3.20 |
+|---|---:|---:|
+| ログインシェルを起動してプロンプトを表示 | **3.223 ms** | 7.994 ms |
+| 起動してパスを補完し、`echo` を実行 | **3.860 ms** | 79.008 ms |
+| ファイル名1万件の共通部分を Tab で補完 | **4.229 ms** | 92.465 ms |
+| PATH 上のコマンド名1万件の共通部分を Tab で補完 | **89.078 ms** | 221.047 ms |
+
+履歴10万件を読み込んでから `q` を入力すると、最も古い履歴が Linux では **0.221 ms**、macOS では **0.316 ms** で候補として表示されました。
 
 </details>
 
-操作が追えるように入力間隔を調整しています。速度は別に計測しました。
+<details>
+<summary>5シェルのスクリプト比較と公開ベンチマーク（Linux）</summary>
 
-## 1.0.0 プレビュー
+独自テストで Tonari が速かったのは、Bash 比で125項目中125項目、ksh93 比で124項目中123項目、dash 比で15項目中14項目、zsh 比で15項目中15項目です。上のグラフは [hyperfine](https://github.com/sharkdp/hyperfine) で別途測定しました。
 
-WSL2 の実測で、設定ファイルを読み込まずにログインシェルを起動してから最初のプロンプトが出るまで、Tonari は **0.931 ms**、Bash は **1.144 ms** でした。下のグラフでは別途、各シェルで `true` またはループを実行し、起動から終了までを測っています。
+5シェル共通の項目で比べると、Tonari の速さは **Bash の約1.1〜3.3倍**でした。表はベンチマークごとの倍率の中央値です。1.00倍はほぼ同速です。
 
-[![左は6シェルの起動と終了、右は5シェルでの1万回の加算。Tonari はそれぞれ 0.902 ms、3.104 ms](docs/media/speed.png)](docs/benchmarks.md#readme-preview)
+| ベンチマーク | 件数 | 対 Bash | 対 zsh | 対 ksh93 | 対 dash |
+|---|---:|---:|---:|---:|---:|
+| ShellBench | 47 | 3.28倍 | 3.17倍 | 1.34倍 | 1.19倍 |
+| Koala | 12 | 1.12倍 | 1.97倍 | 1.02倍 | 1.00倍 |
+| UnixBench | 4 | 1.23倍 | 1.82倍 | 1.15倍 | 1.00倍 |
 
-[測定値・バージョン・再現手順](docs/benchmarks.md#readme-preview) · [その他のベンチマーク](#速度)
+</details>
+
+<details>
+<summary>メモリ使用量を Bash と比較する（Linux x86-64、WSL2）</summary>
+
+| 入力待ちの RSS 中央値（KiB） | Tonari | Bash 5.2.37 |
+|---|---:|---:|
+| 履歴5万件を保存して起動 | 3,948 | 9,508 |
+| 同じシェルで `history 3` を実行した後 | 8,024 | 9,508 |
+| 履歴なしで起動 | 2,840 | 3,680 |
+| 補完候補2万件の一覧を3回開閉した後 | 4,564 | 4,852 |
+
+対話操作4項目とスクリプト25項目（初回実行後）を測定しました。共有分を按分した場合（PSS）は、Bash のほうが小さい項目もあります。[測定条件と全結果](docs/benchmarks.md#preview-memory)
+
+</details>
+
+<details>
+<summary>過去の macOS での測定結果（Apple M1）</summary>
+
+Apple M1 での再測定では、[25 項目中 22 項目](docs/benchmarks.md#scalar-memory-20261216)で初回実行後のメモリ使用量が Bash を下回りました。
+
+| [入力待ちの物理メモリ使用量](docs/benchmarks.md#idle-memory-20261216)（Apple M1、macOS での中央値） | Tonari | GNU Bash 5.3.20 |
+|---|---:|---:|
+| 履歴なし | 1,184 KiB | 2,736 KiB |
+| 保存した履歴 5 万件 | 2,400 KiB | 7,024 KiB |
+| 補完候補 2 万件の一覧を 3 回開閉した後 | 2,528 KiB | 4,240 KiB |
+
+</details>
+
+リリース前の測定結果・バージョン・再現手順（[Linux](docs/benchmarks.md#preview-five)・[macOS](docs/benchmarks.md#preview-macos)）
 
 ## fish 風の補完と履歴検索
 
@@ -92,26 +161,6 @@ Bash の構文と動作を Rust で一から実装しました。[CI](.github/wo
 | brainbash | Bash 製の Brainfuck 処理系 | 無改変で `A` を出力 |
 
 [テスト全体の結果](docs/compatibility.md#external-results) · [Bash との違い](docs/compatibility.md#intentional-differences)
-
-## 速度
-
-Apple M1 で起動済みのシェルを比較すると、[測定した 25 項目](docs/benchmarks.md#idle-memory-20261216)すべてで初回実行時間の中央値が Bash を下回りました。
-
-| 操作（Apple M1、macOS での中央値） | Tonari | GNU Bash 5.3.20 |
-|---|---:|---:|
-| [ログインからプロンプト表示まで（bash-completion あり）](docs/benchmarks.md#scalar-memory-20261216) | 32.8 ms | 57.7 ms |
-| [Tab から候補 8 件目の表示まで（シンボリックリンク 4,000 件）](docs/benchmarks.md#completion-grid) | 2.68 ms | 38.11 ms |
-| [nvm を読み込んで起動し、`node --version` を実行](docs/benchmarks.md#expansion-command-review) | 204 ms | 259 ms |
-
-## メモリ使用量
-
-Apple M1 での再測定では、[25 項目中 22 項目](docs/benchmarks.md#scalar-memory-20261216)で初回実行後のメモリ使用量が Bash を下回りました。
-
-| [入力待ちの物理メモリ使用量](docs/benchmarks.md#idle-memory-20261216)（Apple M1、macOS での中央値） | Tonari | GNU Bash 5.3.20 |
-|---|---:|---:|
-| 履歴なし | 1,184 KiB | 2,736 KiB |
-| 保存した履歴 5 万件 | 2,400 KiB | 7,024 KiB |
-| 補完候補 2 万件の一覧を 3 回開閉した後 | 2,528 KiB | 4,240 KiB |
 
 ## 謝辞
 

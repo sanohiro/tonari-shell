@@ -1,0 +1,2 @@
+suite,case,runs,before_median_ms,before_min_ms,before_max_ms,tonari_median_ms,tonari_min_ms,tonari_max_ms,ksh93_median_ms,ksh93_min_ms,ksh93_max_ms,bash_median_ms,bash_min_ms,bash_max_ms,dash_median_ms,dash_min_ms,dash_max_ms,zsh_median_ms,zsh_min_ms,zsh_max_ms
+loops,cut,30,25.1149,24.5913,26.0808,24.0684,23.5425,25.3638,20.7494,20.1932,22.0450,33.9491,33.2460,35.2598,,,,,,

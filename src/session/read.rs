@@ -46,6 +46,8 @@ impl<'a> Delimiter<'a> {
 
 pub(crate) struct Options<'a> {
     raw: bool,
+    literal_names: bool,
+    ordinary_names: bool,
     silent: bool,
     edit: Option<bool>,
     initial: Option<&'a str>,
@@ -68,6 +70,8 @@ fn options<'a>(
 ) -> Result<Options<'a>, (u8, String)> {
     let mut opts = Options {
         raw: false,
+        literal_names: false,
+        ordinary_names: false,
         silent: false,
         edit: None,
         initial: None,
@@ -189,10 +193,20 @@ pub(crate) struct LineSizes {
     pipe: Option<Box<Input>>,
     offset: libc::off_t,
     lengths: [u16; 32],
+    ordinary_names: bool,
     left: usize,
 }
 
 impl LineSizes {
+    pub(crate) fn for_names(names: &[String]) -> Self {
+        Self {
+            ordinary_names: names
+                .iter()
+                .all(|n| Session::ordinary_assignment(n) && !Session::builtin_readonly(n)),
+            ..Self::default()
+        }
+    }
+
     fn take(&mut self, offset: libc::off_t) -> usize {
         if self.left == 0 || offset != self.offset {
             self.left = 0;
@@ -472,8 +486,8 @@ pub(super) fn run(
     last: u8,
     redirect_word: bool,
     mut sizes: Option<&mut LineSizes>,
+    whole_line: bool,
 ) -> Flow {
-    let whole_line = sizes.is_some();
     let mut opts = match options(session, args, redirect_word) {
         Ok(opts) => opts,
         Err((code, e)) => {
@@ -510,7 +524,9 @@ pub(super) fn run(
     }
     // An invalid first name leaves the record available to the next reader.
     // Later names are checked as each field is assigned.
-    if !whole_line
+    opts.literal_names = sizes.is_some();
+    opts.ordinary_names = sizes.as_ref().is_some_and(|s| s.ordinary_names);
+    if !opts.literal_names
         && let Some(name) = opts.names.first()
         && !session.valid_output_target(name)
     {
@@ -887,9 +903,17 @@ pub(super) fn assign_fields(
         session.ifs()
     };
     let assign = |session: &mut Session, name: &str, value: &str, last: bool| {
-        if !session.valid_output_target(name) {
+        if !opts.literal_names && !session.valid_output_target(name) {
             diagnostic!("read: {name}: invalid identifier");
             return Err(Flow::Continue(1));
+        }
+        // Only the spelling is fixed. Recheck attributes and exports on every write.
+        if opts.ordinary_names
+            && let Some(var) = session.variables.value_mut(name, session.allexport)
+            && !var.nameref
+            && var.assign_existing(std::borrow::Cow::Borrowed(value), false, session.allexport)
+        {
+            return Ok(());
         }
         session
             .assign_builtin_target(name, value)
@@ -906,6 +930,8 @@ pub(super) fn assign_fields(
         // Stop searching as soon as we have split off the earlier names.
         let mut rest = if ifs.is_empty() {
             line
+        } else if ifs == crate::word::DEFAULT_IFS {
+            line.trim_matches([' ', '\t', '\n'])
         } else {
             line.trim_matches(|c: char| ifs.contains(c))
         };

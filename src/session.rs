@@ -1090,6 +1090,7 @@ pub struct Session {
     pub noglob: bool,
     pub noclobber: bool,
     pub shopt: options::ShellOptions,
+    pub(crate) external_env_generation: std::cell::Cell<(u64, u64)>,
     pub(crate) external_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
     pub(crate) external_command_env: std::cell::RefCell<Option<Rc<crate::execute::Environment>>>,
     env_scope_generation: u64,
@@ -1725,8 +1726,9 @@ impl Session {
         here: Option<(i32, &[u8])>,
         status: u8,
         redirect_word: bool,
+        sizes: Option<&mut LineSizes>,
     ) -> crate::Flow {
-        read::run(self, args, here, status, redirect_word, None)
+        read::run(self, args, here, status, redirect_word, sizes, false)
     }
 
     pub(crate) fn read_line(
@@ -1735,7 +1737,7 @@ impl Session {
         status: u8,
         sizes: &mut LineSizes,
     ) -> crate::Flow {
-        read::run(self, args, None, status, false, Some(sizes))
+        read::run(self, args, None, status, false, Some(sizes), true)
     }
 
     pub fn shift(&mut self, args: &[String], stage: bool) -> crate::Flow {
@@ -3663,6 +3665,31 @@ impl Session {
         } else {
             self.variables.remove(name);
         }
+    }
+
+    pub(crate) const DYNAMIC_ENV_NAMES: [&'static str; 6] = [
+        "BASHOPTS",
+        "SHELLOPTS",
+        "BASHPID",
+        "BASH_ARGV0",
+        "BASH_SUBSHELL",
+        "LINENO",
+    ];
+
+    // Sampling exported dynamic variables can also update the values shown
+    // by set. Keep those reads in the substitution shell, including outer
+    // exported bindings shadowed by a local.
+    pub(crate) fn has_dynamic_exports(&self) -> bool {
+        Self::DYNAMIC_ENV_NAMES.iter().any(|&name| {
+            self.variables.get(name).is_some_and(|v| v.exported)
+                || self.locals.iter().any(|scope| {
+                    scope
+                        .variables
+                        .get(name)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|v| v.exported)
+                })
+        })
     }
 
     // Preserve arbitrary inherited environment bytes. Only shell-authored

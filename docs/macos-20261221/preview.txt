@@ -1,0 +1,47 @@
+README
+prompt key tab enter up pair input-output repeat startup-output (us)
+0f13909
+0.5 3280.3 38.8 485.1 74.7 18.7 561.0 640.3 60.2 3919.3
+0.95 3772.2 55.5 540.0 92.0 26.4 632.7 731.8 86.9 4486.8
+4e469e6
+0.5 3223.1 39.1 483.2 72.4 22.4 557.3 637.3 59.4 3860.4
+0.95 3824.0 52.8 531.3 88.8 30.5 616.4 731.5 85.1 4546.1
+/opt/homebrew/bin/bash
+0.5 7994.1 33.1 70797.6 98.2 18.4 70899.3 70978.0 84.3 79007.9
+0.95 9072.5 45.5 75638.6 129.4 28.0 75759.2 75856.0 111.8 85018.2
+
+shell | case | samples | median / p95 (ms unless labeled bytes)
+4e469e6 | recent hint | 195 | 0.032 / 0.069
+4e469e6 | no hint | 165 | 0.022 / 0.058
+4e469e6 | oldest hint: typed key | 15 | 0.016 / 0.030
+4e469e6 | oldest hint: visible suggestion | 15 | 0.316 / 0.428
+4e469e6 | files | 15 | 4.229 / 5.348
+4e469e6 | complete -f | 15 | 4.150 / 4.653
+4e469e6 | PATH | 15 | 89.078 / 95.686
+/opt/homebrew/Cellar/bash/5.3.20/bin/bash | files | 15 | 92.465 / 98.372
+/opt/homebrew/Cellar/bash/5.3.20/bin/bash | complete -f | 15 | 94.203 / 99.230
+/opt/homebrew/Cellar/bash/5.3.20/bin/bash | PATH | 15 | 221.047 / 228.660
+
+Repeat
+prompt key tab enter up pair input-output repeat startup-output (us)
+0f13909
+0.5 3345.4 42.3 487.9 75.4 19.1 566.0 651.1 60.5 3992.4
+0.95 3924.4 58.2 546.7 95.4 32.6 636.3 739.5 99.7 4625.5
+4e469e6
+0.5 3310.4 42.2 488.1 73.6 22.8 562.0 647.6 61.2 3962.6
+0.95 3814.3 57.0 534.0 88.5 29.6 625.0 741.2 82.1 4505.9
+/opt/homebrew/bin/bash
+0.5 8131.9 35.7 70988.7 88.1 19.0 71081.3 71168.6 86.4 79295.7
+0.95 8913.4 50.1 75213.0 129.2 28.5 75287.2 75353.8 112.9 84324.5
+
+shell | case | samples | median / p95 (ms unless labeled bytes)
+4e469e6 | recent hint | 195 | 0.034 / 0.073
+4e469e6 | no hint | 165 | 0.023 / 0.061
+4e469e6 | oldest hint: typed key | 15 | 0.018 / 0.041
+4e469e6 | oldest hint: visible suggestion | 15 | 0.305 / 0.625
+4e469e6 | files | 15 | 4.088 / 4.654
+4e469e6 | complete -f | 15 | 4.086 / 4.365
+4e469e6 | PATH | 15 | 91.152 / 279.828
+/opt/homebrew/Cellar/bash/5.3.20/bin/bash | files | 15 | 93.463 / 96.572
+/opt/homebrew/Cellar/bash/5.3.20/bin/bash | complete -f | 15 | 95.065 / 152.946
+/opt/homebrew/Cellar/bash/5.3.20/bin/bash | PATH | 15 | 222.999 / 265.703

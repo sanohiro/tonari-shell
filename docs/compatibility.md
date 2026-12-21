@@ -1,5 +1,19 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-20 · Repeated reads and queued Enter / 反復読み取りと確定
+
+GNU Bash 5.3.20 and Tonari both produce
+`<a|1><b|2><c|3>[d 4]<e| 5><f|6><g|7>:partial|8` in
+`test_raw_read_fields_recheck_offsets_and_ifs`. The live file offset, new
+field separator and final partial record all matter. For Tonari's inline
+completion (fish 4.0.2 reference), a queued Enter must follow explicit
+acceptance. See `test_inline_completion_accept_before_queued_enter` and
+[the timings and remaining differences](benchmarks.md#field-read-preview).
+
+上記テストで Bash 5.3.20 と Tonari は同じ結果。別の読み取り後の位置、
+区切り文字変更、末尾の不完全な行を保持する。fish 4.0.2 を参考にした
+Tonari の薄い補完では、確定と同時に届いた Enter は確定後の行に適用する。
+
 <a id="audit-117-disposition"></a>
 ## 2026-12-20 · Remaining cases from #117 / 残件の判定
 

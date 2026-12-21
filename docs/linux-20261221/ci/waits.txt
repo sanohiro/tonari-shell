@@ -1,0 +1,4 @@
+capture Tonari 59 0.059000000000000004
+capture /bin/bash 0 0
+repo Tonari 56 0.056
+repo /bin/bash 3 0.003

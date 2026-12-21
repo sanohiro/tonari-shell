@@ -1,0 +1,20 @@
+fresh PTY (us) | prompt key Tab Enter Up paired-Tab+Enter
+/tmp/k4/base 622.3 95.8 354.8 157.0 82.4 508.9
+/tmp/k4/final 558.7 90.2 354.1 145.5 82.9 505.7
+/bin/bash 1213.0 88.8 364.9 143.6 80.4 513.1
+/tmp/k4/base 620.5 94.2 353.2 152.9 80.4 508.7
+/tmp/k4/final 570.1 88.8 351.0 142.4 80.3 498.1
+/bin/bash 1194.5 100.1 365.8 142.1 80.8 510.0
+/tmp/k4/base 612.7 93.8 351.1 146.7 79.2 505.9
+/tmp/k4/final 556.0 88.3 344.9 138.9 82.7 489.1
+/bin/bash 1185.8 87.1 357.1 138.0 78.3 497.5
+running shell (us) | key Ctrl-U+echo+Enter Up
+/tmp/k4/base 76.2 190.5 77.0
+/tmp/k4/final 75.3 141.4 76.9
+/bin/bash 76.2 215.6 79.1
+/tmp/k4/final 76.0 144.8 76.7
+/bin/bash 75.3 213.3 78.1
+/tmp/k4/base 74.9 188.2 75.9
+/bin/bash 74.1 210.9 76.8
+/tmp/k4/base 75.6 189.5 76.1
+/tmp/k4/final 74.9 143.0 75.4

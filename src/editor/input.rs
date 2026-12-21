@@ -37,6 +37,18 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
+    // The accepted line is the last frame. Emit the paste reset in that
+    // write, leaving Drop responsible for errors and all other exits.
+    pub(super) fn submit(&mut self, frame: &mut String) -> io::Result<()> {
+        frame.push_str("\r\n");
+        if self.bracketed_paste {
+            frame.push_str("\x1b[?2004l");
+        }
+        io::stderr().write_all(frame.as_bytes())?;
+        self.bracketed_paste = false;
+        Ok(())
+    }
+
     pub(super) fn enter(session: &Session) -> io::Result<Self> {
         watch_resize();
         let bracketed = session.bindings.paste();
@@ -157,6 +169,20 @@ impl Keys {
             queued,
             ..Self::default()
         }
+    }
+
+    pub(super) fn pending_text(&mut self, session: &Session) -> bool {
+        // Peek at most one byte after clearing a draft. Preserve non-text
+        // bindings and incomplete UTF-8 for the normal decoder.
+        if self.queued.is_empty()
+            && let Some(b) = self.immediate()
+        {
+            self.continuing_burst = false;
+            self.queued.push_back(b);
+        }
+        self.queued
+            .front()
+            .is_some_and(|&b| b.is_ascii() && unbound_text(b, session))
     }
 
     pub(super) fn can_replay(&self, session: &Session) -> bool {
@@ -350,13 +376,23 @@ impl Keys {
         }
         // Gather an immediately available run without waiting for more keys.
         // A bound keeps long streams responsive to signals and screen updates.
+        let Some(second) = self.immediate() else {
+            self.continuing_burst = false;
+            return Ok(());
+        };
+        if !session.bindings.literal_byte(second) {
+            self.continuing_burst = false;
+            self.queued.push_front(second);
+            return Ok(());
+        }
         let mut bytes = [0; Self::BURST_BYTES];
+        bytes[0] = second;
         let limit = if self.continuing_burst {
             bytes.len()
         } else {
             Self::FIRST_FRAME_BYTES
         };
-        let mut n = 0;
+        let mut n = 1;
         while n < limit {
             let Some(b) = self.immediate() else { break };
             if !session.bindings.literal_byte(b) {

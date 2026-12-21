@@ -1241,6 +1241,35 @@ show""")
                                  '); [[ $parent = "$id" ]]; echo "$?"')
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{same}\n".encode(), b""))
 
+    def test_revalidated_exports_and_prefixed_commands(self):
+        self.compare("""
+export V=one
+printenv V
+V=one
+printenv V
+X=a printenv V X
+V=two
+X=a printenv V X
+printenv V
+X=b printenv V X
+echo "$(printenv V <<<data)"
+""", 0, b"one\none\none\na\ntwo\na\ntwo\ntwo\nb\ntwo\n", minimum=4)
+
+    def test_here_capture_context(self):
+        for redirect in ["<<<hi", "<<EOF\nhi\nEOF\n"]:
+            self.compare('echo "${ set -n; }$(cat ' + redirect + ')"', 0, b"\n", minimum=(5, 3))
+        self.compare('export LINENO\na=$(\n printenv LINENO <<<hi)\necho "$?:$a"', 0, b"0:3\n", minimum=5)
+        for redirect in ['<<< "$value"', '<<EOF\n$value\nEOF\n']:
+            source = ("value='a  b'; parent=$BASHPID; "
+                      """result=$(/bin/sh -c 'read -r x; echo "$PPID:$x"; exit 7' """ + redirect +
+                      '); status=$?; [[ ${result%%:*} = "$parent" ]]; echo "$?:$status:${result#*:}"')
+            self.compare(source, 0, b"1:7:a  b\n", minimum=5)
+
+    def test_large_here_capture(self):
+        for redirect in ['<<< "$v"', '<<EOF\n$v$v\nEOF\n']:
+            source = ('printf -v v "%65536s" ""; n=$(wc -c ' + redirect + '); echo "$((n))"')
+            self.compare(source, 0, b"65537\n" if redirect.startswith("<<<") else b"131073\n", minimum=5)
+
     def test_nonfinal_wait_and_compound_negation(self):
         os.mkfifo(self.cwd / "gate")
         for initial, final, stages, expected in [
@@ -1601,6 +1630,14 @@ printf -v v 'ab\0cd%s' after; echo "<$v>"
 printf -v v '%s:%s' a b c d; echo "$v"
 """, 0, "<>\n<a b%s雪\\\\>\nonetwo\n<ab>\na:bc:d\n".encode(), minimum=4)
 
+    def test_printf_bare_decimal_fields(self):
+        self.compare('printf "%d:%i:%u|%04d:%s;" 010 0x10 -1 2 x -3 +4 7 0 y',
+                     0, b"8:16:18446744073709551615|0002:x;-3:4:7|0000:y;")
+        self.compare('printf "%d:%i:%u;" -9223372036854775808 9223372036854775807 18446744073709551615 1',
+                     0, b"-9223372036854775808:9223372036854775807:18446744073709551615;1:0:0;")
+        self.compare('printf -v v "%d%n:%i:%u" 0x20 n 65 -2; echo "$n:$v"',
+                     0, b"2:32:65:18446744073709551614\n", minimum=4)
+
     def test_printf_repeated_fields_keep_dynamic_width_and_fallback(self):
         self.compare('printf "%03d:%*s:%s:%%:%02x:%04d:%d;" 2 3 q abc 15 5 6 7 -2 x def 16 8 9',
                      0, b"002:  q:abc:%:0f:0005:6;007:x :def:%:10:0008:9;")
@@ -1836,6 +1873,57 @@ while IFS= read -r line; do
 done < rows
 printf ':%s' "$line"
 """, 0, b"<a><b><c>[x]<longer><last>:partial")
+
+    def test_raw_read_fields_recheck_attributes(self):
+        self.compare(r"""
+while read -r key value; do
+    printf '[%s,%s]' "$key" "$value"
+    case $key in
+        a) unset value; declare -i value ;;
+        b) unset value; declare -n value=result ;;
+        c) unset -n value; declare -u value ;;
+    esac
+done <<'END'
+a 2+3
+b 3+4
+c snow
+d hello
+END
+echo ":$result"
+""", 0, b"[a,2+3][b,7][c,snow][d,HELLO]:snow\n", minimum=5)
+
+    def test_question_pattern_width(self):
+        self.compare(r"""
+p='?b'
+printf -v long '%32768s' ' '
+for x in a ab abc "$long" ".b" "abc雪"; do
+    case "$x" in ?b) printf F;; *) printf -;; esac
+    case "$x" in $p) printf D;; *) printf -;; esac
+done
+""", 0, b"--FD----FD--", minimum=4)
+
+    def test_fixed_question_case(self):
+        self.compare(r"""
+for key in 500 503 50 5AA 5000 5/a '5?*' '5a ' 400; do
+    case "$key" in 5??) printf '<%s>' "$key";; esac
+done
+echo
+""", 0, b"<500><503><5AA><5/a><5?*><5a >\n")
+
+    def test_raw_read_fields_recheck_offsets_and_ifs(self):
+        (self.cwd / "rows").write_bytes(
+            b"a 1\nb 2\nc 3\nd 4\ne: 5\nf:6\ng:7\npartial:8")
+        self.compare(r"""
+while read -r k v; do
+    printf '<%s|%s>' "$k" "$v"
+    if [[ $k == c ]]; then
+        read -r child
+        printf '[%s]' "$child"
+        IFS=:
+    fi
+done < rows
+printf ':%s|%s' "$k" "$v"
+""", 0, b"<a|1><b|2><c|3>[d 4]<e| 5><f|6><g|7>:partial|8")
 
     def test_loop_read_switches_to_pipe_and_rechecks_target(self):
         (self.cwd / "rows").write_bytes(b"a\nb\nc\nx\nlonger\n")
@@ -12502,6 +12590,18 @@ fc -e ed
                 os.write(fd, b"'size<%sx%s>\\n' \"$LINES\" \"$COLUMNS\"\r")
                 self.read_until(fd, b"size<41x103>\r\n")
 
+    def test_replaced_draft_keeps_bindings_and_foreground_input(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo discarded")
+        self.read_until(fd, b"discarded")
+        os.write(fd, b"\x15read -r v\rpayload\nprintf '<%s>\\n' \"$v\"\r")
+        self.read_until(fd, b"<payload>\r\n")
+        os.write(fd, b"""bind '"!":beginning-of-line'; echo bound''OK\r""")
+        self.read_until(fd, b"boundOK\r\n")
+        os.write(fd, b"echo bad\x15v=changed!#\r")
+        os.write(fd, b"printf 'verified:%s\\n' \"$v\"\r")
+        self.read_until(fd, b"verified:payload\r\n")
+
     def test_motion_burst_stops_before_custom_binding_and_child_input(self):
         fd = self.terminal_session(editing=True)
         os.write(fd, b"""bind '"\\C-f":beginning-of-line'; echo configured''OK\r""")
@@ -15008,6 +15108,21 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(fd, 'echo 猫雪'.encode() + b'\x1b[D\x7f' + '犬'.encode() + b'\x1b[F > unicode')
         self.assertEqual((self.cwd / "unicode").read_text(), "犬雪\n")
 
+    def test_recall_colors_builtin_in_first_frame(self):
+        self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
+        self.env["HISTFILE"] = "/dev/null"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo recalled >saved\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "saved").read_bytes(), b"recalled\n")
+        (self.cwd / "saved").unlink()
+        os.write(fd, b"\x1b[A")
+        frame = self.read_until(fd, b"recalled")
+        self.assertIn(b"\x1b[0;32mecho\x1b[39;24m ", frame.split(b"recalled", 1)[0])
+        os.write(fd, b"\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "saved").read_bytes(), b"recalled\n")
+
     def test_syntax_colors_are_display_only_and_idle_lookups(self):
         self.env.pop("TONARI_SYNTAX_HIGHLIGHT", None)
         self.env["HISTFILE"] = "/dev/null"
@@ -15021,7 +15136,9 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[0;31mzz_absent_xyz")
         os.write(fd, b"\x03")
         self.read_until(fd, b"\x1b[?2004h")
-        os.write(fd, b"""printf '%s' 'a | b' | cat >result # end""")
+        # Incremental writes may split a single color span. Request a full
+        # frame explicitly instead of relying on idle command verification.
+        os.write(fd, b"""printf '%s' 'a | b' | cat >result # end\x0c""")
         frame = self.read_until(fd, b"\x1b[0;90m# end")
         self.assertIn(b"\x1b[0;33m'a | b'", frame)
         self.assertIn(b"\x1b[0;35m|", frame)
@@ -15409,6 +15526,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             self.read_until(fd, b"\x1b[?2004h")
             self.assertEqual((self.cwd / "value").read_bytes(), b"mark@noevent")
             (self.cwd / "value").unlink()
+
+    def test_inline_completion_accept_before_queued_enter(self):
+        (self.cwd / "zebrazz").touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo z")
+        self.read_until(fd, b"\x1b[2mebrazz\x1b[0m")
+        os.write(fd, b"e\x1b[C\r")
+        self.read_until(fd, b"zebrazz\r\n")
 
     def test_inline_completion_notification_and_split_accept(self):
         (self.cwd / "thing_old").touch()

@@ -1,0 +1,3 @@
+suite,case,runs,before_median_ms,before_min_ms,before_max_ms,tonari_median_ms,tonari_min_ms,tonari_max_ms,ksh93_median_ms,ksh93_min_ms,ksh93_max_ms,bash_median_ms,bash_min_ms,bash_max_ms,dash_median_ms,dash_min_ms,dash_max_ms,zsh_median_ms,zsh_min_ms,zsh_max_ms
+portable,external,60,7.7554,7.5711,9.0930,7.7010,7.5232,8.3351,8.4906,8.2454,10.1490,9.9675,9.6860,10.7660,7.8149,7.6076,9.3158,11.7639,11.4846,13.0910
+loops,cut,60,26.2840,25.7507,27.2913,25.4652,24.7895,26.2283,21.4602,21.0341,22.1985,34.2287,33.5837,37.4396,,,,,,

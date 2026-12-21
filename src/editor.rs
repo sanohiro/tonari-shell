@@ -843,6 +843,7 @@ impl EditorState {
         hint: &str,
         searching: bool,
         replaying: bool,
+        session: &Session,
     ) -> io::Result<()> {
         let LineView {
             prompt,
@@ -916,14 +917,16 @@ impl EditorState {
             && !searching
             && screen.can_append(&text[start..])
             && paint_boundary(text, start) == start
-            && (!screen.had_hint
+            && (!screen.had_hint && hint.is_empty()
                 || !screen.windowed && text.len().saturating_add(hint.len()) < VIEWPORT_THRESHOLD)
-            && (screen.had_hint || screen.tail.is_some() && hint.is_empty())
+            && (screen.had_hint || screen.tail.is_some())
             && screen.syntax.can_append(text, start)
         {
-            if screen.had_hint {
+            if screen.had_hint || !hint.is_empty() {
                 screen.output.clear();
-                screen.output.push_str("\x1b[J");
+                if screen.had_hint {
+                    screen.output.push_str("\x1b[J");
+                }
                 let mut caret = Position {
                     row: screen.row,
                     col: screen.column,
@@ -972,6 +975,9 @@ impl EditorState {
                 std::fmt::Write::write_fmt(&mut screen.output, format_args!("\x1b[{cells}D\x1b[K"));
             io::stderr().write_all(screen.output.as_bytes())?;
         } else {
+            if !searching {
+                screen.syntax.prime_command(text, session);
+            }
             screen.draw(prompt, text, cursor, hint)?;
         }
         Ok(())
@@ -1117,7 +1123,16 @@ pub fn line(
         }
         // Apply already visible typeahead to the completion before repainting.
         // A custom binding or control key must see the settled line first.
-        replaying = replaying && keys.can_replay(session);
+        // An unambiguous queued Enter can paint the draft and newline
+        // together in submit. Keep normal dispatch for user bindings.
+        replaying = replaying && keys.can_replay(session)
+            || read.is_none()
+                && search.is_none()
+                && edit.appended.is_some()
+                && session.bindings.map == Keymap::Emacs
+                && keys.queued.front().is_some_and(|&b| {
+                    matches!(b, b'\r' | b'\n') && !session.bindings.custom_start(b)
+                });
         let show_hint = !suppress_hint
             && menu.is_none()
             && !replaying
@@ -1209,6 +1224,7 @@ pub fn line(
             hint,
             search.is_some(),
             replaying,
+            session,
         )?;
         if std::mem::take(&mut blink)
             && keys.queued.is_empty()
@@ -1250,6 +1266,12 @@ pub fn line(
             }
         }
         if show_hint {
+            // Give the terminal a chance to deliver the next packet before
+            // starting a history or completion search for this prefix.
+            #[cfg(target_os = "linux")]
+            if needs_hint && keys.queued.is_empty() {
+                std::thread::yield_now();
+            }
             let input_ready = || keys.input_pending();
             if needs_hint
                 && history.ensure(session, &mut view, &input_ready)
@@ -1289,7 +1311,7 @@ pub fn line(
         let recolor = search.is_none()
             && !replaying
             && !text.is_empty()
-            && screen.syntax.verify(&text, session, &|| {
+            && screen.syntax.verify(&text, session, screen.had_hint, &|| {
                 keys.input_pending() || crate::traps::input_interrupted()
             });
         if let Some(suffix) = &inline_hint {
@@ -1932,12 +1954,14 @@ pub fn line(
                     || replaying
                     || screen.tail.is_none()
                 {
+                    if replaying {
+                        screen.syntax.prime_command(&text, session);
+                    }
                     screen.frame(prompt, &text, text.len(), "");
                 } else {
                     screen.output.clear();
                 }
-                screen.output.push_str("\r\n");
-                io::stderr().write_all(screen.output.as_bytes())?;
+                term.as_mut().unwrap().submit(&mut screen.output)?;
                 text.push('\n');
                 session.editor_queue = std::mem::take(&mut keys.queued);
                 return Ok(Input::Line(text));
@@ -1991,6 +2015,18 @@ pub fn line(
             | Action::Cut
             | Action::Copy => {
                 cursor = edit.kill(action, &mut text, cursor, &mut mark, session);
+                if read.is_none()
+                    && text.is_empty()
+                    && action != Action::Copy
+                    && search.is_none()
+                    && keys.pending_text(session)
+                {
+                    // Paint the replacement once. No part of the old draft
+                    // is a valid prefix for the next incremental write.
+                    screen.tail = None;
+                    screen.had_hint = false;
+                    replaying = true;
+                }
             }
             Action::Undo | Action::ViUndo => {
                 let count = if action == Action::ViUndo {
@@ -2041,8 +2077,7 @@ pub fn line(
                 } else {
                     screen.output.clear();
                 }
-                screen.output.push_str("\r\n");
-                io::stderr().write_all(screen.output.as_bytes())?;
+                term.as_mut().unwrap().submit(&mut screen.output)?;
                 text.push('\n');
                 session.editor_queue = std::mem::take(&mut keys.queued);
                 return Ok(Input::Line(text));
