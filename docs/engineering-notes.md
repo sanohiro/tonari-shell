@@ -1,5 +1,66 @@
 # Engineering notes / 開発知見
 
+## 2026-12-22 · Pipe lifetime, recall and UTF-8 / パイプの寿命・履歴・UTF-8
+
+Linux x86-64 WSL2, `6133bee` through `cdbe83f`. See the
+[measurements](benchmarks.md#runtime-audit-1222) and
+[compatibility witnesses](compatibility.md#runtime-audit-1222).
+
+- Closing a temporarily redirected process substitution could strand a
+  writer and hang `wait`. Coprocess cleanup could close a file occupying
+  its old number. Track the endpoint across save, retirement and restore.
+  Restore close-on-exec and release hidden copies in forked children.
+  Run `tests/shell.py` with `-k temporary_pipe` for both redirect paths.
+- Prefix recall copied each distinct command. Keep row indices and compare
+  the text on hash collisions. Key edits by row to avoid searching every
+  edited row on each move. Defer resolving a search hit until navigation.
+  Clear incremental paint state on leaving search and keep earlier edits
+  when passing through an unchanged preview. Check `-k history_prefix_duplicate
+  -k reverse_search_navigation -k motion_after_search -k leaving_search_preview`.
+- Double-width characters leave unusable cells at wraps. A 19×6 terminal
+  could lose the first row while moving to the start of 49 wide characters.
+  Retry only an overflowing frame, and erase the prior frame even if the
+  new one has no text. Run `cargo test viewport`.
+- Fixed-width edge substitution can reuse trim boundaries. Rechecking
+  every suffix made long misses quadratic. In UTF-8 glibc could also match
+  one scalar as several bytes. Check `-k anchored_question` for literal,
+  mixed and negated bracket patterns.
+
+同じ環境と版で以下を確認した。計測値と再現手順は上記リンクを参照。
+
+- プロセス置換の一時リダイレクト中に閉じた書き込み端が残り、`wait` が
+  戻らなかった。コプロセス終了時には同じ番号の別ファイルを閉じていた。
+  退避・破棄・復元を端点ごとに管理し、復元時に close-on-exec を戻す。
+  子では退避した複製を解放する。上記の temporary_pipe で両経路を確認できる。
+- 前方一致のたびに行全体を複製していた。行番号を保持し、ハッシュ衝突時は
+  本文を照合する。編集も行番号で引き、移動ごとの全件探索を省く。
+  検索結果の位置は移動時に解決する。検索を抜けたら通常表示に戻し、
+  保存行を見ただけなら以前の一時編集を残す。上記の履歴テストで確認できる。
+- 全角文字が折り返す際の余りで、19行6列で全角49文字の先頭に移動すると
+  先頭行が消えた。実際にあふれた場合だけ描画範囲を縮め、表示内容が空でも
+  古い画面を消す。`cargo test viewport` で確認できる。
+- 固定長の先頭・末尾置換は削除処理と境界判定を共有し、末尾不一致での
+  二次時間の再照合を省いた。glibc では UTF-8 の1文字が複数バイトとしても
+  一致したため、上記の anchored_question で混合パターンや否定集合も検証する。
+
+## 2026-12-22 · Test runner signals / テスト実行時のシグナル
+
+On Linux WSL2, launching `python3 tests/shell.py … -q &` from
+`/usr/libexec/tonari/bash` 1.0.0 (`BASH_VERSION=5.2.0(1)-tonari`) produced
+32 failures, including both Bash 5.3.20 and Tonari ignoring SIGQUIT.
+The test expected status 131 from `v=$(kill -QUIT $BASHPID; echo bad)`
+but observed 0 and `bad`. The background launcher passes ignored SIGINT
+and SIGQUIT to the driver. Reproduced with
+`python3 -c 'import signal; print(signal.getsignal(signal.SIGQUIT))'`
+which prints 0 in foreground and 1 when followed by `& wait`.
+Run the driver in the foreground to test ordinary signal handling.
+
+Linux WSL2 の上記 Tonari でテストをバックグラウンド起動すると32件失敗し、
+Bash 5.3.20 と Tonari の両方が SIGQUIT を無視した。上記の置換で期待した
+状態 131 に対し、状態 0 と `bad` を得た。非対話のバックグラウンド起動で
+SIGINT・SIGQUIT の無視を引き継ぐ。上の Python コマンドでも前景の 0 に対して
+`& wait` では 1 となり再現した。通常のシグナル処理の検証は前景で実行する。
+
 ## 2026-12-22 · Interrupted bracketed paste (#124) / 貼り付けの中断
 
 The tty can flush the opening marker on VINTR or VQUIT before the editor

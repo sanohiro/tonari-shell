@@ -1,5 +1,36 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="runtime-audit-1222"></a>
+## 2026-12-22 · Search previews and temporary descriptors / 検索表示と一時的な記述子
+
+The local editing reference was fish 4.0.2.
+With `echo older` then `echo newer`, Ctrl-R older Ctrl-E Ctrl-N Enter
+prints `newer` in Bash 5.3.20 and Tonari. Ctrl-E also removes a failed
+search prompt. Ctrl-R and Ctrl-S both search saved text in Tonari.
+Ctrl-P XYZ Ctrl-P Ctrl-S XYZ Ctrl-E Enter prints `older` in Tonari and
+`newerXYZ` in Bash with terminal flow control disabled. Tonari keeps
+shared history separate from edits. Visiting a saved search result
+leaves the temporary edit accessible to ordinary recall until acceptance.
+
+In `test_temporary_pipe_redirect_survives_coproc_exit`, Bash 5.3.20
+and the previous Tonari reported a bad descriptor and left the retired
+pipe open. The redirected file belongs to the active function until
+return. Tonari writes `hello` to it and leaves the retired end closed.
+In C.UTF-8, `v=é; echo "${v/#??/X}"` prints `é` as in Bash 5.3.20.
+The GNU build previously printed `X`.
+
+編集操作の参照環境は fish 4.0.2。履歴に `echo older`、`echo newer` があるとき、Ctrl-R older Ctrl-E Ctrl-N
+Enter は Bash 5.3.20 と Tonari で `newer` を出す。失敗した検索も Ctrl-E で
+通常表示に戻る。Tonari の Ctrl-R と Ctrl-S は保存行を検索する。端末の
+フロー制御を切った上記の Ctrl-S の例では Tonari は `older`、Bash は
+`newerXYZ` を出す。共有履歴と一時編集を分けるためで、検索結果を見ても
+行の確定までは通常の履歴移動で一時編集に戻れる。
+
+上記コプロセスのテストでは Bash 5.3.20 と修正前の Tonari は記述子エラーを
+出し、終了したパイプを開いたままにした。関数が戻るまでは出力先が有効なので、
+Tonari はファイルに `hello` を書き、終了した端点を閉じたままにする。
+上記の UTF-8 置換では GNU 版の出力が `X` から Bash と同じ `é` になった。
+
 ## 2026-12-22 · Canceling a paste / 貼り付けの取り消し
 
 An ordinary exit status 130 in pasted commands still permits the next
