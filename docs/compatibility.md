@@ -18,8 +18,13 @@ These cases now match Bash 5.3.20:
   them when a line is accepted, because sessions share the history.
   Ctrl-R searches the saved text and shows it without the changes.
 
-Intentional differences remain. `exit` warns about stopped jobs even right
-after `jobs`. A history file line that cannot be
+After Ctrl-Z stops `sleep 5`, enter `jobs` then `exit 23` at separate
+prompts. Bash 5.3.20 and Tonari exit with 23 without another warning.
+With `jobs -r`, Tonari still warns because the stopped job was hidden.
+Bash can lose this warning. With `checkjobs`, unseen running jobs also
+require a warning. Automatic logout never counts as a typed exit.
+
+A history file line that cannot be
 decoded is skipped with status 1, and later lines still load. A rejected
 `declare a[1]=(x)` leaves the variable untouched. After Ctrl-Z in the
 condition of `while`, that status replaces 0. The Readline
@@ -43,7 +48,11 @@ for directory names that require quotes.
   行を確定した時点で変更を捨てる。Ctrl-R は保存済みの内容を検索し、変更前の
   行を表示する。
 
-意図的な違いも残る。`jobs` の直後でも、停止中のジョブがあれば `exit` で警告する。
+`sleep 5` を Ctrl-Z で停止し、別々に `jobs`、`exit 23` と入力すると
+Bash 5.3.20 と Tonari は再警告せず状態 23 で終了する。`jobs -r` は停止した
+ジョブを隠すため、Bash が警告を省く場合も Tonari は警告する。`checkjobs`
+では未表示の実行中ジョブも対象とする。自動ログアウトは明示的な終了と区別する。
+
 履歴ファイルの復号できない行は状態 1 で飛ばし、後の行は
 読み込む。拒否した `declare a[1]=(x)` は変数を変えない。`while` の条件で Ctrl-Z を
 押した後の状態は 0 ではなく、上と同じ値になる。Readline の `shell-expand-line` は未実装で、

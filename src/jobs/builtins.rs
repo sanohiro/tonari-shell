@@ -783,11 +783,37 @@ fn warn_job_prefix(command: &str, spec: &str) {
     }
 }
 
-fn list(jobs: &mut Jobs, args: &[String], posix: bool) -> u8 {
-    list_to(jobs, args, posix, &mut crate::builtins::stdout_for("jobs"))
+fn list(session: &mut Session, args: &[String]) -> u8 {
+    let prompt = if Jobs::at_prompt(session)
+        && unsafe { crate::sys::tcgetpgrp(1) == crate::sys::getpgrp() }
+    {
+        session.command_number
+    } else {
+        0
+    };
+    let jobs = &mut session.jobs;
+    let result = list_to(
+        jobs,
+        args,
+        session.posix,
+        &mut crate::builtins::stdout_for("jobs"),
+        prompt,
+    );
+    if result != 0 && prompt != 0 {
+        for job in &mut jobs.table {
+            job.seen_at_prompt = 0;
+        }
+    }
+    result
 }
 
-pub(super) fn list_to(jobs: &mut Jobs, args: &[String], posix: bool, out: &mut dyn Write) -> u8 {
+pub(super) fn list_to(
+    jobs: &mut Jobs,
+    args: &[String],
+    posix: bool,
+    out: &mut dyn Write,
+    prompt: usize,
+) -> u8 {
     let mut mode = ' ';
     let mut changed = false;
     let mut filter = ' ';
@@ -895,6 +921,9 @@ pub(super) fn list_to(jobs: &mut Jobs, args: &[String], posix: bool, out: &mut d
         } else if job_line(out, job, marker, &state).is_err() {
             return 1;
         }
+        if prompt != 0 && (!job.active() || !job.stopped() || mode == 'l') {
+            job.seen_at_prompt = prompt;
+        }
         job.listed = true;
     }
     jobs.remove_reported();
@@ -967,7 +996,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
     }
     match words[0].as_str() {
         "kill" => kill(jobs, &words[1..], session.posix),
-        "jobs" => list(jobs, &words[1..], session.posix),
+        "jobs" => list(session, &words[1..]),
         "disown" => jobs.disown(&words[1..]),
         "bg" => {
             if !jobs.controlling() {

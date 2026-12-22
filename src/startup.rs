@@ -423,14 +423,25 @@ fn optional(session: &mut Session, path: &Path, status: u8) -> Option<Flow> {
     }
 }
 
-pub fn defer_interactive_exit(session: &mut Session, explicit: bool) -> bool {
+pub enum ExitReason {
+    Builtin,
+    Eof,
+    Timeout,
+}
+
+pub fn defer_interactive_exit(session: &mut Session, reason: ExitReason) -> bool {
     session.interactive
         && session.subshell_depth == 0
         && session.jobs.defer_exit(
             session.shopt.checkjobs,
             session.command_number,
             session.posix,
-            explicit,
+            matches!(reason, ExitReason::Builtin),
+            match reason {
+                ExitReason::Builtin => crate::jobs::Jobs::at_prompt(session),
+                ExitReason::Eof => true,
+                ExitReason::Timeout => false,
+            },
         )
 }
 
