@@ -55,6 +55,7 @@ pub(super) fn during<T>(
     let result = run();
     let preview = CURRENT.with_borrow_mut(Option::take).unwrap();
     screen.row = preview.screen.row;
+    screen.prompt.retained = preview.screen.prompt.retained;
     keys.queued = preview.replay;
     result
 }

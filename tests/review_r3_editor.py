@@ -174,7 +174,10 @@ bind -x '"\C-t":snapshot'
             read_until(fd, b"literal-quote-content\r\n")
         assert (home / "callback").read_text() == '0|al|"al'
         os.write(fd, b"false\r")
-        read_until(fd, PROMPT)
+        # The redrawn line has a prompt too. Keys sent before the next one meet
+        # a cooked terminal, where Ctrl-T asks macOS for its status line.
+        line = read_until(fd, b"\n")
+        read_until(fd, PROMPT, initial=line.split(b"\n", 1)[1])
         assert draft(b'abc "al\t').startswith('abc "alpha" ')
         assert (home / "callback").read_text() == '1|al|"al'
         # Point can lie between a base/combining mark after a normal insertion.

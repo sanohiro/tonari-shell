@@ -495,7 +495,7 @@ impl ReverseSearch {
         let Some(index) = index else {
             return;
         };
-        recall.resume_search(lines.len(), index, self.original, self.original_cursor);
+        recall.resume_search(lines, index, self.original, self.original_cursor);
     }
 
     pub(super) fn accept(

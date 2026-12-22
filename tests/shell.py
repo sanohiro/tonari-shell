@@ -1,6 +1,7 @@
 """End-to-end tests for Tonari's -c and terminal entry points."""
 
 import array
+import contextlib
 import errno
 import fcntl
 import functools
@@ -14,6 +15,7 @@ import shlex
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -125,6 +127,469 @@ a=(
             for source, stdout in cases:
                 with self.subTest(shell=shell, source=source):
                     self.assertEqual(self.command(shell, source).stdout, stdout)
+
+    def test_compound_declaration_rejects_array_member(self):
+        for shell in self.shells_for((5, 3)):
+            for source, stdout, message in (
+                ("a=(p q r); declare a[1]=(x y); echo no\necho $?; declare -p a",
+                 b'1\ndeclare -a a=([0]="p" [1]="q" [2]="r")\n', b"cannot assign list to array member"),
+                ("f() { local a=(1 2); local a[1]=(x y); echo no; }; f\necho $?",
+                 b"1\n", b"cannot assign list to array member"),
+                ("declare -A h=([k]=1); declare h[k]=(x y); echo no\necho $?; echo ${h[k]}",
+                 b"1\n1\n", b"cannot assign list to array member"),
+            ):
+                with self.subTest(shell=shell, source=source):
+                    path = self.cwd / "declare.sh"
+                    path.write_text(source)
+                    r = subprocess.run([shell, path], env=self.env, capture_output=True, timeout=5)
+                    self.assertEqual((r.returncode, r.stdout), (0, stdout), r.stderr)
+                    self.assertIn(message, r.stderr)
+        # Bash keeps the elements too, but turns the reference into an array.
+        r = subprocess.run([TONARI], input=b"a=(p q r); declare -n r='a[2]'; declare r=(m n)\n"
+                           b"echo ${a[*]}\n", env=self.env, capture_output=True, timeout=5)
+        self.assertEqual(r.stdout, b"p q r\n")
+
+    def test_history_written_to_pipes(self):
+        # Darwin rejects flock on a pipe.
+        for shell in self.shells_for((5, 2)):
+            with self.subTest(shell=shell):
+                r = self.command(shell, """HISTFILE=$PWD/none; history -s one; history -w /dev/stdout | cat; echo "${PIPESTATUS[0]}"
+mkfifo p; cat p & history -w p; echo "$?" >status; wait; cat status""")
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"one\n0\none\n0\n", b""))
+                (self.cwd / "p").unlink()
+
+    def test_undecodable_history_line_is_not_a_blank_line_of_a_command(self):
+        (self.cwd / "h").write_bytes(b"#1700000000\necho first\n\xff\n\necho second\n#1700000001\necho third\n")
+        proc = self.command(TONARI, "HISTTIMEFORMAT='%s '; history -c; history -r h; echo $?; history")
+        self.assertEqual(proc.stdout, b"1\n    1  1700000000 echo first\n\necho second\n    2  1700000001 echo third\n")
+
+    def test_undecodable_history_line_keeps_later_commands(self):
+        path = self.cwd / "saved"
+        for lines in (3, 20000):  # The second size takes the bounded reader.
+            tail = b"".join(b"command %d\n" % i for i in range(lines))
+            data = b"ok1\nb\xe9d\n" + tail
+            path.write_bytes(data)
+            r = self.command(TONARI, """HISTFILE=$PWD/none
+history -r saved 2>err; echo "$?"; history 1
+echo appended >>saved; history -n saved 2>/dev/null; history 1
+history -w saved; echo "$?" """)
+            self.assertEqual(re.sub(rb"(?m)^ *\d+  ", b"", r.stdout).split(b"\n"),
+                             [b"1", b"command %d" % (lines - 1), b"appended", b"1", b""], r)
+            self.assertIn(b"valid UTF-8", (self.cwd / "err").read_bytes())
+            self.assertEqual(path.read_bytes(), data + b"appended\n")
+
+    def test_absent_position_skips_operand(self):
+        cases = [
+            ('f() { echo "[${1/#/--prefix=}][${2/%/.txt}][${10/x/y}]"; }; f', b"[][][]\n"),
+            ("f() { i=0; : \"${1#$(echo ran >&2)}${1/x/$((i++))}${1^$((i++))}${1:i++}\"; echo $i; }; f", b"0\n"),
+            ('f() { echo "[${1/#/p}][${2/#/q}][${10/#/r}]"; }; f "" b 3 4 5 6 7 8 9 z', b"[p][qb][rz]\n"),
+            ('set -u; f() { echo "${1:-d}${2-e}"; }; f', b"de\n"),
+        ]
+        for shell in self.shells_for((5, 3)):
+            for source, stdout in cases:
+                with self.subTest(shell=shell, source=source):
+                    r = self.command(shell, source)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (0, stdout, b""))
+
+    def test_function_keyword_with_subshell_body(self):
+        source = "function h ( echo 3; x=1 ); h; echo $x\nfunction g ( (echo 4) ) ; g\nfunction e () ( echo 5 ); e; function k() { echo 6; }; k"
+        self.compare(source, 0, b"3\n\n4\n5\n6\n", minimum=5)
+        for shell in self.shells_for():
+            r = subprocess.run([shell], input=b"function h (\n echo 3\n)\nh\n", env=self.env, capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, r.stdout), (0, b"3\n"), r)
+
+    def test_here_document_closed_with_text_after_parenthesis(self):
+        for shell in self.shells_for((5, 3)):
+            for source, stdout in (
+                ('x=$(cat <<EOF\nhi\nEOF); echo "[$x]"', b"[hi]\n"),
+                ('x="$(cat <<EOF\nhi\nEOF)"; echo "[$x]"', b"[hi]\n"),
+                ('echo a$(cat <<EOF\nhi\nEOF) b', b"ahi b\n"),
+                ('x=$(cat <<EOF\nhi\nEOF )\necho "[$x]"', b"[hi]\n"),
+                ('x=$(cat <<\'EOF\'\n$hi\nEOF); echo "[$x]"', b"[$hi]\n"),
+            ):
+                with self.subTest(shell=shell, source=source):
+                    r = self.command(shell, source)
+                    self.assertEqual((r.returncode, r.stdout), (0, stdout), r)
+                    self.assertIn(b"EOF", r.stderr)
+        # A later full delimiter keeps the line in the body.
+        r = self.command(TONARI, 'x=$(cat <<EOF\nEOF) middle\nEOF\n); echo "[$x]"')
+        self.assertEqual((r.returncode, r.stdout), (0, b"[EOF) middle]\n"), r)
+        # On standard input the rest may be data for read. Never run it.
+        for close in ("E); read v", "E ); read v", 'E)"\n"; read v'):
+            r = subprocess.run([TONARI], input=f"x=$( : <<E\n{close}\necho data\n".encode(),
+                               env=self.env, capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, r.stdout), (2, b""), r)
+
+    def test_error_in_current_shell_substitution_ends_its_body(self):
+        for body in (": $((1/0))", "readonly r=1; r=2", "u=; : ${!u}", "a=(1 2); a[-9]=1"):
+            for form, stdout in (
+                ('y=${ echo a; @; echo b; }; echo "$? <$y>"', b"1 <a>\n"),
+                ('y=${| REPLY=q; @; echo b; }; echo "$? <$y>"', b"1 <q>\n"),
+                ("f(){ y=${ @; }; echo in $?; }; f; echo out $?", b"in 1\nout 0\n"),
+                ('if y=${ echo a; @; }; then echo t; else echo e; fi; echo "$y"', b"e\na\n"),
+                ("(y=${ @; }; echo no); echo $?", b"1\n"),
+                ("set -e; trap 'echo exit $?' EXIT; y=${ @; }; echo no", b"exit 1\n"),
+            ):
+                source = form.replace("@", body)
+                (self.cwd / "body.sh").write_text(source + "\n")
+                for shell in self.shells_for((5, 3)):
+                    for args in (["body.sh"], ["-c", source]):
+                        with self.subTest(shell=shell, source=source, args=args[0]):
+                            r = subprocess.run([shell, *args], cwd=self.cwd, env=self.env, capture_output=True, timeout=5)
+                            self.assertEqual((r.returncode, r.stdout), (1 if "set -e" in form else 0, stdout), r.stderr)
+
+    def test_compgen_matches_quoted_words(self):
+        source = r"""ff(){ :; }; alias lla=ls
+for w in "'ma" '"ma' 'm\a' ma "'mas'"; do echo $(compgen -W "main master" -- "$w") $?; done
+compgen -A function -- '"f'; compgen -A alias -- "'ll"; compgen -A setopt -- '"erre'
+compgen -A signal -- "'SIGHU"; compgen -A user -- '"roo'; echo $?; compgen -A command -- "'tru"; echo $?
+for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen -W "ab ac abc" -X "$x" -- "$w"); done; done """
+        expected = (b"main master 0\n" * 4 + b"master 0\nff\nlla\nerrexit\nSIGHUP\n1\n1\n"
+                    b'"ab &*: ab abc\n"ab !&*:\n"ab &: ab abc\na\\b &*: ab abc\na\\b !&*:\na\\b &: ab abc\n'
+                    b"ab &*:\nab !&*: ab abc\nab &: abc\n")
+        for shell in self.shells_for((5, 3)):
+            with self.subTest(shell=shell):
+                r = self.command(shell, source)
+                self.assertEqual((r.returncode, r.stdout), (0, expected), r.stderr)
+
+    def test_completion_word_list_with_open_quote(self):
+        for shell in self.shells_for((5, 3)):
+            for words, prefix, stdout in (
+                ("alpha it's beta", "al", b"alpha\n"), ("alpha it's beta", "", b"alpha\nits beta\n"),
+                ("a $'b c", "", b"a\n$b c\n"), ('a$"b c', "", b"a$b c\n"), ("$'a\\nb", "", b"$a\\nb\n"),
+                ('a "b c', "", b"a\nb c\n"), ("a b\\", "", b"a\nb\n"),
+                ('a "b c\\', "", b"a\nb c\n"), ("a 'b\\", "", b"a\nb\\\n"),
+            ):
+                with self.subTest(shell=shell, words=words):
+                    r = self.command(shell, 'compgen -W "$1" -- "$2"', "sh", words, prefix)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (0, stdout, b""))
+
+    def test_piped_compound_commands_are_read_once(self):
+        # A pipe is parsed line by line. Rereading the whole command for every
+        # command in parentheses or escaped quote took minutes at these sizes.
+        n = 12000
+        cases = (
+            *((opening + "\n" + f"if [ $x = a ]; then\n echo b\nfi\n" * n + "echo end\n" + closing + "\n", b"end\n")
+              for opening, closing in (("(", ")"), ("y=$(", ")\necho $y"), ("cat <(", ")"), ("f() (", ")\nf"))),
+            ('y="' + "".join(f'"\\"{i}\\" $x ${{x}}\n'[1:] for i in range(n)) + '"\necho ${#y}\n', None),
+        )
+        for source, stdout in cases:
+            r = subprocess.run([TONARI], input=b"x=z\n" + source.encode(), env=self.env,
+                               capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, r.stderr), (0, b""))
+            if stdout is None:
+                stdout = b"%d\n" % sum(len(f'"{i}" z z\n') for i in range(n))
+            self.assertEqual(r.stdout, stdout)
+
+    def test_piped_syntax_errors_do_not_wait_for_more_input(self):
+        for source in (b"if true; then :\nelse :\nelif true\n", b"if true; then\nelif true; then\n",
+                       b"if false; then :\nelif true; then :\nelse :\nelif true; then\n",
+                       b"if false; then :\nelif true; then\nelif true; then\n",
+                       b"case x in\na) case y in\n b) :;;\n esac\n fi\n", b'echo "a\n\\\0x\n'):
+            for shell in self.shells_for() if b"\0" not in source else (TONARI,):
+                with self.subTest(shell=shell, source=source):
+                    p = subprocess.Popen([shell], env=self.env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    try:
+                        p.stdin.write(source)
+                        p.stdin.flush()
+                        self.assertEqual(p.wait(timeout=5), 2)
+                    finally:
+                        p.kill()
+                        p.communicate()
+
+    def test_piped_groups_end_at_a_compact_here_document(self):
+        filler = "".join(f'v{i}="filler text {i}"\n' for i in range(80)) + "if :; then :; fi\n"
+        for opening, body, stdout in (
+            ("x=$(", "cat <<E\nbody\nE)\necho $x\n", b"body\nl=DATA\n"),
+            ("cat <(", "cat <<E\nbody\nE)\n", b"body\nl=DATA\n"),
+            ("x=$(", "cat <<-E\nbody\n\tE)\necho $x\n", b"body\nl=DATA\n"),
+            ("x=$(", "cat <<EF\nbody\nE\\\nF)\necho $x\n", b"body\nl=DATA\n"),
+            ("(", "cat <<E\nbody\nE\n)\n", b"body\nl=DATA\n"),
+            ("(", "case a in\na) echo q;;\nesac )\n", b"q\nl=DATA\n"),
+        ):
+            source = f"{opening}\n{filler}{body}read l\nDATA\necho l=$l\n".encode()
+            for shell in self.shells_for(5):
+                with self.subTest(shell=shell, opening=opening, body=body):
+                    r = subprocess.run([shell], input=source, env=self.env, capture_output=True, timeout=5)
+                    self.assertEqual((r.returncode, r.stdout), (0, stdout), r.stderr)
+
+    def test_piped_elif_and_esac_boundaries(self):
+        for source, code, stdout in (
+            ("if false; then :\nelif true; then echo a\nfi\necho $LINENO\n", 0, b"a\n4\n"),
+            ("if false; then :\nelif true; then\n if false; then :\n elif true\n then echo b; fi\nfi; echo c\n", 0, b"b\nc\n"),
+            ("if true; then :\nelse :\nelif true; then echo a\nfi\necho no\n", 2, b""),
+            # The arm starts with a here-document, or its case ends on the way.
+            ("if false; then :\nelif true\nthen cat <<E\nfi\nE\n echo a\nfi\necho b\n}; f\n", 2, b"fi\na\nb\n"),
+            ("if false; then :\nelif true\nthen case b in\n b) echo b;;\n esac\nfi\necho c\nfi\n", 2, b"b\nc\n"),
+            ("case b in\nb)\n case c in\n  c) echo c\n esac\n echo d;;\nesac\nread v\nline\necho $v\n", 0, b"c\nd\nline\n"),
+        ):
+            for shell in self.shells_for():
+                with self.subTest(shell=shell, source=source):
+                    r = subprocess.run([shell], input=source.encode(), env=self.env, capture_output=True, timeout=5)
+                    self.assertEqual((r.returncode, r.stdout), (code, stdout), r.stderr)
+
+    def test_paths_under_a_variable_complete_with_a_specification(self):
+        (self.cwd / "top/deep one").mkdir(parents=True)
+        self.env["XX"] = str(self.cwd / "top")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"none() { :; }; complete -o default -F none show; complete -o dirnames -F none go; "
+                     b"show() { printf '<%s>' \"$@\"; echo DON''E; }; go() { show \"$@\"; }\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        for line in (b"show $XX/d\t", b"go $XX/d\t", b"show \"$XX/d\t", b"go ${XX}/d\t"):
+            with self.subTest(line=line):
+                os.write(fd, line)
+                self.read_until(fd, b"deep")
+                os.write(fd, b"\r")
+                shown = self.read_until(fd, b"DONE\r\n")
+                self.assertIn(b"<" + self.env["XX"].encode() + b"/deep one/>", shown)
+
+    def test_directory_key_erases_prompt_rows_kept_by_a_resize(self):
+        fd = self.terminal_session(editing=True)
+        size = lambda columns: fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+        size(10)
+        os.write(fd, b"PS1=$'abcdefghijklmnopqr\\nP> '; cd /\r")
+        self.read_until(fd, b"qr\r\r\nP> ")
+        size(40)
+        self.read_until(fd, b"P> ")
+        os.write(fd, b"\x1b[1;3D")
+        self.assertIn(b"\x1b[2A", self.read_until(fd, b"abcdefghijklmnopqr"))
+
+    def test_compgen_reads_quotes_in_its_word(self):
+        words = "a\\\\b ab a\\\"b 'a b'"
+        for shell in self.shells_for((5, 3)):
+            for word, stdout in (
+                ('"a\\b', b"ab\n"), ("'a\\b'", b"ab\n"), ('"a b"', b"a b\n"),
+                ('a"\\b', b"a\\b\n"), ('a\\"', b'a"b\n'),
+            ):
+                with self.subTest(shell=shell, word=word):
+                    r = self.command(shell, 'compgen -W "$1" -- "$2"', "sh", words, word)
+                    self.assertEqual((r.returncode, r.stdout), (0, stdout), r.stderr)
+
+    def test_compgen_matches_the_whole_of_a_long_word(self):
+        name = "a" * 300
+        setup = f"{name}-x() {{ :; }}; {name}-y() {{ :; }}; v{name}=1; "
+        for command, stdout in (
+            (f"-A function -- {name}", f"{name}-x\n{name}-y\n"),
+            (f"-A function -- {name}-x", f"{name}-x\n"),
+            (f"-A function -- {name}-z", ""),
+            (f"-v -- v{name}", f"v{name}\n"),
+            (f"-v -- v{name}b", ""),
+            (f"-W '{name}-x {name}-y b' -- {name}-y", f"{name}-y\n"),
+            (f"-W '{name}-x {name}-y b' -- \"{name}'-y'\"", f"{name}-y\n"),
+            (f"-W '{name}-x {name}-y b' -- \"'{name}'-x\"", f"{name}-x\n"),
+            (f"-W 'あ{name}-x あ{name}-y' -- あ{name}-x", f"あ{name}-x\n"),
+        ):
+            self.compare(f"{setup}compgen {command}", 0 if stdout else 1, stdout.encode())
+
+    def test_exit_only_terminates_fully_stopped_jobs(self):
+        # Ignore the orphaned group's HUP so that TERM is observable on its own.
+        for shell in self.shells_for(5):
+            for mode in ("partial", "continued", "stopped"):
+                with self.subTest(shell=shell, mode=mode):
+                    fd = self.terminal_session(shell=shell)
+                    partial = mode == "partial"
+                    first = "sh -c 'trap \"\" HUP; kill -STOP $$' | " if partial else ""
+                    stop = "" if partial else "kill -STOP $$; "
+                    command = (first + """sh -c 'trap "" HUP; trap "echo terminated; exit" TERM; """
+                               + stop + "sleep .6; echo survived' &")
+                    os.write(fd, command.encode() + b"\r")
+                    self.read_until(fd, PROMPT)
+                    time.sleep(.15)
+                    resume = b"trap 'kill -CONT %1' EXIT; " if mode == "continued" else b""
+                    os.write(fd, b"jobs -l; " + resume + b"exit; exit\r")
+                    shown = self.read_until(fd, None)
+                    expected = b"terminated" if mode == "stopped" else b"survived"
+                    self.assertIn(b"\n" + expected + b"\r\n", shown)
+
+    def test_loop_uses_stopped_pipeline_member_signal(self):
+        status = str(128 + signal.SIGTSTP).encode()
+        for shell in self.shells_for(5):
+            for ctrl_z in (True, False):
+                with self.subTest(shell=shell, ctrl_z=ctrl_z):
+                    fd = self.terminal_session(shell=shell)
+                    pipeline = (b"sleep 4 | true" if ctrl_z else
+                                b"sh -c 'kill -STOP $$' | sh -c 'exit " + status + b"'")
+                    os.write(fd, b"for i in 1; do " + pipeline + b"; echo inner; done; echo rc=$?\r")
+                    if ctrl_z:
+                        time.sleep(.3)
+                        os.write(fd, b"\x1a")
+                    shown = self.read_until(fd, PROMPT)
+                    os.write(fd, b"kill -9 %1\r")
+                    self.read_until(fd, PROMPT)
+                    self.assertEqual(b"\ninner\r\n" in shown, not ctrl_z, shown)
+                    self.assertIn(b"\nrc=" + (status if ctrl_z else b"0") + b"\r\n", shown)
+
+    def test_exit_trap_can_resume_a_stopped_job(self):
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                pid, fd = self.terminal_session(shell=shell, with_pid=True)
+                os.write(fd, b"/bin/sleep .3\r")
+                time.sleep(.15)
+                os.write(fd, b"\x1a")
+                self.read_until(fd, b"topped")
+                os.write(fd, b"trap 'fg; echo status=$?' EXIT; exit; exit\r")
+                self.read_until(fd, b"status=0\r\n")
+                self.read_until(fd, None)
+                os.waitpid(pid, 0)
+
+    def test_jobs_does_not_acknowledge_a_later_background_job(self):
+        fd = self.terminal_session()
+        os.write(fd, b"shopt -s checkjobs\rjobs\r/bin/sleep 5 &\r")
+        self.read_until(fd, b"/bin/sleep 5 &\r\n")
+        os.write(fd, b"exit\r")
+        self.read_until(fd, b"There are running jobs")
+        # A listing without the running job does not show it either.
+        os.write(fd, b"jobs -s; echo $((20 + 3))\r")
+        self.read_until(fd, b"23\r\n")
+        os.write(fd, b"jobs -s\rexit\r")
+        self.read_until(fd, b"There are running jobs")
+        os.write(fd, b"PROMPT_COMMAND='jobs >/dev/null'; echo $((30 + 1))\r")
+        self.read_until(fd, b"31\r\n")
+        os.write(fd, b"jobs -s\rexit\r")
+        self.read_until(fd, b"There are running jobs")
+        os.write(fd, b"kill -9 %1; echo $((40 + 2))\r")
+        self.read_until(fd, b"42\r\n")
+
+    def test_jobs_listing_does_not_acknowledge_stopped_jobs(self):
+        fd = self.terminal_session()
+        os.write(fd, b"/bin/sleep 5\r")
+        time.sleep(.15)
+        os.write(fd, b"\x1a")
+        self.read_until(fd, b"topped")
+        os.write(fd, b"jobs %99; echo t=$?\r")
+        self.read_until(fd, b"t=1\r\n")
+        for command in (b"jobs %99", b"jobs -r", b"jobs"):
+            os.write(fd, command + b"\rexit\r")
+            self.read_until(fd, b"There are stopped jobs")
+            os.write(fd, b"echo $((20 + 3))\r")
+            self.read_until(fd, b"23\r\n")
+        os.write(fd, b"kill -9 %1; echo $((40 + 2))\r")
+        self.read_until(fd, b"42\r\n")
+
+    def test_vi_search_reads_the_changed_text_of_a_recalled_line(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"set -o vi; history -c; history -s ': first'; history -s ': ORIGINAL'; echo re''ady\r")
+        output = self.read_until(fd, b"ready\r\n")
+        if PROMPT not in output.partition(b"ready\r\n")[2]:
+            self.read_until(fd, PROMPT)
+        # The search for the old text fails and leaves the empty draft.
+        for keys in (b"\x1b", b"k0Cecho OT''HER\x1b", b"j", b"/ORIGINAL\r"):
+            os.write(fd, keys)
+            time.sleep(.1)
+        os.write(fd, b"\recho do''ne\r")
+        self.assertNotIn(b"OTHER\r\n", self.read_until(fd, b"done\r\n"))
+
+    def test_completion_does_not_advance_random(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"f() { COMPREPLY=(abc); }; complete -F f echo; RANDOM=42; a=$RANDOM; RANDOM=42; echo re''ady\r")
+        output = self.read_until(fd, b"ready\r\n")
+        if PROMPT not in output.partition(b"ready\r\n")[2]:
+            self.read_until(fd, PROMPT)
+        os.write(fd, b"echo $RANDOM/xx\t")
+        self.read_until(fd, b"abc")
+        os.write(fd, b"\x15[[ $RANDOM == $a ]] && echo sa''me\r")
+        self.read_until(fd, b"same\r\n")
+
+    def test_changes_to_a_recalled_line_survive_moving_to_another_row(self):
+        for keys, expected in (
+            (b"\x10E\x10\x0e", b"twoE"),
+            (b"\x10E\x10F\x0e\x0e\x10\x10", b"oneF"),
+            (b"draft\x10E\x0e", b"draft"),
+            (b"\x10E\x0e\x1b[A", b"twoE"),
+            (b"\x10E\x0e\x1b[A\x1b[A\x1b[B", b"twoE"),
+            (b": t\x10E\x0e\x1b[A\x10\x0e", b"twoE"),
+            (b": t\x10E\x0e\x1b[A", b"twoE"),
+            (b"\x10E\x10\x0e\x7f\x10\x0e", b"two"),
+        ):
+            with self.subTest(keys=keys):
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"history -c; history -s ': one'; history -s ': two'; echo re''ady\r")
+                output = self.read_until(fd, b"ready\r\n")
+                if PROMPT not in output.partition(b"ready\r\n")[2]:
+                    self.read_until(fd, PROMPT)
+                # The line reaches the output through a variable.
+                os.write(fd, keys + b"\x01got='\x05'; echo \"<${got##* }>\"\r")
+                self.read_until(fd, b"<" + expected + b">")
+
+    def test_prompt_line_may_fill_the_last_column(self):
+        fd = self.terminal_session(editing=True)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 40, 0, 0))
+        os.write(fd, b"PS1=$(printf %040d)'\\nEND '\r")
+        self.read_until(fd, b"0" * 40 + b"\r\r\nEND ")
+
+    def test_termination_does_not_wait_for_a_capture_or_pipeline(self):
+        for body in ("x=$(sleep 5)", "echo ran $(sleep 5)", "sleep 5 | cat", 'eval "$(sleep 5)"',
+                     ". <(sleep 5)", "sleep 5 & x=$(sleep 5)", "x=$(head -c 3000000 /dev/zero | tr '\\0' a; sleep 5)"):
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                for shell in self.shells_for():
+                    with self.subTest(shell=shell, body=body, signal=sig):
+                        # The children keep the pipe open. Read only the first line.
+                        p = subprocess.Popen([shell, "-c", f"trap 'echo cleanup' EXIT; echo go; {body}; echo no"],
+                                             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                             start_new_session=True)
+                        try:
+                            self.assertEqual(p.stdout.readline(), b"go\n")
+                            time.sleep(.1)
+                            p.send_signal(sig)
+                            self.assertEqual(p.wait(timeout=3), -sig)
+                            self.assertEqual(p.stdout.readline(), b"cleanup\n")
+                        finally:
+                            os.killpg(p.pid, signal.SIGKILL)
+                            p.communicate()
+
+    def test_suspended_job_ends_the_loops_around_it(self):
+        for source, expected in (
+            (b"for i in 1 2; do for j in 1 2; do /bin/sleep 5; echo in; done; echo out; done; echo t=$?", b"t=146"),
+            (b"f() { /bin/sleep 5; echo f; }; for i in 1; do f; echo n$i; done; echo t=$?", b"f\r\nn1\r\nt=0"),
+        ):
+            for shell in self.shells_for(5):
+                with self.subTest(shell=shell, source=source):
+                    fd = self.terminal_session(shell=shell)
+                    os.write(fd, source + b"\r")
+                    time.sleep(.4)
+                    os.write(fd, b"\x1a")
+                    shown = self.read_until(fd, b"t=1" if b"146" in expected else b"t=0")
+                    self.assertNotIn(b"\nin\r", shown)
+                    self.assertNotIn(b"\nout\r", shown)
+                    os.write(fd, b"kill -9 %1; echo $((40 + 2))\r")
+                    self.read_until(fd, b"42\r\n")
+
+    def test_hooks_and_sourced_files_do_not_announce_jobs(self):
+        (self.cwd / "job").write_text("/usr/bin/true & wait\n")
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(shell=shell)
+                os.write(fd, b"PROMPT_COMMAND='/usr/bin/true & disown'\r. ./job; trap '/usr/bin/true & wait' USR1; "
+                             b"kill -USR1 $$; echo $((40 + 2))\r")
+                self.assertNotRegex(self.read_until(fd, b"42\r\n"), rb"\[\d+\] \d+")
+
+    def test_glob_sort_survives_an_inconsistent_locale_order(self):
+        for a in "亜ア漢éz한":
+            for b in "一b한ö字ナ":
+                (self.cwd / (a + b)).touch()
+        installed = subprocess.run(["locale", "-a"], capture_output=True, text=True).stdout.split()
+        for name in ("ja_JP.eucJP", "ko_KR.eucKR", "zh_CN.GBK", "zh_TW.Big5"):
+            if name in installed:
+                with self.subTest(locale=name):
+                    result = subprocess.run(
+                        [TONARI, "--norc", "-c", "set -- *; echo $#"],
+                        env=self.env | {"LC_ALL": name}, cwd=self.cwd, capture_output=True, timeout=10,
+                    )
+                    self.assertEqual((result.returncode, result.stdout), (0, b"36\n"), result.stderr)
+
+    def test_jobs_listing_does_not_cover_a_job_stopped_later(self):
+        for shell in self.shells_for(5):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(shell=shell)
+                os.write(fd, b"jobs; /bin/sleep 9\r")
+                time.sleep(.4)
+                os.write(fd, b"\x1a")
+                self.read_until(fd, b"Stopped")
+                os.write(fd, b"exit\r")
+                self.read_until(fd, b"There are stopped jobs.")
+                os.write(fd, b"kill -9 %1; echo $((40 + 2))\r")
+                self.read_until(fd, b"42\r\n")
 
     def test_untrusted_names_cannot_control_the_terminal_or_environment(self):
         # A directory or command name is data. GNU Bash 5.3 shows the same forms.
@@ -385,6 +850,8 @@ case x in x) (exit 2)|(exit 3);; esac 2>/dev/null; echo "${PIPESTATUS[*]}"
                 ("ulimit -c 0; v=$(kill -QUIT $BASHPID; echo bad); echo \"$?/$v\"", b"131/\n"),
                 ("ulimit -c 0; (trap - QUIT; kill -QUIT $BASHPID; echo ok) & wait $!", b"ok\n"),
             ]:
+                if sh == BASH and sys.platform == "darwin" and src.startswith("HOME="):
+                    continue  # Homebrew's shared readline expands ~ from the inherited HOME.
                 with self.subTest(shell=sh, source=src):
                     p = self.command(sh, src)
                     self.assertEqual(p.stdout, out)
@@ -1242,16 +1709,17 @@ show""")
                 self.assertEqual((p.returncode, p.stdout, p.stderr), (0, f"{same}\n".encode(), b""))
 
     def test_revalidated_exports_and_prefixed_commands(self):
+        # BSD printenv reads one operand.
         self.compare("""
 export V=one
 printenv V
 V=one
 printenv V
-X=a printenv V X
+X=a printenv V; X=a printenv X
 V=two
-X=a printenv V X
+X=a printenv V; X=a printenv X
 printenv V
-X=b printenv V X
+X=b printenv V; X=b printenv X
 echo "$(printenv V <<<data)"
 """, 0, b"one\none\none\na\ntwo\na\ntwo\ntwo\nb\ntwo\n", minimum=4)
 
@@ -4994,9 +5462,10 @@ HISTFILE=entries; HISTFILESIZE=2; cat entries""")
             result = self.command(shell, read + "; printf 'extra\\n' >>entries; history -n entries; history -n entries; history")
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, b"status=0\n" + expected + " 8195  雪\n 8196  last\n 8197  extra\n".encode(), b""))
-        path.write_bytes(data + b"\xff\nignored\n")
+        path.write_bytes(data + b"\xff\nlater\n")
         result = self.command(TONARI, read)
-        self.assertEqual((result.returncode, result.stdout), (0, b"status=1\n" + expected))
+        self.assertEqual((result.returncode, result.stdout), (0, b"status=1\n" +
+                         " 8195  雪\n 8196  last\n 8197  later\n".encode()))
         self.assertIn(b"UTF-8", result.stderr)
 
     def test_history_journal_retains_times_and_reads_older_rows(self):
@@ -6154,8 +6623,9 @@ y=$("$tool" '%s' "$(printf nested)"); echo "$y" """,
     def test_stopped_job_label_and_bare_wait(self):
         for setup, label in (("", b"Stopped"), ("set -o posix; ", b"Stopped(SIGSTOP)")):
             r = self.command(TONARI, setup + """sleep 3 & p=$!
-kill -STOP "$p"
 for ((i=0;i<100;i++)); do
+    # Darwin can drop a SIGSTOP that arrives while the child is in exec.
+    kill -STOP "$p"
     jobs -s >stopped
     [[ -s stopped ]] && break
     sleep .01
@@ -12302,8 +12772,11 @@ fc -e ed
                 if not suffix:
                     with journal.open("ab") as stream:
                         stream.write(b"1\t9\t0\t/\techo peer\n")
-                os.write(fd, command + b"\r")
+                # Read the echo meanwhile: a full terminal would block both sides.
+                writer = threading.Thread(target=os.write, args=(fd, command + b"\r"))
+                writer.start()
                 self.read_until(fd, b"\x1b[?2004h")
+                writer.join()
                 os.write(fd, b"history >out; echo DON''E\r")
                 self.read_edit_prompt(fd, b"DONE\r\n")
                 self.assertEqual((self.cwd / "out").read_bytes().splitlines(),
@@ -12402,15 +12875,18 @@ fc -e ed
         self.assertEqual((self.cwd / "out").read_bytes().count(b"echo peer"), 1)
 
     def test_startup_history_numbering_after_recall(self):
-        journal = self.cwd / ".local/state/tonari/history"
-        journal.parent.mkdir(parents=True)
         self.env.update(HISTSIZE="3", HISTFILESIZE="500")
         for shell in self.shells_for(5):
             for recall in (False, True):
                 for delete in (False, True):
                     with self.subTest(shell=shell, recall=recall, delete=delete):
                         rows = [f"echo {i}\n" for i in range(3)]
-                        (self.cwd / ".bash_history").write_text("".join(rows))
+                        # The previous session can still be saving its history.
+                        home = self.cwd / f"{shell.name}-{recall}-{delete}"
+                        journal = home / ".local/state/tonari/history"
+                        journal.parent.mkdir(parents=True)
+                        self.env["HOME"] = str(home)
+                        (home / ".bash_history").write_text("".join(rows))
                         journal.write_text("".join("1\t15\t0\t/\t" + row for row in rows))
                         fd = self.terminal_session(editing=True, shell=shell)
                         if recall:
@@ -14190,8 +14666,8 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         for locale in ("C", "en_US.UTF-8"):
             with self.subTest(locale=locale):
                 self.env["LC_ALL"] = locale
-                (self.cwd / ".local/state/tonari/history").unlink(missing_ok=True)
-                (self.cwd / ".bash_history").unlink(missing_ok=True)
+                # The previous session can still be saving its history.
+                self.env["XDG_STATE_HOME"] = str(self.cwd / ("state-" + locale))
                 old = self.cwd / "newde"
                 old.touch()
                 fd = self.terminal_session(editing=True)
@@ -14396,6 +14872,46 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             self.read_until(fd, b"Tab select")
             enter(b"\x1311\r")
             self.assertEqual((self.cwd / "result").read_text(), "<Example Home/item-11/>")
+
+    def test_resize_leaves_upper_prompt_lines_in_place(self):
+        import struct
+
+        def resize(columns):
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+
+        fd = self.terminal_session(editing=True)
+        resize(80)
+        os.write(fd, b"PS1='" + b"U" * 76 + b"\\n% '\r")
+        self.read_until(fd, b"U\r\r\n% ")
+        os.write(fd, b"echo hi")
+        self.read_until(fd, b"echo hi")
+        for columns in (70, 60, 90):
+            resize(columns)
+            # A repeated upper line would stay behind once the terminal rewraps it.
+            self.assertNotIn(b"UU", self.read_until(fd, b"% echo hi"))
+        os.write(fd, b"\x0c")
+        self.read_until(fd, b"U" * 76 + b"\r\r\n% echo hi")
+        resize(50)
+        self.assertNotIn(b"UU", self.read_until(fd, b"% echo hi"))
+        os.write(fd, b"\r")
+        self.assertIn(b"U" * 49, self.read_until(fd, b"U\r\r\n% "))
+        # A color that spans the lines still applies to the last one.
+        os.write(fd, b"PS1='\\[\\e[31m\\]UP\\nLOW\\[\\e[0m\\] '\r")
+        self.read_until(fd, b"LOW\x1b[0m ")
+        resize(40)
+        shown = self.read_until(fd, b"LOW\x1b[0m ")
+        self.assertIn(b"\x1b[31mLOW", shown)
+        self.assertNotIn(b"UP", shown)
+
+    def test_control_characters_in_completion_columns(self):
+        for name in ("p\1\2\3\4", *(f"pab{i}" for i in range(9)), "q" + "\1" * 14, "qabc", "qdef"):
+            (self.cwd / name).touch()
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"ls p\x1b?")
+        # Two cells per control character, then two separating spaces.
+        self.read_until(fd, b"p^A^B^C^D  pab0       pab1")
+        os.write(fd, b"\x15ls q\t")
+        self.read_until(fd, b"q" + b"^A" * 14)
 
     def test_completion_filtered_single_arrow(self):
         import struct
@@ -14857,10 +15373,20 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
                 self.read_until(fd, b"timedPASTE")
                 os.write(fd, b"\x1b[200~partial" + end[:split])
                 # The next shell command must retain the read's status and value.
-                self.read_until(fd, b"read=142/before\r\n")
+                self.read_until(fd, b"read=142/\r\n")
                 tail = b"value=discarded\r" if split == 0 else b""
                 os.write(fd, tail + end[split:] + b"printf 'next=%s\\n' \"$value\"\r")
-                self.read_until(fd, b"next=before\r\n")
+                self.read_until(fd, b"next=\r\n")
+
+    def test_edited_read_timeout_clears_variables(self):
+        for shell in self.shells_for((5, 3)):
+            with self.subTest(shell=shell):
+                fd = self.terminal_session(editing=True, shell=shell)
+                os.write(fd, b"v=old w=old a=(1 2)\r")
+                self.read_until(fd, PROMPT)
+                os.write(fd, b"read -e -t .2 v w; echo \"x$?/$v/$w\"; read -e -t .2 -a a; echo \"y$?/${a[*]}\"\r")
+                self.read_until(fd, b"x142//\r\n")
+                self.read_until(fd, b"y142/\r\n")
 
     def test_second_edited_read_keeps_discarding_after_timeout(self):
         fd = self.terminal_session(editing=True)
@@ -14869,7 +15395,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\x1b[200~partial")
         self.read_until(fd, b"if the paste has stopped.")
         os.write(fd, b"discarded=1\r\x1b[20")
-        self.read_until(fd, b"statuses=142/unset/unset\r\n")
+        self.read_until(fd, b"statuses=142//\r\n")
         os.write(fd, b"1~echo next=${discarded-unset}\r")
         self.read_until(fd, b"next=unset\r\n")
 
@@ -16847,13 +17373,13 @@ wait "$p2" """, 9, b"rc=5 dp=1\n", minimum=(5, 3))
         # 2. `coproc` expands dynamic/quoted names, validates identifiers, propagates name status,
         #    accepts `time` as name, and rejects assignment words, reserved words, and function/coproc bodies.
         self.compare(
-            'i=1; coproc CP_$i { echo hi; }; read -u ${CP_1[0]} x; echo "$x"; wait; '
-            'coproc "cp$i" { echo lo; }; read -u ${cp1[0]} y; echo "$y"; wait; '
-            'coproc if true; then echo kw; fi; read -u ${COPROC[0]} z; echo "$z"; wait; '
-            'coproc time { exit 14; }; wait "$time_PID"; echo "t=$?"; '
+            'i=1; coproc CP_$i { echo hi; sleep .1; }; read -u ${CP_1[0]} x; echo "$x"; wait; '
+            'coproc "cp$i" { echo lo; sleep .1; }; read -u ${cp1[0]} y; echo "$y"; wait; '
+            'coproc if true; then echo kw; sleep .1; fi; read -u ${COPROC[0]} z; echo "$z"; wait; '
+            'coproc time { sleep .1; exit 14; }; wait "$time_PID"; echo "t=$?"; '
             'coproc [[ { ]]; wait "$!"; echo "b=$?"; '
-            'true; coproc $(printf N; exit 17) { exit "$?"; }; wait "$N_PID"; echo "s1=$?"; '
-            'false; coproc $(printf N) { exit "$?"; }; wait "$N_PID"; echo "s2=$?"',
+            'true; coproc $(printf N; exit 17) { r=$?; sleep .1; exit "$r"; }; wait "$N_PID"; echo "s1=$?"; '
+            'false; coproc $(printf N) { r=$?; sleep .1; exit "$r"; }; wait "$N_PID"; echo "s2=$?"',
             0, b"hi\nlo\nkw\nt=14\nb=0\ns1=17\ns2=0\n", minimum=(5, 3),
         )
         for bad_name in ('i="a b"; coproc $i { echo hi; }; echo rc=$?',

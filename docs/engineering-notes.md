@@ -1,5 +1,176 @@
 # Engineering notes / 開発知見
 
+## 2026-12-22 · Audit after 1.0.0 / 1.0.0 後の監査
+
+Compare with v1.0.0 (`8d8ab9c8`), the first build to contain none of
+the fixes below. Each has a witness in `tests/shell.py`.
+
+**Sorting names.** Apple's `strcoll` compares bytes for a pair that it
+cannot convert, so the order in EUC-JP, EUC-KR, GBK or Big5 need not be
+transitive. The standard sort may panic on such an order, and `echo *`
+or Tab over 36 files ended the shell. Use a merge that accepts any
+answer. Even halves also need fewer of the costly comparisons. An
+uneven bottom-up merge and binary insertion were both slower than
+v1.0.0 for some orders of 21 names.
+
+**Directory times on Linux.** A file system stamps an edit with the time
+of the last clock tick. Two edits within one tick leave the same times,
+and the command cache kept the older listing.
+`test_shell_paths_completions_and_wait` failed in 10 of 36 runs in
+v1.0.0 and in none of 36 after listings younger than 20 ms stay out of
+the cache. Do not dismiss an intermittent failure because the previous
+release has it too.
+
+**Quotes on piped input.** Lines inside an open compound command skip the
+full parse, so history expansion does not know about a quote opened
+there and expands `!!` in it. A scanner that followed the quote over
+those lines was withdrawn after several review rounds had each found
+another wrong state or quadratic case. The remaining work is filed as
+#128. Here-documents were up to 41 times slower in one version, which
+the wall time of a script that starts `cat` had hidden.
+
+**Commands in parentheses.** On piped input every line in `( … )`, `$( … )`
+or `f() ( … )` parsed the command again from its start. 1,200 short `if`
+commands took 22 billion instructions and now take 0.2 billion. The first
+version was 9 times slower for one long `if` in the group. Limit the
+square of a fragment's length by the bytes already read, so that its
+repeated parses stay a small part of one full parse. A here-document
+that closes with `E)` must return to the full parser, or the group
+swallows the lines after it. The same idea for `elif` arms was withdrawn
+and is filed as #129.
+
+**Stopped jobs.** Bash lets the command after `jobs` exit without a
+warning. An attempt to do the same was withdrawn (#130). Listings with
+filters, new background jobs, prompt hooks, traps and completion
+functions each hid a warning, and a lost warning ends the job.
+
+**Measuring.** Wall times varied by several percent. Instructions
+retired (`/usr/bin/time -l` on macOS) repeat to about 0.2% and found the
+regressions of 0.4% to 54% that were removed before the final build.
+Generate several orders and sizes. A sort that won with 20 and 31 names
+lost with 3, 11 and 21.
+
+比較対象は、以下の修正を含まない v1.0.0（`8d8ab9c8`）。各修正の確認例は
+`tests/shell.py` にある。
+
+**名前の並べ替え。** Apple の `strcoll` は変換できない組をバイトで比べるため、
+EUC-JP、EUC-KR、GBK、Big5 では順序が推移的とは限らない。標準ソートは
+そのような順序で panic することがあり、36 個のファイルに対する `echo *` や
+Tab でシェルが終了した。どんな比較結果でも動くマージに替えた。半分ずつ
+分けると、重い比較の回数も減る。下から積むマージと二分挿入は、21 個の
+並び方によって v1.0.0 より遅かった。
+
+**Linux のディレクトリ時刻。** 変更時刻には直前のクロック刻みの値が入る。
+同じ刻みの中で2回変更すると時刻が変わらず、コマンド名のキャッシュに古い
+一覧が残った。`test_shell_paths_completions_and_wait` は v1.0.0 で 36 回中
+10 回失敗した。変更から 20 ms 未満の一覧をキャッシュしないようにすると
+36 回とも成功した。前の版でも失敗するという理由で、不安定な試験を
+見過ごさないこと。
+
+**パイプ入力の引用符。** 複合コマンドの途中の行は全体の構文解析を省くため、
+そこで開いた引用符が履歴展開に伝わらず、引用符内の `!!` が展開される。
+省いた行の引用を追う処理は、レビューのたびに別の誤りや行数の2乗の時間が
+かかる例が見つかったので取り下げ、#128 に残した。途中の版では
+ヒアドキュメントが最大 41 倍遅かったが、`cat` を起動するスクリプトの経過時間
+では気付けなかった。
+
+**括弧の中のコマンド。** パイプ入力では、`( … )`、`$( … )`、`f() ( … )` の中の
+各行で、コマンドを先頭から解析し直していた。短い `if` 1,200 個で 220 億命令
+かかっていたのが 2 億命令になった。最初の版は、括弧の中に長い `if` が1つある
+だけで 9 倍遅かった。断片の長さの2乗を読み込み済みのバイト数以下に抑えると、
+断片の解析の繰り返しは全体の解析1回の一部で済む。`E)` で閉じるヒアドキュメントは
+全体の解析に戻す。戻さないと、後の行まで括弧の中に取り込む。`elif` の腕に同じ
+方法を使う変更は取り下げ、#129 に残した。
+
+**停止中のジョブ。** Bash は `jobs` の直後のコマンドなら警告なしで終了する。
+同じ動作にする変更は取り下げた（#130）。絞り込んだ一覧、後から始めた
+ジョブ、プロンプトのフック、トラップ、補完関数のそれぞれで必要な警告が消え、
+警告が消えるとジョブも失われる。
+
+**計測。** 経過時間は数 % ばらついた。実行命令数（macOS の `/usr/bin/time -l`）の
+ばらつきは約 0.2% で、最終版までに取り除いた 0.4〜54% の低下を検出できた。
+並び順と件数は複数試す。20 個と 31 個で速かったソートが、3 個、11 個、21 個では
+遅かった。
+
+## 2026-12-22 · Ctrl-Z after a pipeline tail exits / パイプライン末尾の終了後の Ctrl-Z
+
+On Linux x86-64 in a PTY, run the following in interactive Bash 5.2.37
+and PR #131 at `258c15ae` (`/tmp/tonari131/target/release/tonari`,
+1.0.0, `BASH_VERSION=5.2.0(1)-tonari`). Press Ctrl-Z after `true` exits
+while `sleep` is running, then clean up with `kill -9 %1`.
+
+```sh
+for i in 1; do sleep 4 | true; echo inner; done; echo rc=$?
+```
+
+Both reported a stopped job. Bash printed only `rc=148` after the notice.
+Tonari ran the remaining loop body and printed `inner` and `rc=0`.
+Removing `| true` gave `rc=148` in both. In `Jobs::note_suspended`,
+`Job::status()` returns the completed last stage's zero before reaching
+the stopped stage. Loop control needs the stop signal independently of
+the pipeline exit status.
+
+Linux x86-64 の PTY で上記の Bash と Tonari を対話起動し、`true` 終了後、
+`sleep` の実行中に Ctrl-Z を押した。確認後に `kill -9 %1` で片付ける。
+両方とも停止を表示したが、Bash はその後に `rc=148` だけを出し、Tonari は
+ループの残りを実行して `inner` と `rc=0` を出した。`| true` を除くと両方とも
+`rc=148` になった。`Jobs::note_suspended` が使う `Job::status()` は停止した
+段に達する前に末尾の終了値 0 を返す。ループの中断判定にはパイプラインの
+終了値とは別に停止シグナルが必要になる。
+
+The converse also reproduces. Replace `sleep 4 | true` with
+`sh -c 'kill -STOP $$' | sh -c 'exit 148'` and press no keys after Enter.
+Only the PR breaks the loop. A numeric exit status cannot identify Ctrl-Z.
+
+逆に `sleep 4 | true` を `sh -c 'kill -STOP $$' | sh -c 'exit 148'` に替え、
+Enter 後はキーを押さないと、PR 版だけがループを抜けた。数値だけでは
+Ctrl-Z を判定できない。
+
+### Running jobs at exit / 終了時の実行中ジョブ
+
+In separate fresh PTYs on the same system, enter the first line of each
+pair, wait 250 ms and enter the second. Keep the PTY open to read the result.
+
+同じ環境で各組を別の新しい PTY で試す。1 行目の実行から 250 ms 後に
+2 行目を入力し、出力が届くまで PTY を開いておく。
+
+```sh
+sh -c 'trap "" HUP; kill -STOP $$; sleep .3' | sh -c 'trap "" HUP; trap "echo got-term >&2; exit" TERM; sleep .7; echo survived >&2' &
+jobs -l; exit; exit
+```
+
+```sh
+sh -c 'trap "" HUP; trap "echo got-term >&2; exit" TERM; kill -STOP $$; sleep .3; echo survived >&2' &
+jobs -l; trap 'kill -CONT %1' EXIT; exit; exit
+```
+
+Bash and the local main build printed `survived` in both cases. PR #131
+printed `got-term` twice across the two runs. `Jobs::end_stopped` signals
+the whole group if any member is stopped, even when another is running.
+The second job resumes in the EXIT trap, but the kill builtin leaves the
+recorded stop in place. Cleanup needs the current state of the whole job
+so that running work can finish.
+
+両例とも Bash と手元の main 版は `survived`、PR 版は `got-term` を出した。
+`Jobs::end_stopped` は一部のプロセスだけが停止していてもグループ全体へ
+TERM を送る。後者では EXIT トラップ内で再開しても kill 組み込みが停止記録を
+更新しない。実行中の処理を打ち切らないよう、終了処理にはジョブ全体の
+最新の状態が必要になる。
+
+**2026-12-22 follow-up.** Check each child's recorded stop signal in
+`note_suspended`. After the EXIT trap, poll without waiting for a SIGCHLD
+notification and require a stopped member and no running members before
+sending TERM and CONT. All four failures above now pass, as does the
+control where a fully stopped job must receive TERM. Run
+`python3 tests/shell.py target/release/tonari -k test_exit_only -k test_loop_uses_stopped`.
+See [PTY timings](benchmarks.md#job-stop-20261222).
+
+**2026-12-22 追記。** `note_suspended` で各子プロセスの停止シグナルを確認する。
+EXIT トラップ後は SIGCHLD の通知を待たずに状態を再取得し、停止中の子がいて
+実行中の子がいない場合だけ TERM と CONT を送る。上記の失敗 4 例と、
+停止したままのジョブが TERM を受ける対照例が上記コマンドで通った。
+[端末での計測](benchmarks.md#job-stop-20261222)も参照。
+
 ## 2026-12-21 · Linux preview memory and PTY boundaries / Linux のメモリ測定と端末出力の境界
 
 On WSL2, `tools/bench_shell_memory.py --picker 20000` could time out

@@ -3,7 +3,22 @@ use super::lexer::{backquote, dollar, quoted};
 use crate::word::{Part, Word, WordBuilder};
 
 /// A registered -W list is split on IFS. Shell control operators are data here.
+/// The end of the list closes an open quote, so a generated list containing
+/// `it's` still completes. An open substitution remains an error.
 pub(crate) fn parse(text: &str, ifs: &str) -> Result<Vec<Word>, Error> {
+    let result = words(text, ifs, false);
+    if !matches!(result, Err(Error::Incomplete(_))) {
+        return result;
+    }
+    let quoted = text.strip_suffix('\\').unwrap_or(text);
+    [(text, '\''), (text, '"'), (quoted, '"')]
+        .into_iter()
+        .find_map(|(text, quote)| words(&format!("{text}{quote}"), ifs, true).ok())
+        .map_or(result, Ok)
+}
+
+// `closed` means that the last character is a quote added for an open one.
+fn words(text: &str, ifs: &str, closed: bool) -> Result<Vec<Word>, Error> {
     let mut words = Vec::new();
     let mut word = WordBuilder::default();
     let mut started = false;
@@ -20,16 +35,26 @@ pub(crate) fn parse(text: &str, ifs: &str) -> Result<Vec<Word>, Error> {
         }
         match c {
             '\'' | '"' => quoted(&mut chars, c, &mut word)?,
-            '$' => dollar(&mut chars, &mut word, false)?,
+            '$' => {
+                let mut rest = chars.clone();
+                if closed
+                    && rest.as_str().starts_with(['\'', '"'])
+                    && dollar(&mut rest, &mut WordBuilder::default(), false).is_ok()
+                    && rest.as_str().is_empty()
+                {
+                    // Bash reads `$` before an open quote as itself.
+                    word.push('$');
+                } else {
+                    dollar(&mut chars, &mut word, false)?;
+                }
+            }
             '`' => backquote(&mut chars, &mut word, false)?,
             '\\' => {
-                let next = chars
-                    .next()
-                    .ok_or(Error::incomplete_message("unfinished completion escape"))?;
-                if next == '\n' {
-                    continue;
+                match chars.next() {
+                    Some('\n') => continue,
+                    Some(next) => word.push(next),
+                    None => {} // Bash drops a final backslash.
                 }
-                word.push(next);
             }
             '~' if !started => {
                 let suffix = chars.as_str();

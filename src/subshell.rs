@@ -186,6 +186,13 @@ pub(crate) fn current_substitution(
     session.pipe_status = pipeline;
     session.current_command = callsite;
     let (flow, output) = captured.map_err(|_| "cannot capture current-shell output")?;
+    // The body is its own input unit: an expansion error ends it, not the
+    // command that contains the substitution. A forked shell still exits.
+    let flow = if session.subshell_depth == 0 {
+        flow.finish_input_unit()
+    } else {
+        flow
+    };
     let status = match flow {
         Flow::Continue(n) | Flow::Return(n) => n,
         other => return Err(crate::expansion::Error::control(other)),
@@ -367,6 +374,32 @@ pub(crate) fn capture_input(
     read_output(read, pid, session, true)
 }
 
+// Stop reading when a signal ends the shell. The producer may never finish.
+struct Capture<R>(R);
+
+fn capture_ending() -> io::Result<()> {
+    match crate::traps::ending_signal() {
+        Some(_) => Err(io::Error::other("shell is ending")),
+        None => Ok(()),
+    }
+}
+
+impl<R: Read> Read for Capture<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        capture_ending()?;
+        self.0.read(buffer).or_else(|e| {
+            capture_ending()?;
+            Err(e)
+        })
+    }
+}
+
+impl<R: AsRawFd> AsRawFd for Capture<R> {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
 // Keep the standard short-read path for ordinary substitutions. A producer
 // that fills the first page can feed larger reads directly into spare capacity.
 #[cfg(not(target_os = "macos"))]
@@ -403,6 +436,7 @@ fn drain_capture(
                 let _ = output.try_reserve_exact(16 * 1024 * 1024 - output.len());
             }
             output.try_reserve(64 * 1024)?;
+            capture_ending()?;
             if crate::input::read_spare(read, output, 1024 * 1024)? == 0 {
                 break;
             }
@@ -413,11 +447,12 @@ fn drain_capture(
 }
 
 pub(super) fn read_output(
-    mut read: impl Read + std::os::fd::AsRawFd,
+    read: impl Read + std::os::fd::AsRawFd,
     pid: libc::pid_t,
     session: &mut Session,
     substitution_process: bool,
 ) -> Result<(String, u8), &'static str> {
+    let mut read = Capture(read);
     let mut output = Vec::new();
     let mut nuls = DroppedNuls::default();
     let result = if crate::editor::preview::can_wait() {
@@ -431,7 +466,10 @@ pub(super) fn read_output(
             let mut buffer = [0; 8192];
             while session.has_pending_children() {
                 match session.wait_for_input(read.as_raw_fd(), None, false) {
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                        capture_ending()?;
+                        continue;
+                    }
                     result => {
                         result?;
                     }
@@ -452,6 +490,11 @@ pub(super) fn read_output(
         drain_capture(&mut read, &mut output, &mut nuls)
     };
     drop(read);
+    if result.is_err()
+        && let Some(signal) = crate::traps::ending_signal()
+    {
+        return Ok((String::new(), crate::traps::signal_status(signal)));
+    }
     let (code, signal) = crate::execute::wait_with_session(pid, session, false)
         .map_err(|_| "cannot wait for command substitution")?;
     if session.interactive

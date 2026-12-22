@@ -937,9 +937,11 @@ impl Word {
                     continue;
                 }
                 if uses_subject
-                    && array_elements_name(name).is_none()
-                    && (crate::session::array::subscript(name).is_some()
-                        || is_identifier(name) && env.borrowed_scalar(name).is_none())
+                    && absent_position(name, env.session).unwrap_or_else(|| {
+                        array_elements_name(name).is_none()
+                            && (crate::session::array::subscript(name).is_some()
+                                || is_identifier(name) && env.borrowed_scalar(name).is_none())
+                    })
                 {
                     // A dynamic parameter such as RANDOM changes on each read.
                     // Its presence and the operand value must come from the same lookup.
@@ -1667,6 +1669,20 @@ impl Output<'_, '_> {
             }
             Self::Fields(fields) => fields.expansion(text, quoted, ifs),
         }
+    }
+}
+
+// Whether a positional parameter is absent. $0 always has a value. None if the
+// name is not a position.
+fn absent_position(name: &str, session: &crate::Session) -> Option<bool> {
+    match name.as_bytes() {
+        [digit @ b'1'..=b'9'] => {
+            Some(session.positional.as_slice().len() < usize::from(digit - b'0'))
+        }
+        [b'0'..=b'9', ..] => {
+            Some(name.bytes().any(|b| b != b'0') && session.positional_value(name).is_none())
+        }
+        _ => None,
     }
 }
 

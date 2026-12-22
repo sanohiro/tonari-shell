@@ -278,10 +278,16 @@ fn lock_if_current(
     file: &fs::File,
     path: &std::path::Path,
 ) -> std::io::Result<Option<fs::Metadata>> {
+    // Pipes and terminals have no shared contents to protect, and Darwin
+    // rejects flock on a pipe. `history -w /dev/stdout | cat` still writes.
+    let opened = file.metadata()?;
+    if !opened.is_file() {
+        return Ok(Some(opened));
+    }
     // Any process that can open the file for reading can hold this lock.
     // Writers hold it for one append or rewrite, so wait for a bounded time
     // and then skip this write instead of stalling the prompt.
-    let id = file.metadata().map(|m| (m.dev(), m.ino())).ok();
+    let id = Some((opened.dev(), opened.ino()));
     let held = |id: (u64, u64)| LOCK_HELD.with_borrow(|files| files.contains(&id));
     let limit = if id.is_some_and(held) {
         HELD_LOCK_WAIT

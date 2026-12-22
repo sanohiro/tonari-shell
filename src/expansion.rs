@@ -745,6 +745,11 @@ impl<'a> Expansion<'a> {
         if crate::traps::terminating_signal() == Some(libc::SIGINT) {
             return Err(Error::control(crate::Flow::Exit(interrupted)));
         }
+        if let Some(signal) = crate::traps::ending_signal() {
+            // The command must not run with the partial value.
+            let code = crate::traps::signal_status(signal);
+            return Err(Error::control(crate::Flow::Unwind(code)));
+        }
         if self.session.interactive && crate::interrupted() {
             // A standalone assignment retains the bytes already captured.
             // An interrupted command word must never be passed to its utility.

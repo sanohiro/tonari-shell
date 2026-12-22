@@ -1,5 +1,89 @@
 # Startup and execution / 起動と実行性能
 
+<a id="job-stop-20261222"></a>
+## 2026-12-22 · Stopped pipeline / パイプラインの停止
+
+Linux x86-64, `cargo build --release --locked`, local GNU build
+3,980,728 B (258c15ae was 3,980,536 B). Alternate 21 fresh PTYs per
+shell with `TERM=dumb PS1='P> '` and `--norc --noediting -i`. Send the
+`sleep 4 | true` loop from `test_loop_uses_stopped_pipeline_member_signal`,
+wait 50 ms, time Ctrl-Z through the next prompt, require `rc=148` and
+no inner echo, then `kill -9 %1`. The original failed the output check.
+
+Linux x86-64、上記のローカル GNU ビルド。各シェルを交互に新しい PTY で
+21 回ずつ起動し、上記のループ送信から 50 ms 後に Ctrl-Z を入力して次の
+プロンプトまでを測定。`inner` が出ず `rc=148` になることを確認し、停止した
+ジョブを終了した。修正前は出力の確認に失敗した。
+
+| µs | Min / 最小 | Median / 中央値 | Max / 最大 |
+|---|---:|---:|---:|
+| Bash 5.2.37 | 227 | 257 | 300 |
+| Tonari | 313 | 431 | 561 |
+
+<a id="audit-20261222"></a>
+## 2026-12-22 · After the 1.0.0 audit / 1.0.0 監査後
+
+Apple silicon, macOS, `cargo build --release --locked`. Compare v1.0.0
+(8d8ab9c8) with the audited source. Script values are the minimum of
+repeated runs of instructions retired from `/usr/bin/time -l`.
+
+| Input / 入力 | v1.0.0 | After / 変更後 |
+|---|---:|---:|
+| Pipe, 300 `if` in `( … )` | 1,355 M | 55 M |
+| Pipe, 300 `if` in `$( … )` | 810 M | 49 M |
+| File, 300 `if` in `f() ( … )` | 1,355 M | 29 M |
+| File, 300 `if` in `cat <( … )` | 799 M | 31 M |
+| File, multiline double quotes | 80.3 M | 71.3 M |
+| Pipe, multiline double quotes | 240.1 M | 230.0 M |
+
+The other 35 of 37 script paths took 98.5% to 100.5% of the
+instructions in the final run. A file of `if` commands with 12 `elif` arms
+often took about 1% more in other runs. Sorting 21 to 31 names by locale took 71% to 97%.
+`compgen` now looks for quotes in its word. For variables the cost
+grows with the word: 3% at 250 characters and 23%, or about 2,300
+instructions a call, at 4,096. It is up to 3% for functions if many
+share 128 characters. Other tested lists took up to 1.4% more, and `-b`
+with 60 or more characters took 4% to 7% less.
+
+Interactive times in ms are the median of three runs' medians. `Tab`
+completes among 10,000 files.
+
+| Operation / 操作 | v1.0.0 | After / 変更後 |
+|---|---:|---:|
+| Exec to prompt / 起動 | 3.16 | 2.96 |
+| Exec to prompt, user inputrc / 起動（inputrc あり） | 3.09 | 2.96 |
+| Plain key / 通常のキー | 0.035 | 0.036 |
+| Quoted key / 引用符内のキー | 0.037 | 0.036 |
+| Paste 16 KiB / 16 KiB の貼り付け | 2.37 | 2.40 |
+| Ctrl-R, 100,000 entries / 10 万件の検索 | 0.249 | 0.252 |
+| Tab | 3.81 | 3.77 |
+
+Two runs of the same v1.0.0 binary differed by up to 5% for the paste.
+Its instruction count, over 360 pastes per binary, showed no consistent
+difference. One run of an earlier audited build started 2% slower than
+v1.0.0, so do not read the startup row as a speedup.
+
+Apple シリコンの macOS で、v1.0.0（8d8ab9c8）と監査後のソースを
+`cargo build --release --locked` でビルドして比べた。スクリプトの値は
+`/usr/bin/time -l` の実行命令数で、繰り返しの最小値。スクリプト 37 経路の
+うち表の 2 経路を除く 35 経路は、最終計測の命令数が 98.5〜100.5%。12 個の
+`elif` が続くファイルは、別の計測で約 1% 増えることが多かった。ロケール順の
+並べ替えは 21〜31 個で 71〜97%。`compgen` は単語の
+引用符を調べるようになった。変数では単語の長さに応じて増え、250 文字で 3%、
+4,096 文字で 23%（1 回あたり約 2,300 命令）。128 文字が共通する関数が多い
+ときは最大 3%。測定した他の一覧の増加は 1.4% 以下で、60 文字以上の `-b` は
+4〜7% 減った。対話操作は、3 回の測定それぞれの中央値の
+中央値。貼り付けは同じ v1.0.0 同士でも最大 5% 揺れ、各 360 回の命令数にも
+一貫した差はなかった。監査途中のビルドでは起動が 2% 遅い回もあったため、
+起動の行を高速化とは見なさない。
+
+```sh
+python3 tools/bench_key_paint.py AFTER --previous BEFORE --runs 25
+python3 tools/bench_editor_input.py BEFORE AFTER --runs 9
+python3 tools/bench_startup.py BEFORE AFTER --bash BASH --runs 21
+python3 tools/bench_audit_sweep.py BEFORE AFTER --runs 5
+```
+
 <a id="preview-memory"></a>
 ## 2026-12-21 · Linux memory for the 1.0.0 preview / 1.0.0 プレビューの Linux メモリ測定
 

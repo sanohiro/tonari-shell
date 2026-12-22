@@ -1061,6 +1061,7 @@ pub fn builtin(words: &[String], session: &mut Session) -> u8 {
             let r = jobs.foreground(&mut job, true, modes);
             jobs.note_foreground_signal(&mut job);
             if job.stopped() {
+                jobs.note_suspended(&job);
                 jobs.table.insert(i, job);
                 jobs.report_stopped(i);
             } else if job.foreground_notice {
