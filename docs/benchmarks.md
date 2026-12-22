@@ -1,5 +1,31 @@
 # Startup and execution / 起動と実行性能
 
+<a id="paste-124"></a>
+## 2026-12-22 · Paste boundary / 貼り付けの境界
+
+Linux x86-64 WSL2, GNU release. Alternate 21 fresh PTYs per build with
+`TERM=xterm-256color PS1='P> ' HISTFILE=/dev/null INPUTRC=/dev/null`
+and `--norc -i`. Time a single write of ESC [ 200 ~, `: ` and 16,384
+letters a, ESC [ 201 ~ and CR through paste reset and the next prompt.
+Check exit status 0. Use `python3 tests/shell.py target/release/tonari -k paste`
+for separate cancellation and foreground read checks.
+
+| ms | Min | Median | Max | Bytes |
+|---|---:|---:|---:|---:|
+| Bash 5.3.20 | 103.60 | 113.09 | 123.04 | 4587392 |
+| First / 初版 | 4.03 | 4.64 | 6.37 | 3983688 |
+| Stop at marker / 終端まで | 4.66 | 5.33 | 5.99 | 3985840 |
+| Extra byte / 追加1バイト | 4.04 | 4.61 | 6.18 | 3986056 |
+
+Reading a seventh byte saved calls but made the result of INT and QUIT
+traps depend on alignment. Keep six bytes minus the partial marker.
+The initial version could replay the following signal as a macro byte.
+
+各版を交互に新規 PTY で21回実行し、上記の16 KiBの入力から貼り付け解除と
+次のプロンプトまでを測った。初版は直後のシグナル文字をマクロとして再生し得た。
+7バイト目まで読む案はシステムコールを減らしたが、境界位置で INT・QUIT の
+トラップの結果が変わったため、6バイトから照合済みの長さを引く方式を採用した。
+
 <a id="job-stop-20261222"></a>
 ## 2026-12-22 · Stopped pipeline / パイプラインの停止
 
