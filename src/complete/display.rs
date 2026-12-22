@@ -209,14 +209,9 @@ impl Completion {
                     Some(parent.join(word[*len..].trim_start_matches('/')))
                 } else if word.starts_with('~') && self.quoting.home.tilde {
                     crate::completion_spec::tilde_word_path(session, word)
-                } else if let Some(tail) = home_tail(word)
-                    && self.quoting.home.variable
-                {
-                    // Only a kept variable spelling expands once accepted. Join as
-                    // the shell does: "$HOME//x" is not the absolute path "/x".
-                    session
-                        .scalar_setting("HOME")
-                        .map(|home| PathBuf::from(format!("{home}/{tail}")))
+                } else if self.quoting.home.variable {
+                    // Only a kept variable spelling expands once accepted.
+                    variable_path(word, session)
                 } else {
                     None
                 };

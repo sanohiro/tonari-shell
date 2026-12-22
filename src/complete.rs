@@ -653,7 +653,7 @@ fn assignment_prefix(word: &str) -> Option<usize> {
 }
 
 pub(crate) fn dequote(raw: &str) -> std::borrow::Cow<'_, str> {
-    if !raw.contains(['\\', '\'', '"']) {
+    if memchr::memchr3(b'\\', b'\'', b'"', raw.as_bytes()).is_none() {
         return raw.into();
     }
     let mut quote = Quoting::default();
@@ -1188,7 +1188,8 @@ pub fn at(
             if let Some(origins) = generated.origins.take() {
                 common.origins = origins;
             }
-            let source_prefix = home_source_prefix(callback_prefix, Some(&common.text), &choices);
+            let source_prefix =
+                home_source_prefix(session, callback_prefix, Some(&common.text), &choices);
             let mut completion = context.completion(
                 callback.start,
                 common,
@@ -1197,7 +1198,7 @@ pub fn at(
                 !generated.nospace && cursor == line.len(),
                 (
                     source_prefix,
-                    quotes_home(session, source_prefix, generated.noquote),
+                    quotes_home(session, callback_prefix, source_prefix, generated.noquote),
                 ),
             );
             if !generated.unmarked.is_empty() {
@@ -1438,18 +1439,41 @@ fn ordinary(
         })
 }
 
-fn typed_home(raw: &str) -> Option<&'static str> {
-    let (head, _) = raw.split_once('/')?;
-    match head {
-        "$HOME" | "\"$HOME" | "\"$HOME\"" => Some("$HOME/"),
-        "${HOME}" | "\"${HOME}" | "\"${HOME}\"" => Some("${HOME}/"),
-        _ => None,
-    }
+fn variable_name(head: &str) -> Option<&str> {
+    let head = head.strip_prefix('$')?;
+    let name = head
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(head);
+    crate::parser::is_identifier(name).then_some(name)
 }
 
-pub(crate) fn home_tail(word: &str) -> Option<&str> {
-    word.strip_prefix("$HOME/")
-        .or_else(|| word.strip_prefix("${HOME}/"))
+// Completion must not advance RANDOM or another variable that changes on a read.
+fn variable_value(head: &str, session: &Session) -> Option<String> {
+    let name = variable_name(head)?;
+    session.passive_lookup(|| session.get(name)).flatten()
+}
+
+// A leading "$name" of a typed path without its quotes, and its value.
+fn typed_variable<'a>(raw: &'a str, session: &Session) -> Option<(&'a str, String)> {
+    let (head, _) = raw.split_once('/')?;
+    let head = head
+        .strip_prefix('"')
+        .map_or(head, |h| h.strip_suffix('"').unwrap_or(h));
+    Some((head, variable_value(head, session)?))
+}
+
+pub(crate) fn starts_with_variable(word: &str) -> bool {
+    word.split_once('/')
+        .is_some_and(|(head, _)| variable_name(head).is_some())
+}
+
+// The path a word names once the shell expands its leading "$name/". Join as
+// the shell does: "$HOME//x" is not the absolute path "/x".
+pub(crate) fn variable_path(word: &str, session: &Session) -> Option<PathBuf> {
+    let (head, tail) = word.split_once('/')?;
+    let value = variable_value(head, session)?;
+    Some(format!("{value}/{tail}").into())
 }
 
 fn path_parent<'a>(raw: &str, prefix: &'a str, session: &Session) -> Option<(&'a str, String)> {
@@ -1458,13 +1482,27 @@ fn path_parent<'a>(raw: &str, prefix: &'a str, session: &Session) -> Option<(&'a
         let display = &prefix[..end];
         return Some((display, format!("./{display}")));
     }
-    if let Some(display) = typed_home(raw)
-        && prefix.starts_with(display)
-    {
-        let home = session.scalar_setting("HOME")?;
-        return Some((display, format!("{}/", home.trim_end_matches('/'))));
+    let (head, value) = typed_variable(raw, session)?;
+    let display = prefix.get(..=head.len())?;
+    (display.starts_with(head) && display.ends_with('/'))
+        .then(|| (display, format!("{}/", value.trim_end_matches('/'))))
+}
+
+// Directories for a typed word, spelled with the variable it starts with.
+pub(crate) fn typed_directories(raw: &str, session: &Session) -> Vec<String> {
+    let prefix = dequote(raw);
+    let slash = !session.bindings.unmarked_dirs;
+    let Some((display, parent)) = path_parent(raw, &prefix, session) else {
+        return file_names(&prefix, true, slash, session);
+    };
+    let path = format!("{parent}{}", &prefix[display.len()..]);
+    let mut names = file_names(&path, true, slash, session);
+    for name in &mut names {
+        if name.starts_with(&parent) {
+            name.replace_range(..parent.len(), display);
+        }
     }
-    None
+    names
 }
 
 fn needs_quotes(session: &Session, value: &str) -> bool {
@@ -1647,31 +1685,34 @@ fn variable_completion(context: &Context<'_>, session: &Session, list: bool) -> 
     ))
 }
 
-// Callback choices keep a typed "$HOME/" or leading "~" unescaped when every
+// Callback choices keep a typed "$name/" or leading "~" unescaped when every
 // choice and the inserted common text share it; ChoiceQuoting::spell copies
 // this many bytes as typed. Before the common text exists, pass None. An
 // inserted unique result may carry no choices; its common text decides.
-fn home_source_prefix(typed: &str, common: Option<&str>, choices: &[String]) -> usize {
+fn home_source_prefix(
+    session: &Session,
+    typed: &str,
+    common: Option<&str>,
+    choices: &[String],
+) -> usize {
     let all = |prefix: &str| {
         common.is_none_or(|c| c.starts_with(prefix))
             && choices.iter().all(|w| w.starts_with(prefix))
     };
-    if let Some(display) = typed_home(typed)
-        && all(display)
+    if let Some((head, _)) = typed_variable(typed, session)
+        && all(&format!("{head}/"))
     {
-        display.len()
+        head.len() + 1
     } else {
         usize::from(typed.starts_with('~') && all("~"))
     }
 }
 
-// A kept "$HOME/" whose value needs quoting goes inside an added double quote.
-fn quotes_home(session: &Session, source_prefix: usize, noquote: bool) -> bool {
+// A kept "$name/" whose value needs quoting goes inside an added double quote.
+fn quotes_home(session: &Session, typed: &str, source_prefix: usize, noquote: bool) -> bool {
     source_prefix > 1
         && !noquote
-        && session
-            .scalar_setting("HOME")
-            .is_some_and(|v| needs_quotes(session, &v))
+        && typed_variable(typed, session).is_some_and(|(_, v)| needs_quotes(session, &v))
 }
 
 // A quote in the leaf must leave the entire typed tilde prefix live.
@@ -1698,8 +1739,8 @@ pub(crate) fn home_spelling(
     choices: &[String],
     noquote: bool,
 ) -> crate::completion_spec::HomeSpelling {
-    let source_prefix = home_source_prefix(typed, None, choices);
-    let quote_variable = quotes_home(session, source_prefix, noquote);
+    let source_prefix = home_source_prefix(session, typed, None, choices);
+    let quote_variable = quotes_home(session, typed, source_prefix, noquote);
     let open = open_quote(typed).0;
     crate::completion_spec::HomeSpelling::from_insertion(
         open.or((quote_variable && open.is_none()).then_some('"')),
@@ -2666,15 +2707,11 @@ impl<'a> Directory<'a> {
             _ if session.completions.literal_home() && !dir.is_empty() => Path::new(dir).to_owned(),
             Some(rest) => session.tilde_path(rest)?,
             None if session.completions.in_callback()
-                && let Some(rest) = home_tail(dir) =>
+                && let Some(path) = variable_path(dir, session) =>
             {
-                Path::new(session.scalar_setting("HOME")?.as_ref())
-                    .join(rest.trim_start_matches('/'))
+                path
             }
-            None if let Some(name) = dir.strip_prefix('~') => {
-                let (name, rest) = name.split_once('/')?;
-                Path::new(&crate::word::named_home(name)?).join(rest.trim_start_matches('/'))
-            }
+            None if dir.starts_with('~') => crate::completion_spec::tilde_word_path(session, dir)?,
             None => Path::new(if dir.is_empty() { "." } else { dir }).to_owned(),
         };
         let (dir, path) = if session.shopt.dirspell

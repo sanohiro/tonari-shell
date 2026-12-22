@@ -183,7 +183,18 @@ impl AsRawFd for PrivateFile {
 }
 impl Read for PrivateFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.borrow_mut().as_mut().unwrap().read(buf)
+        let read = self.0.borrow_mut().as_mut().unwrap().read(buf);
+        match read {
+            // Buffered readers retry Interrupted, and the writer of a FIFO or
+            // process substitution may never finish.
+            Err(e)
+                if e.kind() == io::ErrorKind::Interrupted
+                    && crate::traps::terminating_signal().is_some() =>
+            {
+                Err(io::Error::other(e))
+            }
+            read => read,
+        }
     }
 }
 impl Seek for PrivateFile {

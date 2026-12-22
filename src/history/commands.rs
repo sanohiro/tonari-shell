@@ -500,16 +500,19 @@ fn bash_timestamp(line: &str) -> Option<i64> {
 
 // Validate complete buffered lines together. Read through a boundary only
 // when a single line spans buffers, or when an error needs its exact line.
+// Skip an undecodable line and report it after the rest: one stray byte must
+// not hide every later command. The visitor gets an empty block and the raw length.
 fn read_history_blocks(
     reader: &mut impl BufRead,
     private: bool,
-    mut visit: impl FnMut(&str),
+    mut visit: impl FnMut(&str, usize),
 ) -> io::Result<()> {
     let mut spill = Vec::new();
+    let mut result = Ok(());
     loop {
         let bytes = reader.fill_buf()?;
         if bytes.is_empty() {
-            return Ok(());
+            return result;
         }
         if let Some(end) = memchr::memrchr(b'\n', bytes) {
             let lines = std::str::from_utf8(&bytes[..=end]).or_else(|e| {
@@ -519,8 +522,8 @@ fn read_history_blocks(
                 std::str::from_utf8(&bytes[..=last])
             });
             if let Ok(lines) = lines {
-                visit(lines);
                 let consumed = lines.len();
+                visit(lines, consumed);
                 reader.consume(consumed);
                 continue;
             }
@@ -529,28 +532,37 @@ fn read_history_blocks(
         reader.read_until(b'\n', &mut spill)?;
         let partial = private && !spill.ends_with(b"\n");
         match std::str::from_utf8(&spill) {
-            Ok(_) if partial => return Ok(()),
-            Ok(line) => visit(line),
-            Err(e) if partial && e.error_len().is_none() => return Ok(()),
+            Ok(_) if partial => return result,
+            Ok(line) => visit(line, spill.len()),
+            Err(e) if partial && e.error_len().is_none() => return result,
             Err(_) => {
-                return Err(io::Error::new(
+                result = Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "stream did not contain valid UTF-8",
                 ));
+                if partial {
+                    return result;
+                }
+                visit("", spill.len());
             }
         }
     }
 }
 
+// The visitor gets None for a skipped line, which is not a blank line of a
+// multiline command.
 fn read_history_lines(
     reader: &mut impl BufRead,
     private: bool,
-    mut visit: impl FnMut(&str, usize),
+    mut visit: impl FnMut(Option<&str>, usize),
 ) -> io::Result<()> {
-    read_history_blocks(reader, private, |block| {
+    read_history_blocks(reader, private, |block, len| {
+        if block.is_empty() {
+            visit(None, len);
+        }
         for raw in block.split_inclusive('\n') {
             let line = raw.strip_suffix('\n').unwrap_or(raw);
-            visit(line.strip_suffix('\r').unwrap_or(line), raw.len());
+            visit(Some(line.strip_suffix('\r').unwrap_or(line)), raw.len());
         }
     })
 }
@@ -564,8 +576,8 @@ fn read_bounded_plain(
     after: &Option<std::rc::Rc<super::JournalPosition>>,
     offset: &mut u64,
 ) -> io::Result<()> {
-    read_history_blocks(reader, true, |block| {
-        *offset += block.len() as u64;
+    read_history_blocks(reader, true, |block, len| {
+        *offset += len as u64;
         if limit == 0 {
             return;
         }
@@ -733,7 +745,7 @@ fn read_history_file(
         && meta.len() >= 2 * PLAIN_BLOCK as u64
         && limit < PLAIN_BLOCK / 2
         && limit as u64 <= meta.len() / 8;
-    let mut reader = if bounded_plain {
+    let mut reader = if meta.len() >= 2 * PLAIN_BLOCK as u64 {
         BufReader::with_capacity(PLAIN_BLOCK, file)
     } else {
         BufReader::new(file)
@@ -792,7 +804,7 @@ fn read_history_file(
         )
         .map(|_| ())
     } else {
-        let visit = |line: &str, n: usize| {
+        let visit = |line: Option<&str>, n: usize| {
             let start = offset;
             offset += n as u64;
             if !local.is_empty() {
@@ -807,6 +819,7 @@ fn read_history_file(
                     return;
                 }
             }
+            let Some(line) = line else { return };
             if offset == n as u64
                 && line.starts_with('#')
                 && line.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
@@ -1262,19 +1275,30 @@ mod tests {
             for private in [true, false] {
                 let mut reader = BufReader::with_capacity(capacity, bytes);
                 let mut seen = Vec::new();
-                read_history_lines(&mut reader, private, |s, n| seen.push((s.to_owned(), n)))
-                    .unwrap();
-                let mut expected = vec![("雪".to_owned(), 5), ("".to_owned(), 1)];
+                read_history_lines(&mut reader, private, |s, n| {
+                    seen.push((s.map(str::to_owned), n))
+                })
+                .unwrap();
+                let mut expected = vec![(Some("雪".to_owned()), 5), (Some(String::new()), 1)];
                 if !private {
-                    expected.push(("last".to_owned(), 4));
+                    expected.push((Some("last".to_owned()), 4));
                 }
                 assert_eq!(seen, expected);
             }
-            let mut invalid = BufReader::with_capacity(capacity, &b"one\n\xff\n"[..]);
-            let mut prefix = Vec::new();
-            let result = read_history_lines(&mut invalid, false, |s, _| prefix.push(s.to_owned()));
+            let mut invalid = BufReader::with_capacity(capacity, &b"one\n\xffx\ntwo\n"[..]);
+            let mut seen = Vec::new();
+            let result = read_history_lines(&mut invalid, false, |s, n| {
+                seen.push((s.map(str::to_owned), n))
+            });
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-            assert_eq!(prefix, ["one"]);
+            assert_eq!(
+                seen,
+                [
+                    (Some("one".to_owned()), 4),
+                    (None, 3),
+                    (Some("two".to_owned()), 4)
+                ]
+            );
         }
     }
 }

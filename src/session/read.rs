@@ -555,6 +555,7 @@ pub(super) fn run(
     } else {
         None
     };
+    let mut timed_out = false;
     if let Some(files_only) = edit {
         let mut history = crate::history::History::default();
         let deadline = crate::input_deadline(opts.timeout);
@@ -579,8 +580,10 @@ pub(super) fn run(
                 return Flow::Unwind(crate::traps::signal_status(libc::SIGINT));
             }
             Ok(crate::editor::Input::Control(flow)) => return flow,
+            // Like a plain read -t, leave no earlier value in the variables.
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                return Flow::Continue(crate::traps::signal_status(libc::SIGALRM));
+                timed_out = true;
+                edited = Some(Vec::new().into_iter());
             }
             Err(e) => {
                 diagnostic!("read: {e}");
@@ -847,6 +850,11 @@ pub(super) fn run(
         }
         chars += usize::from(b & 0xc0 != 0x80);
         line.push(b);
+    };
+    let status = if timed_out {
+        crate::traps::signal_status(libc::SIGALRM)
+    } else {
+        status
     };
     drop(terminal);
     if !private {

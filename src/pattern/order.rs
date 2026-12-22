@@ -181,7 +181,9 @@ fn sort_indices(
         for path in paths.iter_mut() {
             path.push('\0');
         }
-        indices.sort_unstable_by(|&i, &j| unsafe { compare_terminated(&paths[i], &paths[j]) });
+        merge_sort(indices, |&i, &j| unsafe {
+            compare_terminated(&paths[i], &paths[j])
+        });
         for path in paths {
             path.pop();
         }
@@ -222,7 +224,41 @@ fn sort_large(
     indices.copy_from_slice(&result);
 }
 
-#[cfg(target_os = "macos")]
+// strcoll falls back to a byte comparison for a pair it cannot convert, so
+// its order need not be transitive. The standard sort can panic on that.
+fn merge_sort(indices: &mut [usize], compare: impl Fn(&usize, &usize) -> Ordering) {
+    // Finish a sorted or reversed list at once, like the standard sort.
+    let run = 1 + indices
+        .windows(2)
+        .take_while(|p| compare(&p[0], &p[1]).is_le())
+        .count();
+    if run >= indices.len() {
+        return;
+    }
+    if run == 1 && indices.windows(2).all(|p| compare(&p[0], &p[1]).is_gt()) {
+        indices.reverse();
+        return;
+    }
+    split_sort(indices, &mut Vec::with_capacity(indices.len()), &compare);
+}
+
+// Even halves need nearly the fewest comparisons, which are the main cost.
+fn split_sort(
+    indices: &mut [usize],
+    scratch: &mut Vec<usize>,
+    compare: &impl Fn(&usize, &usize) -> Ordering,
+) {
+    if indices.len() < 2 {
+        return;
+    }
+    let (left, right) = indices.split_at_mut(indices.len() / 2);
+    split_sort(left, scratch, compare);
+    split_sort(right, scratch, compare);
+    scratch.clear();
+    merge_indices(left, right, scratch, compare);
+    indices.copy_from_slice(scratch);
+}
+
 fn merge_indices(
     mut a: &[usize],
     mut b: &[usize],
@@ -487,6 +523,7 @@ pub(super) fn append_expansion(
 // docs/benchmarks.md. Only keep compact, repeatedly useful directory listings.
 const MAX_CACHED_NAME_BYTES: usize = 512 * 1024;
 const INDIRECT_BYTE_SORT_NAMES: usize = 16_384;
+const INSERTION_SORT_MAX: usize = 20;
 
 pub(super) fn append(mut paths: Vec<String>, fields: &mut Vec<String>, collation: Collation) {
     if collation != Collation::Current && (32..=16384).contains(&paths.len()) {
@@ -516,7 +553,24 @@ pub(super) fn append(mut paths: Vec<String>, fields: &mut Vec<String>, collation
         for path in &mut paths {
             path.push('\0');
         }
-        paths.sort_unstable_by(|a, b| unsafe { compare_terminated(a, b) });
+        let compare = |a: &str, b: &str| unsafe { compare_terminated(a, b) };
+        if paths.len() <= INSERTION_SORT_MAX {
+            for end in 1..paths.len() {
+                let mut at = end;
+                while at > 0 && compare(&paths[at - 1], &paths[at]).is_gt() {
+                    paths.swap(at - 1, at);
+                    at -= 1;
+                }
+            }
+        } else {
+            let mut indices: Vec<_> = (0..paths.len()).collect();
+            merge_sort(&mut indices, |&i, &j| compare(&paths[i], &paths[j]));
+            for path in &mut paths {
+                path.pop();
+            }
+            append_in_order(&mut paths, fields, &indices);
+            return;
+        }
         for path in &mut paths {
             path.pop();
         }

@@ -49,6 +49,33 @@ fn label_width(cluster: &str) -> usize {
     }
 }
 
+// None if the text has or may have control characters. One pass without an
+// early exit is cheaper than separate searches.
+fn plain_width(text: &str) -> Option<usize> {
+    let (all, special) = text.bytes().fold((0, false), |(all, special), b| {
+        // C1 controls are encoded as C2 80 to C2 9F.
+        (all | b, special | (b < b' ') | (b == 0x7f) | (b == 0xc2))
+    });
+    (!special).then(|| if all < 0x80 { text.len() } else { text.width() })
+}
+
+// The sum of label_width over the clusters. `width` counts one cell for a
+// control character, or for CR and LF together, where a label has two each.
+fn control_width(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let c0 = bytes.iter().filter(|b| b.is_ascii_control()).count();
+    let pairs = bytes
+        .iter()
+        .zip(bytes.iter().skip(1))
+        .filter(|&(&a, &b)| (a == 0xc2) & (b < 0xa0) | (a == b'\r') & (b == b'\n'))
+        .count();
+    text.width() + c0 + pairs
+}
+
+pub(super) fn text_width(text: &str) -> usize {
+    plain_width(text).unwrap_or_else(|| control_width(text))
+}
+
 fn fitting_suffix(text: &str, mut cells: usize) -> usize {
     let bytes = text.as_bytes();
     let start = bytes.len().saturating_sub(cells);
@@ -581,11 +608,13 @@ fn columns(completion: &crate::complete::Completion, width: usize, skip: usize) 
         .iter()
         .map(|word| {
             let name = &word[skip..];
-            if name.contains(['\t', '\n']) {
-                width
-            } else {
-                name.width()
-            }
+            plain_width(name).unwrap_or_else(|| {
+                if memchr::memchr2(b'\t', b'\n', name.as_bytes()).is_some() {
+                    width
+                } else {
+                    control_width(name)
+                }
+            })
         })
         .max()
         .unwrap_or(0);
@@ -654,7 +683,8 @@ pub(super) fn draw_choices(
         styles
             .row(completion, i, || completion.kind(i, session))
             .trim_parent(skip)
-            .draw(out, width, true);
+            // Keep a gap after a name longer than the sampled ones.
+            .draw(out, width - usize::from(cols > 1), true);
     }
     let mut bottom = screen.end_row + count.div_ceil(cols);
     if available > count.div_ceil(cols) {
@@ -1437,6 +1467,47 @@ pub(super) fn history(
 mod tests {
     use super::query_matcher;
     use crate::session::CharacterLocale::{Turkic, Utf8};
+
+    #[test]
+    fn text_width_is_the_sum_of_its_labels() {
+        use unicode_segmentation::UnicodeSegmentation;
+        let parts = [
+            "a",
+            " ",
+            "あ",
+            "é",
+            "e\u{301}",
+            "\u{a0}",
+            "©",
+            "\u{81}",
+            "\u{9f}",
+            "\x01",
+            "\x7f",
+            "\r",
+            "\n",
+            "👩\u{200d}💻",
+            "\u{200d}",
+            "❤\u{fe0f}",
+            "\u{fe0f}",
+            "🇯",
+            "한",
+        ];
+        for i in 0..parts.len().pow(4) {
+            let mut n = i;
+            let text: String = std::iter::repeat_with(|| {
+                let part = parts[n % parts.len()];
+                n /= parts.len();
+                part
+            })
+            .take(4)
+            .collect();
+            // Joined emoji of separate clusters are the terminal's business.
+            let expected: usize = text.graphemes(true).map(super::label_width).sum();
+            if text.chars().any(char::is_control) || text.is_ascii() {
+                assert_eq!(super::text_width(&text), expected, "{text:?}");
+            }
+        }
+    }
 
     #[test]
     fn picker_matches_overlapping_and_folded_queries() {

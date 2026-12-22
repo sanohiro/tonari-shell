@@ -28,6 +28,21 @@ impl Stamp {
             || !self.recent_coarse_time(unsafe { crate::sys::time(std::ptr::null_mut()) })
     }
 
+    // Linux stamps files with the time of the last clock tick, at most 10 ms
+    // ago. Another edit in that tick would leave the same times behind.
+    fn settled(&self) -> bool {
+        if !cfg!(target_os = "linux") {
+            return true;
+        }
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return true;
+        };
+        [self.modified, self.changed].iter().all(|&(secs, nanos)| {
+            let time = i128::from(secs) * 1_000_000_000 + i128::from(nanos);
+            !(0..20_000_000).contains(&(now.as_nanos() as i128 - time))
+        })
+    }
+
     fn recent_coarse_time(&self, now: i64) -> bool {
         self.modified.1 == 0
             && self.changed.1 == 0
@@ -218,7 +233,7 @@ pub(super) fn scan(
         // A second directory edit can share these whole-second timestamps.
         // Stream it until the current (possibly two-second) clock tick ends
         // so that no ambiguous listing is ever inserted in the cache.
-        if !stamp.can_cache() {
+        if !stamp.can_cache() || !stamp.settled() {
             return directory::scan_checked(dir, prefix, visit)
                 .unwrap_or(ControlFlow::Continue(()));
         }

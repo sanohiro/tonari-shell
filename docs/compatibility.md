@@ -1,5 +1,51 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-22 · Audit after 1.0.0 / 1.0.0 後の監査
+
+These cases now match Bash 5.3.20:
+
+- `read -e -t` clears its variables on a timeout.
+- `TERM` and `HUP` end the shell during `$(…)`, an earlier pipeline stage
+  and `. <(…)` without waiting for the child.
+- Ctrl-Z in a loop ends the loop with status 146 on macOS and 148 on
+  Linux (128 + `SIGTSTP`). Hooks, sourced files and traps do not print `[n] pid`.
+- Jobs that are still stopped receive `TERM` and `CONT` at exit, after the
+  `EXIT` trap.
+- `$name/` and `${name}/` complete with completion functions.
+- Changes to a recalled history line survive moving to another line and
+  back. Bash also keeps them in the list for later prompts. Tonari drops
+  them when a line is accepted, because sessions share the history.
+  Ctrl-R searches the saved text and shows it without the changes.
+
+Intentional differences remain. `exit` warns about stopped jobs even right
+after `jobs`. A history file line that cannot be
+decoded is skipped with status 1, and later lines still load. A rejected
+`declare a[1]=(x)` leaves the variable untouched. After Ctrl-Z in the
+condition of `while`, that status replaces 0. The Readline
+function `shell-expand-line` is still missing, which fzf's Alt-C needs
+for directory names that require quotes.
+
+次の動作を Bash 5.3.20 に合わせた。
+
+- `read -e -t` は時間切れで変数を空にする。
+- `$(…)`、パイプラインの前段、`. <(…)` の実行中に `TERM` や `HUP` を受けると、
+  子を待たずに終了する。
+- ループ中の Ctrl-Z は、macOS では状態 146、Linux では 148
+  （128 + `SIGTSTP`）でループを終える。フック、読み込んだファイル、
+  トラップでは `[n] pid` を表示しない。
+- 終了時、`EXIT` トラップの後に、停止中のジョブへ `TERM` と `CONT` を送る。
+- `$name/` と `${name}/` も補完関数で補完できる。
+- 呼び出した履歴の行を変更し、別の行へ移って戻っても変更が残る。Bash は後の
+  プロンプトの履歴にも変更を残すが、Tonari は履歴をセッション間で共有するため、
+  行を確定した時点で変更を捨てる。Ctrl-R は保存済みの内容を検索し、変更前の
+  行を表示する。
+
+意図的な違いも残る。`jobs` の直後でも、停止中のジョブがあれば `exit` で警告する。
+履歴ファイルの復号できない行は状態 1 で飛ばし、後の行は
+読み込む。拒否した `declare a[1]=(x)` は変数を変えない。`while` の条件で Ctrl-Z を
+押した後の状態は 0 ではなく、上と同じ値になる。Readline の `shell-expand-line` は未実装で、
+引用符の必要なディレクトリ名に対する fzf の Alt-C で必要になる。
+
 ## 2026-12-20 · Repeated reads and queued Enter / 反復読み取りと確定
 
 GNU Bash 5.3.20 and Tonari both produce

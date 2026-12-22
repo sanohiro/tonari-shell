@@ -534,6 +534,21 @@ pub(crate) fn pending_child() -> io::Result<Option<libc::pid_t>> {
     }
 }
 
+/// Wait for a child. None means that a signal is ending the shell.
+pub(crate) fn child_event_unless_ending(pid: libc::pid_t) -> io::Result<Option<ChildEvent>> {
+    let mut status = 0;
+    while ending_signal().is_none() {
+        if waitpid(pid, &mut status, 0) >= 0 {
+            return Ok(Some(ChildEvent::decode(status)));
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+    Ok(None)
+}
+
 /// Retry interrupted waits while accounting for trapped SIGCHLD.
 pub(crate) fn child_event(pid: libc::pid_t, flags: i32) -> io::Result<Option<ChildEvent>> {
     ChildWatch::Direct.event(pid, flags)
@@ -684,6 +699,11 @@ pub(crate) fn terminating_pipe() -> bool {
 pub(crate) fn terminating_signal() -> Option<i32> {
     let signal = TERMINATING.load(Relaxed);
     (signal != 0).then_some(signal)
+}
+
+// A signal that ends the shell without waiting for a child, unlike SIGINT.
+pub(crate) fn ending_signal() -> Option<i32> {
+    terminating_signal().filter(|&sig| !matches!(sig, libc::SIGINT | libc::SIGPIPE))
 }
 
 pub(crate) fn disposition(sig: i32) -> io::Result<libc::sigaction> {
@@ -1662,7 +1682,13 @@ pub(crate) fn finish_shell(session: &mut Session, code: u8, save_history: bool) 
     {
         session.jobs.hangup();
     }
+    let end_stopped = |session: &Session, signal: i32| {
+        if session.interactive && signal == 0 && TERMINATING.load(Relaxed) == 0 {
+            session.jobs.end_stopped();
+        }
+    };
     if !session.traps.active() && TERMINATING.load(Relaxed) == 0 {
+        end_stopped(session, 0);
         if save_history && session.history_enabled {
             crate::history::finish_interactive(session);
         }
@@ -1675,6 +1701,8 @@ pub(crate) fn finish_shell(session: &mut Session, code: u8, save_history: bool) 
     };
     let sig = TERMINATING.swap(0, Relaxed);
     code = exit_action(session, code);
+    // The EXIT action can still resume a stopped job.
+    end_stopped(session, sig);
     if save_history && session.history_enabled {
         crate::history::finish_interactive(session);
     }

@@ -352,7 +352,13 @@ fn compound_boundary(
         "while" | "until" | "for" | "select" => b"done",
         "function" | "{" => b"}",
         _ if parser::opens_function(header) => b"}",
-        _ if header.starts_with('(') || header.contains("=(") || header.contains("$(") => b")",
+        _ if header.starts_with('(')
+            || header.trim_ascii_end().ends_with('(')
+            || header.contains("=(")
+            || header.contains("$(") =>
+        {
+            b")"
+        }
         _ if header.contains("()") => b"}",
         _ => return Err(0),
     };

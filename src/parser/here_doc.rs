@@ -23,6 +23,16 @@ fn continues(line: &str) -> bool {
 }
 
 impl HereDocHint {
+    /// Whether the line can be a delimiter with the parenthesis that ends a
+    /// substitution around the document. A body fragment does not see it.
+    pub(crate) fn may_close_group(&self, line: &str) -> bool {
+        line.contains(')')
+            && (self.continued
+                || line
+                    .trim_start_matches('\t')
+                    .starts_with(self.delimiter.as_str()))
+    }
+
     /// A continued logical line may assemble its delimiter from multiple reads.
     /// A suffix hit triggers the authoritative parser comparison.
     pub fn may_finish(&mut self, physical: &str) -> bool {
@@ -44,7 +54,9 @@ impl HereDocHint {
             self.delimiter.ends_with(line)
                 || self.compact != CompactClose::Disabled && line.contains(')')
         } else {
-            self.delimiter == line || self.compact.suffix(line, &self.delimiter) == Some(")")
+            self.delimiter == line
+                || self.compact != CompactClose::Disabled
+                    && line.strip_prefix(self.delimiter.as_str()) == Some(")")
         }
     }
 }
@@ -217,13 +229,24 @@ pub(super) enum CompactClose {
     DoubleQuoted,
 }
 
+thread_local! {
+    // Commands read from standard input share the rest of it with `read`.
+    pub(crate) static SHARED_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl CompactClose {
     fn suffix<'a>(self, line: &'a str, delimiter: &str) -> Option<&'a str> {
-        let tail = line.strip_prefix(delimiter)?;
-        match (self, tail) {
-            (Self::Bare | Self::DoubleQuoted, ")") | (Self::DoubleQuoted, ")\"") => Some(tail),
-            _ => None,
+        if self == Self::Disabled {
+            return None;
         }
+        let rest = line.strip_prefix(delimiter)?;
+        let tail = rest.trim_start_matches([' ', '\t']);
+        // A close with more text is confirmed only at the end of the input. On
+        // a shared input that would run lines meant for `read` as commands.
+        (rest == ")"
+            || self == Self::DoubleQuoted && rest == ")\""
+            || tail.starts_with(')') && !SHARED_INPUT.get())
+        .then_some(tail)
     }
 }
 
@@ -723,11 +746,11 @@ fn body(
             && closer.len() <= fragment.len()
         {
             let cursor = &remaining[fragment.len() - closer.len()..];
-            if closer == ")" {
+            if closer == ")" && line.len() == doc.delimiter.len() + 1 {
                 break Some(cursor);
             }
-            // A later complete delimiter makes this quoted suffix body data.
-            // Preserve the cursor so an EOF fallback can replay the outer quote.
+            // A later complete delimiter makes this line body data. Preserve
+            // the cursor so an EOF fallback can replay the text after it.
             quoted_fallback.get_or_insert((body.len(), cursor));
         }
         if continuation {

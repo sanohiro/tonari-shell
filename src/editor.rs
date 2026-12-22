@@ -158,11 +158,46 @@ struct PromptFrame {
     bytes: String,
     end: Position,
     width: usize,
+    // Rows of earlier prompt lines left in place by a resize. While set, only
+    // the last line is drawn.
+    retained: usize,
+}
+
+// The colors and link set by earlier prompt lines still apply to the last one.
+fn active_styles(text: &str) -> String {
+    let mut styles = String::new();
+    for part in text.split("\x1b[").skip(1) {
+        if let Some(end) = part.find(|c: char| !matches!(c, '0'..=';'))
+            && part[end..].starts_with('m')
+        {
+            styles.push_str("\x1b[");
+            styles.push_str(&part[..=end]);
+        }
+    }
+    // A hyperlink also continues on the next line.
+    if let Some((_, link)) = text.rsplit_once("\x1b]8;")
+        && let Some(end) = link.find(['\x07', '\x1b'])
+    {
+        styles.push_str("\x1b]8;");
+        styles.push_str(&link[..end]);
+        styles.push_str("\x1b\\");
+    }
+    styles
 }
 
 impl PromptFrame {
     fn draw(&mut self, prompt: &str, width: usize, out: &mut String) -> Position {
+        let tail;
+        let prompt = match memchr::memrchr(b'\n', prompt.as_bytes()) {
+            Some(end) if self.retained > 0 => {
+                tail = active_styles(&prompt[..end]) + &prompt[end + 1..];
+                &tail
+            }
+            _ => prompt,
+        };
         if prompt.len() < width && prompt.bytes().all(|b| (32..127).contains(&b)) {
+            self.source.clear();
+            self.width = 0;
             out.push_str(prompt);
             return Position {
                 row: 0,
@@ -180,9 +215,35 @@ impl PromptFrame {
         out.push_str(&self.bytes);
         self.end
     }
+
+    // Rows occupied by the lines above the last one at the given width.
+    fn rows_above(&self, width: usize) -> usize {
+        let Some(end) = memchr::memrchr(b'\n', self.source.as_bytes()) else {
+            return 0;
+        };
+        let mut pos = Position::default();
+        draw_prompt(&self.source[..=end], width, &mut String::new(), &mut pos);
+        pos.row
+    }
 }
 
 impl Screen {
+    // Start the next frame on the current row with the complete prompt.
+    fn restart(&mut self) {
+        self.row = 0;
+        self.prompt.retained = 0;
+        self.tail = None;
+        self.view.invalidate();
+    }
+
+    // Erase the frame, including prompt lines that a resize left in place.
+    fn erase(&mut self) -> io::Result<()> {
+        self.row += std::mem::take(&mut self.prompt.retained);
+        self.tail = None;
+        self.view.invalidate();
+        self.draw("", "", 0, "")
+    }
+
     fn list_choices(
         &mut self,
         prompt: &str,
@@ -196,9 +257,7 @@ impl Screen {
         self.output.push_str("\r\n");
         let (query, paginate) = session.bindings.listing_limits();
         let n = result.choices.len();
-        self.row = 0;
-        self.tail = None;
-        self.view.invalidate();
+        self.restart();
         if query > 0 && n >= query {
             self.output
                 .push_str(&format!("Display all {n} possibilities? (y or n) "));
@@ -317,6 +376,7 @@ impl Screen {
         screen.column = self.column;
         screen.tail = self.tail;
         screen.windowed = self.windowed;
+        screen.prompt.retained = self.prompt.retained;
         screen
     }
 
@@ -325,7 +385,20 @@ impl Screen {
             return;
         };
         if rows > 0 && cols > 0 {
-            self.width = usable_columns(cols);
+            let width = usable_columns(cols);
+            if width != self.width && !self.windowed {
+                // A terminal may rewrap the earlier prompt lines, or clip them.
+                // Leave those lines in place and redraw from the last one, so
+                // that narrowing a window does not stack copies of the prompt.
+                let above = self.prompt.rows_above(self.prompt.width);
+                if above > 0 && self.row >= above {
+                    self.row -= above;
+                    // Every row ends in its own line break, so a terminal can
+                    // split these rows but never join them.
+                    self.prompt.retained = above;
+                }
+            }
+            self.width = width;
             self.height = usize::from(rows);
             self.view.invalidate();
             self.tail = None;
@@ -499,10 +572,14 @@ fn draw_prompt(prompt: &str, width: usize, out: &mut String, pos: &mut Position)
         pos.col += prompt.len();
         return;
     }
+    // A line that ends in the prompt may fill the last column: the carriage
+    // return cancels the delayed wrap. Rulers and right-aligned themes do this.
+    let last = prompt.len() - memchr::memrchr2(b'\n', b'\r', prompt.as_bytes()).unwrap_or(0);
     let mut escape = 0;
     let mut hidden = false;
     let mut remaining = prompt;
     while let Some(c) = remaining.chars().next() {
+        let width = width + usize::from(width > 1 && remaining.len() > last);
         if !hidden && escape == 0 && !c.is_control() {
             let end = remaining.find(char::is_control).unwrap_or(remaining.len());
             draw_text(&remaining[..end], width, out, pos);
@@ -1006,10 +1083,8 @@ fn read_trap(
     // A handler may clear or replace the history table while editing.
     *recall = recall::Recall::new(session.history_lines().len());
     *term = Some(Terminal::enter(session)?);
-    screen.row = 0;
+    screen.restart();
     screen.resize();
-    screen.tail = None;
-    screen.view.invalidate();
     Ok(None)
 }
 
@@ -1375,7 +1450,7 @@ pub fn line(
                 .unwrap_or("")
                 .to_owned();
             crate::wait_for_job_notice(session, |session| {
-                screen.draw("", "", 0, "")?;
+                screen.erase()?;
                 session.jobs.report_changes(session.posix);
                 screen.draw(visible_prompt, &text, cursor, &visible)?;
                 page_drawn = draw_page(&mut screen, session)?;
@@ -1555,8 +1630,7 @@ pub fn line(
                     return Ok(Input::Control(flow));
                 }
                 term = Some(Terminal::enter(session)?);
-                screen.row = 0;
-                screen.view.invalidate();
+                screen.restart();
                 continue;
             }
             Binding::Edit(a) => a,
@@ -1640,7 +1714,7 @@ pub fn line(
             {
                 let result = session.revisit_directory(action == Action::NextDirectory);
                 if !matches!(result, Ok(false)) {
-                    screen.draw("", "", 0, "")?;
+                    screen.erase()?;
                     session.editor_queue = std::mem::take(&mut keys.queued);
                     return Ok(Input::Directory(result.map(|_| ())));
                 }
@@ -2168,8 +2242,7 @@ pub fn line(
             }
             Action::Clear => {
                 io::stderr().write_all(b"\x1b[2J\x1b[H")?;
-                screen.row = 0;
-                screen.view.invalidate();
+                screen.restart();
             }
             Action::Complete | Action::List if !session.bindings.disable_completion => {
                 let was_tab = was_tab || action == Action::List || menu_key;

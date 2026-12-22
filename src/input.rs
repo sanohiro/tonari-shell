@@ -53,7 +53,7 @@ pub(crate) fn read_spare(
             return Ok(n as usize);
         }
         let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
+        if error.kind() != io::ErrorKind::Interrupted || crate::traps::ending_signal().is_some() {
             return Err(error);
         }
     }
@@ -303,8 +303,12 @@ pub fn file_script(
             };
             if file_len.is_none()
                 && let Err(e) = wait_for_stream(session, reader.get_ref().as_raw_fd())
+                && crate::traps::terminating_signal().is_none()
             {
                 return error(e, 1);
+            }
+            if crate::traps::terminating_signal().is_some() {
+                return Flow::Unwind(1);
             }
             // Reuse the parser's first read. Binary images need no line scan.
             if let Ok(bytes) = reader.fill_buf() {
@@ -314,6 +318,9 @@ pub fn file_script(
                 if !bytes.is_empty() {
                     observe_input(session);
                 }
+            }
+            if crate::traps::terminating_signal().is_some() {
+                return Flow::Unwind(1);
             }
             run(
                 session,
@@ -515,7 +522,9 @@ pub(crate) fn still_open(
             // check this physical line before reparsing the growing prefix.
             let mut bytes = line.iter();
             while let Some(&byte) = bytes.next() {
-                if matches!(byte, b'"' | 0 | b'`' | b'\\') {
+                if matches!(byte, b'"' | 0 | b'`')
+                    || byte == b'\\' && bytes.next().is_none_or(|&b| b == 0)
+                {
                     return false;
                 }
                 if byte == b'$' && matches!(bytes.as_slice().first(), Some(b'(' | b'{' | b'[')) {
@@ -637,31 +646,91 @@ struct BodyFragment {
     in_case_arm: bool,
     nested: Option<Box<BodyFragment>>,
 }
+
+// Collecting the commands in parentheses costs a parse of each, which only a
+// long command repays.
+const LONG_GROUP: usize = 1024;
+
+// A cheap test for lines that are certainly no complete command.
+fn may_be_complete(line: &str) -> bool {
+    let first = line.trim_start_matches([' ', '\t']);
+    let word = first.split([' ', '\t', '\n', ';']).next();
+    if matches!(
+        word,
+        Some(
+            "if" | "then"
+                | "elif"
+                | "else"
+                | "fi"
+                | "for"
+                | "while"
+                | "until"
+                | "select"
+                | "do"
+                | "done"
+                | "case"
+                | "esac"
+                | "{"
+                | "}"
+        )
+    ) {
+        return false;
+    }
+    let (mut single, mut double, mut group) = (0, 0, 0);
+    for byte in line.bytes() {
+        match byte {
+            b'\'' => single += 1,
+            b'"' => double += 1,
+            b'(' => group += 1,
+            b')' => group -= 1,
+            _ => {}
+        }
+    }
+    single % 2 == 0 && double % 2 == 0 && group == 0 && !line.contains("<<")
+}
+
 impl BodyFragment {
     fn continues(
         &mut self,
         reason: Option<parser::Incomplete>,
+        // Bytes of the open command read before this line.
+        before: usize,
         line: &str,
         session: &Session,
     ) -> bool {
-        self.extend(reason, line, session, true)
+        self.extend(reason, before, line, session, true)
     }
 
     fn extend(
         &mut self,
         reason: Option<parser::Incomplete>,
+        before: usize,
         line: &str,
         session: &Session,
         outer: bool,
     ) -> bool {
-        let Some(parser::Incomplete::CompoundEnd(close)) = reason else {
-            return still_open(reason, line, session);
+        let close = match reason {
+            Some(parser::Incomplete::CompoundEnd(close)) => close,
+            // A complete command has balanced parentheses, so it cannot
+            // supply the one that ends a subshell or substitution.
+            Some(
+                parser::Incomplete::Subshell
+                | parser::Incomplete::Message("unterminated command substitution"),
+            ) if before >= LONG_GROUP => ")",
+            _ => return still_open(reason, line, session),
         };
         if self.text.is_empty() {
             self.inner = None;
             self.in_case_arm = false;
+            self.nested = None;
+            self.here = None;
         }
-        if self.text.is_empty() && still_open(reason, line, session) {
+        if self.text.is_empty()
+            && (still_open(reason, line, session)
+                || close == ")"
+                    && may_be_complete(line)
+                    && still_open(Some(parser::Incomplete::CompoundEnd(close)), line, session))
+        {
             return true;
         }
         if line.contains('\0') || session.reads_aliases() && session.aliases.may_occur(line) {
@@ -685,6 +754,16 @@ impl BodyFragment {
                 self.text.push_str("case x in\n");
             }
         }
+        // Lines of the fragment are parsed again and again. Give up before that
+        // costs more than a small part of one parse of the whole command.
+        if close == ")"
+            && ((self.text.len() + line.len()).pow(2) > before
+                || self.here.as_ref().is_some_and(|h| h.may_close_group(line)))
+        {
+            self.text.clear();
+            self.here = None;
+            return false;
+        }
         self.text.push_str(line);
         if self
             .here
@@ -704,7 +783,7 @@ impl BodyFragment {
                 if self
                     .nested
                     .get_or_insert_with(Default::default)
-                    .extend(self.inner, line, session, false)
+                    .extend(self.inner, 0, line, session, false)
                 {
                     return true;
                 }
@@ -868,7 +947,9 @@ enum InputExtent {
 fn wait_for_stream(session: &mut Session, fd: std::os::fd::RawFd) -> io::Result<()> {
     while session.has_pending_children() {
         match session.wait_for_input(fd, None, false) {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e)
+                if e.kind() == io::ErrorKind::Interrupted
+                    && crate::traps::terminating_signal().is_none() => {}
             ready => return ready.map(|_| ()),
         }
     }
@@ -942,13 +1023,14 @@ fn run(
     }
     loop {
         if input.is_empty() {
+            fragment.text.clear();
             crate::session::trim_vec(&mut input);
             if matches!(extent, InputExtent::Stream)
                 && let Some(command) = &mut session.current_command
             {
                 command.compact_idle_source();
             }
-            if fragment.text.is_empty() && fragment.text.capacity() > 64 * 1024 {
+            if fragment.text.capacity() > 64 * 1024 {
                 fragment.text = String::new();
             }
         }
@@ -966,6 +1048,7 @@ fn run(
         };
         let n = match read {
             Ok(n) => n,
+            Err(_) if crate::traps::terminating_signal().is_some() => return Flow::Unwind(1),
             Err(e) => return error(e, 1),
         };
         if session.verbose && n != 0 {
@@ -1002,7 +1085,10 @@ fn run(
             let Ok(line) = std::str::from_utf8(&input[line_start..]) else {
                 return error("expected UTF-8 command text", 2);
             };
-            if fragment.continues(Some(incomplete), line, session)
+            // History expansion reads the open quote from the full parse, so
+            // it does not skip more parses for a long command.
+            let before = if session.histexpand { 0 } else { line_start };
+            if fragment.continues(Some(incomplete), before, line, session)
                 || matches!(incomplete, parser::Incomplete::Subshell)
                     && line.contains(')')
                     && !session.reads_aliases()
@@ -1081,6 +1167,7 @@ fn run(
             && !session.verbose
             && (!shared_offset || !session.reads_aliases());
         let mut result = parse_prefix(session, text, buffered, |s| {
+            let _shared = crate::ScopedCell::enter(&parser::SHARED_INPUT, from_stdin);
             parser::session_source_at(text, n == 0, s, base_line)
         });
         // A large compound can start near the end of a read buffer. After
@@ -1341,6 +1428,9 @@ fn text_units(
             }
         }
         let new_command = start == end;
+        if new_command {
+            fragment.text.clear();
+        }
         end += line.len();
         let mut last = end == source.len();
         let expand_history = (tail
@@ -1364,7 +1454,10 @@ fn text_units(
         } else if let Some(edited) = &mut edited {
             edited.push_str(line);
         }
-        if !last && !expand_history && fragment.continues(state.incomplete, line, session) {
+        if !last
+            && !expand_history
+            && fragment.continues(state.incomplete, end - line.len() - start, line, session)
+        {
             continue;
         }
         if !last

@@ -163,13 +163,7 @@ pub(super) struct Row<'a> {
 
 impl<'a> Row<'a> {
     pub(super) fn width(&self) -> usize {
-        use unicode_width::UnicodeWidthStr;
-        if self.name.bytes().all(|b| (32..127).contains(&b)) {
-            return self.name.len() + self.suffix.len();
-        }
-        self.name.width()
-            + self.suffix.len()
-            + self.name.chars().filter(|c| c.is_control()).count() * 2
+        super::picker::text_width(self.name) + self.suffix.len()
     }
     pub(super) fn trim_parent(mut self, skip: usize) -> Self {
         self.name = self.name.get(skip..).unwrap_or(self.name);

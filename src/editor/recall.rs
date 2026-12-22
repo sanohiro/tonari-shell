@@ -6,6 +6,8 @@ pub(super) struct Recall {
     draft: String,
     cursor: usize,
     filter: Option<Matches>,
+    // Recalled rows with changes, until the line is accepted.
+    changed: Vec<(usize, String)>,
 }
 
 #[derive(Default)]
@@ -17,6 +19,16 @@ struct Matches {
     exhausted: bool,
 }
 
+// The text of a row with its changes.
+fn shown<'a>(
+    changed: &'a [(usize, String)],
+    lines: &'a [String],
+    index: usize,
+) -> Option<&'a String> {
+    let change = changed.iter().find(|(row, _)| *row == index);
+    change.map(|(_, text)| text).or_else(|| lines.get(index))
+}
+
 impl Recall {
     pub(super) fn new(end: usize) -> Self {
         Self {
@@ -25,7 +37,28 @@ impl Recall {
             draft: String::new(),
             cursor: 0,
             filter: None,
+            changed: Vec::new(),
         }
+    }
+
+    // Keep the changes to a row before its text is replaced.
+    fn leave(&mut self, lines: &[String], text: &str) {
+        let Some(line) = lines.get(self.index) else {
+            return;
+        };
+        let known = self.changed.iter().position(|(row, _)| *row == self.index);
+        match (known, text != line) {
+            (Some(i), true) => text.clone_into(&mut self.changed[i].1),
+            (Some(i), false) => {
+                self.changed.swap_remove(i);
+            }
+            (None, true) => self.changed.push((self.index, text.to_owned())),
+            (None, false) => {}
+        }
+    }
+
+    fn row<'a>(&'a self, lines: &'a [String], index: usize) -> Option<&'a String> {
+        shown(&self.changed, lines, index)
     }
 
     // Until a nonempty prefix or an older row is requested we can
@@ -49,6 +82,9 @@ impl Recall {
     pub(super) fn prepend_history(&mut self, end: usize) {
         // Only an unfiltered cursor can precede the initial import.
         self.index = end.saturating_sub(self.end - self.index);
+        for (row, _) in &mut self.changed {
+            *row = end.saturating_sub(self.end - *row);
+        }
         self.end = end;
     }
 
@@ -66,7 +102,19 @@ impl Recall {
         }
     }
 
-    pub(super) fn resume_search(&mut self, end: usize, index: usize, draft: String, cursor: usize) {
+    pub(super) fn resume_search(
+        &mut self,
+        lines: &[String],
+        index: usize,
+        draft: String,
+        cursor: usize,
+    ) {
+        let end = lines.len();
+        if self.end == end {
+            self.leave(lines, &draft);
+        } else {
+            self.changed.clear();
+        }
         if self.index == self.end || self.end != end {
             self.draft = draft;
             self.cursor = cursor;
@@ -90,20 +138,31 @@ impl Recall {
         let pos = self.index.min(lines.len());
         let prefix = query.strip_prefix('^');
         let matches = |s: &String| prefix.map_or_else(|| s.contains(query), |p| s.starts_with(p));
+        // A changed row is found by the text that it shows.
+        let shown = |i: usize| self.row(lines, i).is_some_and(matches);
         let found = if reverse {
-            lines[..pos].iter().rposition(matches)
+            if self.changed.is_empty() {
+                lines[..pos].iter().rposition(matches)
+            } else {
+                (0..pos).rposition(shown)
+            }
         } else {
             let start = pos.saturating_add(1).min(lines.len());
-            lines[start..].iter().position(matches).map(|i| start + i)
+            if self.changed.is_empty() {
+                lines[start..].iter().position(matches).map(|i| start + i)
+            } else {
+                (start..lines.len()).find(|&i| shown(i))
+            }
         };
         if let Some(i) = found {
             if pos == lines.len() {
                 self.draft.clone_from(text);
                 self.cursor = *cursor;
             }
+            self.leave(lines, text);
             self.index = i;
             self.filter = None;
-            text.clone_from(&lines[i]);
+            text.clone_from(self.row(lines, i).unwrap_or(&lines[i]));
             *cursor = 0;
             return true;
         }
@@ -128,6 +187,7 @@ impl Recall {
             self.end = end;
             self.index = end;
             self.filter = None;
+            self.changed.clear();
         }
         if self.index == end && self.filter.is_none() {
             if matches!(action, Down | LastHistory | PrefixDown) {
@@ -147,10 +207,18 @@ impl Recall {
                     if target > matches.rows.len() && !matches.exhausted {
                         let prefix = &self.draft[..self.cursor];
                         let start = matches.rows.last().copied().unwrap_or(end);
+                        let changed = &self.changed;
                         for (i, line) in lines[..start].iter().enumerate().rev() {
+                            let line = if changed.is_empty() {
+                                line
+                            } else {
+                                shown(changed, lines, i).unwrap_or(line)
+                            };
                             if line.starts_with(prefix)
                                 && if anchor {
-                                    matches.rows.last().is_none_or(|&last| lines[last] != *line)
+                                    matches.rows.last().is_none_or(|&last| {
+                                        shown(changed, lines, last) != Some(line)
+                                    })
                                 } else {
                                     !matches.seen.contains(line)
                                         && matches.seen.insert(line.clone())
@@ -179,8 +247,9 @@ impl Recall {
             _ => self.index.saturating_add(steps).min(end),
         };
         if self.index != next {
+            self.leave(lines, text);
             self.index = next;
-            if let Some(line) = lines.get(next) {
+            if let Some(line) = self.row(lines, next) {
                 text.clone_from(line);
                 *cursor = if anchor && self.filter.is_some() {
                     self.cursor

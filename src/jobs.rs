@@ -26,6 +26,8 @@ pub struct Launch {
     pub group: Option<pid_t>,
     tty: Option<RawFd>,
     pub background: bool,
+    // Startup files, sourced files and traps do not announce their jobs.
+    pub(crate) quiet: bool,
     pub single: bool,
     defer_tty: bool,
     shell_modes: Option<libc::termios>,
@@ -519,6 +521,9 @@ pub struct Jobs {
     // Job IDs are ordered even when wait or disown removes older entries.
     first_unreaped: Option<u32>,
     pub(crate) foreground_interrupted: bool,
+    // Ctrl-Z stopped the job. Set only with foreground_interrupted, so that
+    // the check after each command stays a single one.
+    pub(crate) foreground_suspended: bool,
     pub(crate) quiet: bool,
     pub(crate) waiting_lastpipe: bool,
     tty: Option<Terminal>,
@@ -689,6 +694,7 @@ impl Jobs {
             defer_tty: single && foreground_fd.is_some() && crate::editor::preview::can_wait(),
             shell_modes: foreground_fd.and_then(terminal_modes),
             background,
+            quiet: false,
             single,
         }
     }
@@ -712,6 +718,7 @@ impl Jobs {
         self.running_prompt_hook = false;
         self.posix_interactive = false;
         self.foreground_interrupted = false;
+        self.foreground_suspended = false;
         self.inherited_monitor = self.monitor;
         self.table.clear();
         self.first_unreaped = None;
@@ -810,7 +817,11 @@ impl Jobs {
         let last = job.last_pid();
         if launch.background {
             let id = self.store(job);
-            if !self.quiet && self.terminal().is_some_and(|t| t.interactive) {
+            if !self.quiet
+                && !launch.quiet
+                && !self.running_prompt_hook
+                && self.terminal().is_some_and(|t| t.interactive)
+            {
                 stderr_line!("[{id}] {}", last.unwrap_or(0));
             }
             Ok((0, last))
@@ -846,12 +857,20 @@ impl Jobs {
             }
             self.note_foreground_signal(&mut job);
             if job.stopped() {
+                self.note_suspended(&job);
                 self.store(job);
                 self.report_stopped(self.table.len() - 1);
             } else if job.foreground_notice {
                 self.store(job);
             }
             Ok((code, None))
+        }
+    }
+    fn note_suspended(&mut self, job: &Job) {
+        let ctrl_z = signal_status(libc::SIGTSTP);
+        if self.terminal().is_some_and(|t| t.interactive) && job.status() == ctrl_z {
+            self.foreground_interrupted = true;
+            self.foreground_suspended = true;
         }
     }
     fn report_stopped(&mut self, index: usize) {
@@ -990,7 +1009,19 @@ impl Jobs {
             if resume && let Err(e) = job.resume() {
                 // TERM + CONT may have removed the group between poll and
                 // handoff. Collect the exit instead of retaining a stale stop.
-                if e.raw_os_error() != Some(libc::ESRCH) {
+                // Darwin reports EPERM once every process in the group is
+                // exiting. Each still accepts signal 0, unlike a live process
+                // that belongs to another user.
+                let exiting = match e.raw_os_error() {
+                    Some(libc::ESRCH) => true,
+                    Some(libc::EPERM) => job
+                        .children
+                        .iter()
+                        .filter(|p| matches!(p.state, State::Stopped(_)))
+                        .all(|p| unsafe { libc::kill(p.pid, 0) } == 0),
+                    _ => false,
+                };
+                if !exiting {
                     return Err(e);
                 }
                 for child in &mut job.children {
@@ -1008,7 +1039,7 @@ impl Jobs {
             }
             // A successful stty command intentionally changes the next prompt.
             // Suspended or interrupted full-screen programs often leave raw mode on.
-            if (job.stopped() || job.signaled || result.is_err())
+            if (resume || job.stopped() || job.signaled || result.is_err())
                 && let Some(modes) = original
             {
                 unsafe {
@@ -1037,6 +1068,18 @@ impl Jobs {
     pub fn hangup(&self) {
         for job in &self.table {
             job.hangup();
+        }
+    }
+
+    // Bash ends jobs that are still stopped when an interactive shell exits.
+    pub(crate) fn end_stopped(&self) {
+        for job in self.table.iter().filter(|job| job.stopped()) {
+            if let Some(group) = job.group {
+                unsafe {
+                    libc::kill(-group, libc::SIGTERM);
+                    libc::kill(-group, libc::SIGCONT);
+                }
+            }
         }
     }
 

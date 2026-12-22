@@ -721,6 +721,10 @@ impl Session {
                 status = 1;
                 continue;
             }
+            if target.is_some() && array.is_some() {
+                diagnostic!("{command}: {name}: cannot assign list to array member");
+                return crate::Flow::Discard(1);
+            }
             let name = target.map_or(name, |(base, _)| base);
             if !is_identifier(name) {
                 diagnostic!("{command}: {arg}: invalid identifier");

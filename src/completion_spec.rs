@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use crate::{Session, complete, execute, parser, pattern};
 
+const FIXED_NAME_MAX: usize = 32;
+
 pub(crate) const KEYWORDS: &[&str] = &[
     "if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do",
     "done", "in", "function", "time", "{", "}", "!", "[[", "]]", "coproc",
@@ -234,7 +236,13 @@ impl Eq for WordList {}
 
 impl WordList {
     fn new(source: String) -> Self {
-        let literal = !source.contains(['\'', '"', '\\', '$', '`', '~', '{', '}']);
+        // A block without an early exit compiles to vector comparisons.
+        let special = |block: &[u8]| {
+            block.iter().fold(false, |found, b| {
+                found | matches!(b, b'\'' | b'"' | b'\\' | b'$' | b'`' | b'~' | b'{' | b'}')
+            })
+        };
+        let literal = !source.as_bytes().chunks(64).any(special);
         Self {
             source,
             literal,
@@ -432,12 +440,17 @@ impl WordList {
         &self,
         out: &mut Vec<String>,
         prefix: &str,
+        rest_matches: Option<&dyn Fn(&str) -> bool>,
         last: u8,
         session: &mut Session,
     ) -> Result<(), crate::expansion::Error> {
         let ifs = session.ifs();
         if self.literal {
-            out.extend(Self::literal_matches(&self.source, prefix, &ifs).map(str::to_owned));
+            let words = Self::literal_matches(&self.source, prefix, &ifs);
+            match rest_matches {
+                Some(rest) => out.extend(words.filter(|w| rest(w)).map(str::to_owned)),
+                None => out.extend(words.map(str::to_owned)),
+            }
         } else {
             let items = parser::completion_words::parse(&self.source, &ifs)
                 .map_err(|_| "invalid completion word list")?;
@@ -445,9 +458,9 @@ impl WordList {
             let mut env = crate::expansion::Expansion::new(session, last, &captured);
             for word in items {
                 out.extend(
-                    env.fields_with_glob(word, false)?
-                        .into_iter()
-                        .filter(|w| w.starts_with(prefix)),
+                    env.fields_with_glob(word, false)?.into_iter().filter(|w| {
+                        w.starts_with(prefix) && rest_matches.is_none_or(|rest| rest(w))
+                    }),
                 );
             }
         }
@@ -745,32 +758,72 @@ impl Spec {
         } else {
             prefix
         };
-        let dequoted;
-        let prefix = if context.is_some() {
-            dequoted = complete::dequote(prefix);
-            dequoted.as_ref()
+        // A callback usually passes the word to compgen as it was typed. Bash
+        // matches lists without its quotes, but looks up commands and accounts
+        // by the literal argument. Files have their own rule below.
+        // Few names are longer than this. Select by the start of a long word,
+        // and read the rest of it only if a name is left.
+        let mut end = prefix.len().min(128);
+        while !prefix.is_char_boundary(end) {
+            end -= 1;
+        }
+        let head = &prefix[..end];
+        let quoted = memchr::memchr3(b'\\', b'\'', b'"', head.as_bytes()).is_some();
+        let shortened = context.is_none() && !quoted && end < prefix.len();
+        let full = std::cell::LazyCell::new(|| {
+            // Bash removes the opening quote of a compgen word and then reads the
+            // rest from outside quotes.
+            let word = match context {
+                None => original_prefix
+                    .strip_prefix(['\'', '"'])
+                    .unwrap_or(original_prefix),
+                Some(_) => original_prefix,
+            };
+            complete::dequote(word)
+        });
+        let prefix = if context.is_some() || quoted {
+            full.as_ref()
         } else {
+            head
+        };
+        let rest_matches = |name: &str| !shortened || name.starts_with(full.as_ref());
+        let matches = |name: &str| name.starts_with(prefix) && rest_matches(name);
+        // These collect or sort every match, so they need the whole word.
+        let names_prefix = || if shortened { full.as_ref() } else { prefix };
+        let literal = if context.is_some() {
             prefix
+        } else {
+            original_prefix
         };
         let options = registered.as_ref().map_or(self.options, |(opts, _)| **opts);
         let mut reload = false;
         let mut words = Vec::new();
         for action in self.actions.iter() {
             let begin = words.len();
+            // Every name in a fixed list is shorter than this.
+            if prefix.len() >= FIXED_NAME_MAX
+                && matches!(
+                    action,
+                    CompAction::Builtin
+                        | CompAction::Keyword
+                        | CompAction::Enabled
+                        | CompAction::Disabled
+                        | CompAction::Helptopic
+                        | CompAction::Binding
+                        | CompAction::Shopt
+                        | CompAction::Setopt
+                        | CompAction::Signal
+                )
+            {
+                continue;
+            }
             match action {
-                CompAction::Alias => words.extend(
-                    session
-                        .aliases
-                        .names()
-                        .filter(|n| n.starts_with(prefix))
-                        .cloned(),
-                ),
-                CompAction::Arrayvar => words.extend(
-                    session
-                        .array_names()
-                        .into_iter()
-                        .filter(|n| n.starts_with(prefix)),
-                ),
+                CompAction::Alias => {
+                    words.extend(session.aliases.names().filter(|n| matches(n)).cloned())
+                }
+                CompAction::Arrayvar => {
+                    words.extend(session.array_names().into_iter().filter(|n| matches(n)))
+                }
                 CompAction::Shopt | CompAction::Setopt => words.extend(
                     session
                         .options(action == CompAction::Setopt)
@@ -785,22 +838,22 @@ impl Spec {
                             CompAction::Running => "running",
                             _ => "stopped",
                         },
-                        prefix,
+                        names_prefix(),
                     ))
                 }
-                CompAction::User => words.extend(complete::user_names(prefix)),
-                CompAction::Group => words.extend(complete::group_names(prefix)),
-                CompAction::Service => words.extend(complete::service_names(prefix)),
+                CompAction::User => words.extend(complete::user_names(literal)),
+                CompAction::Group => words.extend(complete::group_names(literal)),
+                CompAction::Service => words.extend(complete::service_names(literal)),
                 CompAction::Signal => words.extend(complete::signal_names(prefix)),
-                CompAction::Hostname => words.extend(complete::host_names(prefix, session)),
+                CompAction::Hostname => words.extend(complete::host_names(names_prefix(), session)),
                 CompAction::Command => {
                     let (names, directory) =
-                        complete::command_names(prefix, session, true, Default::default());
+                        complete::command_names(literal, session, true, Default::default());
                     if let Some(map) = origins.as_deref_mut() {
                         for name in &names {
-                            let kind = if directory && name == prefix {
+                            let kind = if directory && name == literal {
                                 complete::Origin::Directory
-                            } else if prefix.contains('/') {
+                            } else if literal.contains('/') {
                                 complete::Origin::Path
                             } else {
                                 complete::Origin::Command
@@ -816,7 +869,7 @@ impl Spec {
                     let path = if context.is_none() {
                         decoded = session
                             .completions
-                            .path_word(prefix, action == CompAction::File);
+                            .path_word(literal, action == CompAction::File);
                         decoded.as_ref()
                     } else {
                         prefix
@@ -866,9 +919,13 @@ impl Spec {
                             .map(|s| (*s).to_owned()),
                     );
                 }
-                CompAction::Function => words.extend(session.functions.names(prefix).cloned()),
-                CompAction::Variable => words.extend(session.variable_names(prefix)),
-                CompAction::Export => words.extend(session.exported_names(prefix)),
+                CompAction::Function => {
+                    if !shortened || session.functions.names(prefix).next().is_some() {
+                        words.extend(session.functions.names(names_prefix()).cloned());
+                    }
+                }
+                CompAction::Variable => words.extend(session.variable_names(names_prefix())),
+                CompAction::Export => words.extend(session.exported_names(names_prefix())),
             }
             if let Some(map) = origins.as_deref_mut() {
                 let kind = match action {
@@ -901,7 +958,9 @@ impl Spec {
             );
         }
         if let Some(list) = &self.words {
-            list.append_matches(&mut words, prefix, last, session)?;
+            let rest: Option<&dyn Fn(&str) -> bool> =
+                if shortened { Some(&rest_matches) } else { None };
+            list.append_matches(&mut words, prefix, rest, last, session)?;
         }
         if let Some(func) = &self.function {
             if !session.functions.contains_key(func) {
@@ -953,7 +1012,7 @@ impl Spec {
             while let Some(c) = chars.next() {
                 match c {
                     '&' => {
-                        for p in prefix.chars() {
+                        for p in literal.chars() {
                             if matches!(p, '\\' | '*' | '?' | '[' | ']')
                                 || (extended && matches!(p, '(' | ')' | '|' | '@' | '!' | '+'))
                             {
@@ -1214,18 +1273,28 @@ fn apply(
                 }
             };
         }
-        let capacity = match words.len() {
-            0 => 0,
-            1..=8 => 256,
-            _ => 8192,
-        };
-        let mut output = io::BufWriter::with_capacity(capacity, out);
+        if words.is_empty() {
+            return Ok(1);
+        }
+        // A short list fits on the stack.
+        let mut buffer = [0; 256];
+        let mut free = &mut buffer[..];
+        if words.len() <= 8
+            && words
+                .iter()
+                .all(|w| free.write_all(w.as_bytes()).is_ok() && free.write_all(b"\n").is_ok())
+        {
+            let used = 256 - free.len();
+            out.write_all(&buffer[..used])?;
+            return Ok(0);
+        }
+        let mut output = io::BufWriter::with_capacity(8192, out);
         for word in &words {
             output.write_all(word.as_bytes())?;
             output.write_all(b"\n")?;
         }
         output.flush()?;
-        return Ok(u8::from(words.is_empty()));
+        return Ok(0);
     }
     let has_targets = request.has_targets();
     if builtin == CompBuiltin::Complete
@@ -1660,15 +1729,12 @@ pub fn for_tab(
         || spec.actions.contains(CompAction::Directory)
         || spec.actions.contains(CompAction::File);
     let mut extra_directories = foldhash::HashSet::default();
+    // Directory names from the shell need quotes even after a silent callback.
+    let only_directories = words.is_empty();
     if options.contains(CompOption::Plusdirs)
         || (words.is_empty() && options.contains(CompOption::Dirnames))
     {
-        let extra = complete::file_names(
-            &complete::dequote(prefix),
-            true,
-            !session.bindings.unmarked_dirs,
-            session,
-        );
+        let extra = complete::typed_directories(prefix, session);
         if session.bindings.unmarked_dirs || !filenames {
             extra_directories.extend(extra.iter().cloned());
         }
@@ -1836,30 +1902,25 @@ pub fn for_tab(
         filenames_fallback: false,
         // Bash callbacks may supply shell syntax, including their own trailing separator.
         noquote: options.contains(CompOption::Noquote)
-            || (!filenames && (spec.function.is_some() || spec.command.is_some())),
+            || (!filenames
+                && !only_directories
+                && (spec.function.is_some() || spec.command.is_some())),
         nospace,
     })
 }
 
 pub(crate) fn literal_home_prefix(raw: &str) -> bool {
-    [
-        "\\~",
-        "'~",
-        "\"~",
-        "\\$HOME/",
-        "'$HOME/",
-        "\\${HOME}/",
-        "'${HOME}/",
-    ]
-    .iter()
-    .any(|p| raw.starts_with(p))
+    ["\\~", "'~", "\"~"].iter().any(|p| raw.starts_with(p))
+        || raw
+            .strip_prefix(['\\', '\''])
+            .is_some_and(complete::starts_with_variable)
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct HomeSpelling {
     // The accepted word's leading tilde prefix stays unquoted, so it expands.
     pub(crate) tilde: bool,
-    // The accepted word keeps "$HOME/" where the shell expands it.
+    // The accepted word keeps "$name/" where the shell expands it.
     pub(crate) variable: bool,
 }
 
@@ -1926,11 +1987,10 @@ fn filename_is_dir(session: &Session, word: &str, home: HomeSpelling) -> bool {
             return path.is_dir();
         }
     }
-    if let Some(rest) = complete::home_tail(word)
-        && home.variable
-        && let Some(home) = session.scalar_setting("HOME")
+    if home.variable
+        && let Some(path) = complete::variable_path(word, session)
     {
-        return Path::new(&format!("{home}/{rest}")).is_dir();
+        return path.is_dir();
     }
     Path::new(word).is_dir()
 }

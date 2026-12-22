@@ -53,7 +53,9 @@ pub(crate) fn is_function_name(name: &str) -> bool {
         })
 }
 pub(crate) use aliases::BackquoteAliases;
-pub(crate) use here_doc::{DraftHereDoc, HereDocHint, ReadWarnings, expansion_string};
+pub(crate) use here_doc::{
+    DraftHereDoc, HereDocHint, ReadWarnings, SHARED_INPUT, expansion_string,
+};
 pub(crate) use lexer::tilde_prefix;
 use lexer::{LexWord, Token, lex};
 pub(crate) use modifier::index_end;
@@ -481,7 +483,7 @@ pub(crate) fn word_line(source: &str, session: &crate::Session) -> bool {
 // nested expansion fails. Keep aliases, here-doc diagnostics, and escapes
 // whose meaning depends on the enclosing operand in the full source reader.
 pub(crate) fn double_quote_line(source: &str, session: &crate::Session) -> bool {
-    if session.reads_aliases() || source.contains(['\0', '\\']) || source.contains("<<") {
+    if session.reads_aliases() || source.contains('\0') || source.contains("<<") {
         return false;
     }
     with_read_options(session, 1, || {
@@ -1961,7 +1963,10 @@ impl Reader {
             "expected a function name",
             "invalid function name",
         )?;
-        if matches!(self.peek(), Some(Token::LeftParen)) {
+        // After the keyword a parenthesis can also open a subshell body.
+        if matches!(self.peek(), Some(Token::LeftParen))
+            && (!keyword || matches!(self.tokens.get(1), None | Some(Token::RightParen)))
+        {
             self.tokens.pop_front();
             self.alias_at(false, Some(&[]))?;
             match self.tokens.pop_front() {

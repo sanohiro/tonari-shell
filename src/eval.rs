@@ -131,15 +131,9 @@ fn run_statements<'a>(
             return Flow::Exit(status);
         }
         if std::mem::take(&mut session.jobs.foreground_interrupted)
-            && session.interactive
-            && !session.traps.ignores(libc::SIGINT)
+            && let Some(flow) = interrupted_job(session)
         {
-            session.input_interrupted = true;
-            if !session.traps.catches(libc::SIGINT) || session.loop_depth > 0 {
-                let code = crate::traps::signal_status(libc::SIGINT);
-                session.pipe_status.single(code);
-                return Flow::Unwind(code);
-            }
+            return flow;
         }
         match flow {
             Flow::CompoundRedirect(code) => {
@@ -1142,6 +1136,26 @@ impl LoopProgram {
             &mut self.commands,
         )
     }
+}
+
+// Where Ctrl-C or Ctrl-Z in a foreground job takes the commands around it.
+#[cold]
+fn interrupted_job(session: &mut Session) -> Option<Flow> {
+    if std::mem::take(&mut session.jobs.foreground_suspended) {
+        // Ctrl-Z ends the loops around the job, like Bash. The next pass
+        // would start another job that nobody asked for.
+        let code = crate::traps::signal_status(libc::SIGTSTP);
+        return (session.loop_depth > 0).then_some(Flow::Break(session.loop_depth, code));
+    }
+    if session.interactive && !session.traps.ignores(libc::SIGINT) {
+        session.input_interrupted = true;
+        if !session.traps.catches(libc::SIGINT) || session.loop_depth > 0 {
+            let code = crate::traps::signal_status(libc::SIGINT);
+            session.pipe_status.single(code);
+            return Some(Flow::Unwind(code));
+        }
+    }
+    None
 }
 
 fn repeat(

@@ -1110,24 +1110,35 @@ pub(super) fn wait_with_session(
     } else {
         None
     };
-    let flags = if watch { libc::WNOHANG } else { 0 };
     loop {
         // Collect the foreground child first: its own SIGCHLD must not make
         // every command walk the background table, where each live job
         // costs a waitpid(2).
-        match crate::traps::child_event(pid, flags)? {
+        let event = if watch {
+            crate::traps::child_event(pid, libc::WNOHANG)?
+        } else {
+            crate::traps::child_event_unless_ending(pid)?
+        };
+        match event {
             Some(crate::traps::ChildEvent::Signaled(sig)) => {
                 return Ok((crate::traps::signal_status(sig), Some(sig)));
             }
             Some(crate::traps::ChildEvent::Exited(code)) => return Ok((code, None)),
             _ => {}
         }
-        let Some(mask) = &mask else { continue };
-        session.jobs.poll_changes(&mut session.traps);
-        session.substitutions.reap(&mut session.traps);
-        if foreground && let Some(signal) = crate::traps::terminating_signal() {
+        if mask.is_some() {
+            session.jobs.poll_changes(&mut session.traps);
+            session.substitutions.reap(&mut session.traps);
+        }
+        let signal = if foreground {
+            crate::traps::terminating_signal()
+        } else {
+            crate::traps::ending_signal()
+        };
+        if let Some(signal) = signal {
             return Ok((crate::traps::signal_status(signal), None));
         }
+        let Some(mask) = &mask else { continue };
         // SIGCHLD stays blocked here, so an exit during the scan wakes this at once.
         mask.suspend();
     }
@@ -2458,6 +2469,7 @@ pub fn run_pipeline(
                 Stage::Status(c) => Err(c),
             })
             .collect();
+        launch.quiet = session.source_depth > 0 || session.traps.in_action();
         let (code, pid) = session.jobs.finish(
             launch,
             processes,
