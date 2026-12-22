@@ -451,7 +451,43 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
         os.write(fd, b"kill -9 %1; echo $((40 + 2))\r")
         self.read_until(fd, b"42\r\n")
 
-    def test_jobs_listing_does_not_acknowledge_stopped_jobs(self):
+    def test_exit_after_visible_jobs(self):
+        for shell in self.shells_for(5):
+            for listing in (b"jobs", b"jobs -l", b"jobs -s %1", b"jobs;", b"jobs # note"):
+                with self.subTest(shell=shell, listing=listing):
+                    pid, fd = self.terminal_session(shell=shell, with_pid=True)
+                    os.write(fd, b"sleep 5\r")
+                    time.sleep(.2)
+                    os.write(fd, b"\x1a")
+                    self.read_until(fd, PROMPT)
+                    os.write(fd, listing + b"\r")
+                    self.assertIn(b"Stopped", self.read_until(fd, PROMPT))
+                    os.write(fd, b"exit 23\r")
+                    self.assertNotIn(b"There are stopped jobs", self.read_until(fd, None))
+                    self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 23)
+
+    def test_jobs_listing_requires_the_prompt_terminal(self):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        fd = self.terminal_session()
+        os.write(fd, b"shopt -s checkjobs; sleep 5 &\r")
+        self.read_until(fd, PROMPT)
+        os.write(fd, b"jobs >" + os.ttyname(slave).encode() + b"\rexit\r")
+        self.read_until(fd, b"There are running jobs")
+        os.write(fd, b"kill -9 %1\r")
+        self.read_until(fd, PROMPT)
+
+    def test_jobs_listing_does_not_authorize_auto_logout(self):
+        fd = self.terminal_session()
+        os.write(fd, b"TMOUT=1; shopt -s checkjobs; sleep 5 &\r")
+        self.read_until(fd, PROMPT)
+        os.write(fd, b"jobs\r")
+        self.read_until(fd, b"There are running jobs")
+        os.write(fd, b"kill -9 %1\r")
+        self.read_until(fd, PROMPT)
+
+    def test_jobs_listing_must_show_stopped_jobs(self):
         fd = self.terminal_session()
         os.write(fd, b"/bin/sleep 5\r")
         time.sleep(.15)
@@ -459,7 +495,9 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
         self.read_until(fd, b"topped")
         os.write(fd, b"jobs %99; echo t=$?\r")
         self.read_until(fd, b"t=1\r\n")
-        for command in (b"jobs %99", b"jobs -r", b"jobs"):
+        for command in (b"jobs %99", b"jobs -r", b"jobs -p", b"jobs >/dev/null",
+                        b"jobs; :", b"eval jobs", b"jobs -n", b"jobs %1 %99",
+                        b"trap 'jobs' USR1; kill -USR1 $$", b"PROMPT_COMMAND=jobs"):
             os.write(fd, command + b"\rexit\r")
             self.read_until(fd, b"There are stopped jobs")
             os.write(fd, b"echo $((20 + 3))\r")

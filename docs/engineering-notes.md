@@ -92,6 +92,22 @@ Tab でシェルが終了した。どんな比較結果でも動くマージに�
 並び順と件数は複数試す。20 個と 31 個で速かったソートが、3 個、11 個、21 個では
 遅かった。
 
+## 2026-12-22 · Visible job states (#130) / 端末に表示したジョブの状態
+
+A recent listing alone cannot justify ending a job. For example, `jobs -r`
+omits a stopped process. Record the prompt number on each job whose state
+was printed on the controlling terminal. Invalidate it on state changes.
+Compare the executing command's source and range to the prompt submission
+so a hook, trap or nested command cannot stand in for the user.
+Run `python3 tests/shell.py target/release/tonari -k jobs_listing -k exit_after_visible_jobs`.
+See [PTY measurements](benchmarks.md#jobs-list-130).
+
+`jobs -r` は停止ジョブを表示しない。直近に一覧を出しただけでは終了の根拠に
+ならないため、制御端末に状態を出したジョブごとにプロンプトの番号を記録し、
+状態が変われば無効にする。実行中のコマンドと入力のソース・範囲を照合し、
+フック、トラップ、入れ子の呼び出しを除外する。上記のテストと
+[端末計測](benchmarks.md#jobs-list-130)で確認できる。
+
 ## 2026-12-22 · Ctrl-Z after a pipeline tail exits / パイプライン末尾の終了後の Ctrl-Z
 
 On Linux x86-64 in a PTY, run the following in interactive Bash 5.2.37

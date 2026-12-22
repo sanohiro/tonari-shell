@@ -267,6 +267,7 @@ struct Process {
 struct Job {
     id: u32,
     foreground_notice: bool,
+    seen_at_prompt: usize,
     stopped_at: u64,
     was_stopped: bool,
     completed_at: Option<u64>,
@@ -411,6 +412,7 @@ impl Job {
     fn update(&mut self, pid: pid_t, event: ChildEvent, generation: u64) {
         crate::traps::job_changed();
         if let Some(p) = self.children.iter_mut().find(|p| p.pid == pid) {
+            self.seen_at_prompt = 0;
             self.listed = false;
             self.was_stopped |= matches!(event, ChildEvent::Stopped(_));
             p.state = match event {
@@ -499,6 +501,7 @@ impl Job {
         {
             return Err(io::Error::last_os_error());
         }
+        self.seen_at_prompt = 0;
         self.stopped_at = 0;
         for p in &mut self.children {
             if matches!(p.state, State::Stopped(_)) {
@@ -517,6 +520,7 @@ pub struct Jobs {
     pub(crate) posix_interactive: bool,
     pub(crate) running_prompt_hook: bool,
     exit_warning: Option<usize>,
+    pub(crate) prompt_command: Option<crate::parser::Location>,
     last_poll: Option<usize>,
     // Job IDs are ordered even when wait or disown removes older entries.
     first_unreaped: Option<u32>,
@@ -549,6 +553,7 @@ fn script_job_compaction_preserves_live_jobs_and_recent_wait_statuses() {
         jobs.table.push(Job {
             id: pid as u32,
             foreground_notice: false,
+            seen_at_prompt: 0,
             stopped_at: 0,
             was_stopped: false,
             completed_at: None,
@@ -585,12 +590,32 @@ impl Jobs {
         self.inherited.iter().chain(&self.table)
     }
 
+    // Only a separate command submitted at the interactive prompt can
+    // acknowledge a listing. A trap may retain its caller's current_command.
+    pub(crate) fn at_prompt(session: &Session) -> bool {
+        session.interactive
+            && session.subshell_depth == 0
+            && !session.traps.in_action()
+            && !session.jobs.running_prompt_hook
+            && !session.completions.in_callback()
+            && session
+                .jobs
+                .prompt_command
+                .as_ref()
+                .zip(session.current_command.as_ref())
+                .is_some_and(|(source, current)| {
+                    std::rc::Rc::ptr_eq(source.full_source(), current.full_source())
+                        && source.range() == current.range()
+                })
+    }
+
     pub(crate) fn defer_exit(
         &mut self,
         check_running: bool,
         command: usize,
         posix: bool,
         explicit: bool,
+        at_prompt: bool,
     ) -> bool {
         if self.table.is_empty()
             || self
@@ -600,16 +625,18 @@ impl Jobs {
             return false;
         }
         self.poll();
-        if self.table.iter().any(Job::stopped) {
+        let previous = command.saturating_sub(usize::from(explicit));
+        let unseen = |job: &&Job| !at_prompt || previous == 0 || job.seen_at_prompt != previous;
+        if self.table.iter().filter(unseen).any(Job::stopped) {
             stderr_line!("There are stopped jobs.");
-        } else if check_running && self.table.iter().any(Job::active) {
+        } else if check_running && self.table.iter().filter(unseen).any(Job::active) {
             stderr_line!("There are running jobs.");
         } else {
             return false;
         }
         self.exit_warning = Some(command);
         if check_running {
-            list_to(self, &[], posix, &mut io::stderr().lock());
+            list_to(self, &[], posix, &mut io::stderr().lock(), 0);
         }
         true
     }
@@ -801,6 +828,7 @@ impl Jobs {
         let mut job = Job {
             id: 0,
             foreground_notice: false,
+            seen_at_prompt: 0,
             stopped_at: 0,
             was_stopped: false,
             completed_at: None,

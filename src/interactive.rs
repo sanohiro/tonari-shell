@@ -278,7 +278,7 @@ pub(super) fn interactive_loop(
         let more = match result {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 stderr_line!("\x07timed out waiting for input: auto-logout");
-                if startup::defer_interactive_exit(session, false) {
+                if startup::defer_interactive_exit(session, startup::ExitReason::Timeout) {
                     continue;
                 }
                 return Ok(startup::logout(session, status, status));
@@ -327,7 +327,7 @@ pub(super) fn interactive_loop(
                 );
                 continue;
             }
-            if startup::defer_interactive_exit(session, false) {
+            if startup::defer_interactive_exit(session, startup::ExitReason::Eof) {
                 continue;
             }
             return Ok(startup::logout(session, status, status));
@@ -474,7 +474,16 @@ pub(super) fn interactive_loop(
                     let flow = if session.noexec {
                         Flow::Continue(0)
                     } else {
-                        execute_program(session, program, status, false)
+                        if terminal_input
+                            && !session.jobs.is_empty()
+                            && program.len() == 1
+                            && paste_offset == 0
+                        {
+                            session.jobs.prompt_command = Some(program[0].location.clone());
+                        }
+                        let flow = execute_program(session, program, status, false);
+                        session.jobs.prompt_command = None;
+                        flow
                     };
                     status = match flow {
                         Flow::Unwind(s)
@@ -535,7 +544,7 @@ pub(super) fn interactive_loop(
                 status = 2;
             }
         }
-        if !more && !startup::defer_interactive_exit(session, false) {
+        if !more && !startup::defer_interactive_exit(session, startup::ExitReason::Eof) {
             return Ok(startup::logout(session, status, status));
         }
         source.clear();

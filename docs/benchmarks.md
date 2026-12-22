@@ -20,6 +20,30 @@ Linux x86-64、上記のローカル GNU ビルド。各シェルを交互に新
 | Bash 5.2.37 | 227 | 257 | 300 |
 | Tonari | 313 | 431 | 561 |
 
+<a id="jobs-list-130"></a>
+## 2026-12-22 · Listing before exit / 終了直前の一覧
+
+Linux x86-64 WSL2, GNU release, 21 alternating fresh PTYs per build,
+`TERM=dumb PS1='P> ' HISTFILE=/dev/null`, `--norc --noediting -i`.
+Stop `sh -c 'kill -STOP $$; exit'`, time writing `jobs` plus CR to the
+next prompt, require Stopped and exit status 23 after `exit 23`.
+Reproduce the interaction with `tests/shell.py -k exit_after_visible_jobs`
+(supply the executable before `-k`). Times in µs.
+
+| Build / 版 | Min | Median | Max | Bytes |
+|---|---:|---:|---:|---:|
+| Bash 5.3.20 | 116 | 169 | 273 | 4587392 |
+| Initial / 初版 | 101 | 126 | 203 | 3982480 |
+| Revised / 修正版 | 114 | 153 | 187 | 3982456 |
+
+Reuse the printed rows instead of collecting a second list. Retain the
+terminal check despite overlapping timings because a redirected listing
+must preserve the warning. No speedup claimed.
+
+各版を交互に新規端末で21回実行し、停止を確認後、一覧の入力から次の
+プロンプトまでを測った。表示済みの行を使い、別の一覧を作らない。
+測定範囲は重なる。転送時の警告を守るため端末判定を残した。
+
 <a id="audit-20261222"></a>
 ## 2026-12-22 · After the 1.0.0 audit / 1.0.0 監査後
 
