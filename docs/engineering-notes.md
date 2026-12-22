@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-22 · Failed redirect reservations / リダイレクト退避失敗
+
+Linux x86-64 WSL2, `de13bd8`. With `ulimit -Sn 3`, a close redirect
+can close its target even when the undo copy fails. Its previous owner
+could then close an unrelated pipe after number reuse. Retire the owner
+on that error path. Run `tests/shell.py` with `-k failed_reservation`
+for both orders of process substitution and coprocess cleanup.
+In C.UTF-8, a final unpaired backslash also bypassed GNU wildcard
+character matching. Check `-k anchored_question` for one and two question
+marks followed by a literal backslash.
+
+Linux x86-64 WSL2 の同版で `ulimit -Sn 3` を設定すると、退避に失敗しても
+閉じる指定の記述子は閉じられる。元の所有者が再利用後の別のパイプを
+閉じていたため、この失敗時にも所有関係を解除した。上記の failed_reservation
+でプロセス置換とコプロセスの終了順を入れ替えて確認できる。C.UTF-8 の
+GNU 版では末尾の単独のバックスラッシュで文字単位の照合を通らなかった。
+上記の anchored_question で疑問符1個と2個の両方を検証できる。
+
 ## 2026-12-22 · Pipe lifetime, recall and UTF-8 / パイプの寿命・履歴・UTF-8
 
 Linux x86-64 WSL2, `6133bee` through `cdbe83f`. See the

@@ -122,7 +122,7 @@ impl Scope {
                 && (name.is_none() || close)
                 && !self.restore.iter().any(|(n, _)| *n == r.fd)
             {
-                let mut original = SavedFd::capture(&action, actions)?;
+                let mut original = SavedFd::capture_redirect(session, &action, actions)?;
                 original.suspend_pipe(session, r.fd);
                 self.restore.push((r.fd, original));
             }

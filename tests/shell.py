@@ -1827,6 +1827,25 @@ done""", 0, b"1\n2\n3\nf4\nf5\n")
                     result = self.command(TONARI, source)
                     self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"hello\n", b""))
 
+    def test_temporary_pipe_redirect_failed_reservation_retires_owner(self):
+        # Bash 5.3 also closes the new process substitution when X exits.
+        for command in (":", "exec"):
+            with self.subTest(command=command):
+                source = ('coproc X { read a; }; n=${X[0]}; w=${X[1]}; limit=$(ulimit -Sn); '
+                          'ulimit -Sn 3; eval "' + command + ' $n<&-"; rc=$?; ulimit -Sn "$limit"; '
+                          'f(){ echo go >&$w; wait "$X_PID"; cat "$1"; }; '
+                          '((rc != 0)) && f <(echo fresh)')
+                result = self.command(TONARI, source)
+                self.assertEqual((result.returncode, result.stdout), (0, b"fresh\n"))
+                self.assertTrue(result.stderr)
+
+        # Also cover the inverse lifetime, with the substitution leaving scope first.
+        source = ('limit=$(ulimit -Sn); f(){ n=${1##*/}; ulimit -Sn 3; eval ": $n<&-"; '
+                  'ulimit -Sn "$limit"; coproc X { echo fresh; read a; }; }; f <(echo old); '
+                  'read -r y <&"${X[0]}"; echo "$?:$y"; echo go >&"${X[1]}"; wait')
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout), (0, b"0:fresh\n"))
+
     def test_temporary_pipe_redirect_reused_by_another_coprocess(self):
         source = ('coproc P { cat; }; w=${P[1]}; r=${P[0]}; '
                   '{ exec {r}<&-; coproc Q { cat; }; } {r}<&-; '
@@ -1865,6 +1884,14 @@ done""", 0, b"1\n2\n3\nf4\nf5\n")
                                       'case 日 in [!é][!é][!é]) echo wrong;; *) echo ok;; esac')
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, "éa éa\nok\nok\n".encode(), b""))
+            # A final unpaired backslash is literal after a question mark.
+            source = ('v=$1; shift; for p; do [[ $v == $p ]]; echo "$?"; '
+                      'case "$v" in $p) echo matched;; *) echo no;; esac; '
+                      'printf "<%s>\\n" "${v##$p}" "${v%%$p}"; done')
+            result = self.command(sh, source, "shell", "é\\", "?\\", "??\\", "??\\\\")
+            expected = "0\nmatched\n<>\n<>\n" + "1\nno\n<é\\>\n<é\\>\n" * 2
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, expected.encode(), b""))
         v = "a" + "日" * 8192 + "x"
         result = self.command(TONARI, 'p=$2; echo "${1/%$p/Y}"', 'shell', v, '?' * 8191 + 'a')
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, (v + "\n").encode(), b""))

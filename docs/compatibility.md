@@ -31,6 +31,15 @@ Enter は Bash 5.3.20 と Tonari で `newer` を出す。失敗した検索も C
 Tonari はファイルに `hello` を書き、終了した端点を閉じたままにする。
 上記の UTF-8 置換では GNU 版の出力が `X` から Bash と同じ `é` になった。
 
+When saving a close redirect fails under `ulimit -Sn 3`, both shells
+close the original descriptor. Bash 5.3.20 also loses the next pipe on
+cleanup. In `test_temporary_pipe_redirect_failed_reservation_retires_owner`
+Tonari preserves that independent pipe and reads `fresh` in either order.
+
+`ulimit -Sn 3` で閉じる指定の退避に失敗すると両シェルとも対象を閉じる。
+Bash 5.3.20 は後処理で次のパイプも失う。番号を再利用した別のパイプは
+有効なので、上記テストでは Tonari はどちらの順序でも `fresh` を読み取る。
+
 ## 2026-12-22 · Canceling a paste / 貼り付けの取り消し
 
 An ordinary exit status 130 in pasted commands still permits the next

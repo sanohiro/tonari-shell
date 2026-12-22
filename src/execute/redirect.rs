@@ -796,30 +796,30 @@ impl SavedFd {
         result
     }
 
-    pub(super) fn capture(action: &Action<'_>, actions: &[Action<'_>]) -> io::Result<Self> {
-        Ok(Self::reserve(action, actions)?
-            .map_or(Self::Closed, |f| Self::Open(fd::PrivateFile::track(f))))
-    }
-
-    pub(super) fn reserve(
+    pub(super) fn capture_redirect(
+        session: &mut Session,
         action: &Action<'_>,
         actions: &[Action<'_>],
-    ) -> io::Result<Option<std::fs::File>> {
+    ) -> io::Result<Self> {
+        Self::capture(action, actions).inspect_err(|_| {
+            // Bash closes n>&- even if it cannot reserve an undo descriptor.
+            // Retire its owner before another pipe can reuse the number.
+            if let Action::Close(fd) = action {
+                unsafe { libc::close(*fd) };
+                fd_replaced(session, *fd, true);
+            }
+        })
+    }
+
+    pub(super) fn capture(action: &Action<'_>, actions: &[Action<'_>]) -> io::Result<Self> {
         let fd = action.destination();
         let reserved = |n| actions.iter().any(|a| a.references(n));
         match fd::duplicate_except(fd, fd::SHELL_FD_MIN, reserved)
             .or_else(|_| fd::duplicate_except(fd, fd::FIRST_NONSTANDARD, reserved))
         {
-            Ok(file) => Ok(Some(file)),
-            Err(e) if e.raw_os_error() == Some(libc::EBADF) => Ok(None),
-            Err(e) => {
-                // GNU Bash closes the target of n>&- even when reserving its
-                // undo descriptor fails. A failed duplicate keeps both ends.
-                if matches!(action, Action::Close(_)) {
-                    unsafe { libc::close(fd) };
-                }
-                Err(e)
-            }
+            Ok(file) => Ok(Self::Open(fd::PrivateFile::track(file))),
+            Err(e) if e.raw_os_error() == Some(libc::EBADF) => Ok(Self::Closed),
+            Err(e) => Err(e),
         }
     }
 

@@ -280,17 +280,6 @@ impl<T: AsRef<str>> Matcher<T> {
                     Self::Bracket(Box::new(compiled), pattern)
                 });
         }
-        if !pathname && trailing_escape(text) {
-            if !text[..text.len() - 1].contains(['*', '?', '[', '\\']) {
-                return Self::Literal(pattern);
-            }
-            let mut quoted = text.to_owned();
-            quoted.push('\\');
-            return CString::new(quoted).map_or(Self::Invalid, |pattern| Self::Native {
-                pattern,
-                ascii_questions: false,
-            });
-        }
         // Classify once. A loop can match the same long pattern against
         // thousands of short subjects.
         let ascii_questions = !pathname
@@ -306,6 +295,17 @@ impl<T: AsRef<str>> Matcher<T> {
                 .map_or(Self::Invalid, |compiled| {
                     Self::Bracket(Box::new(compiled), pattern)
                 });
+        }
+        if !pathname && trailing_escape(text) {
+            if !text[..text.len() - 1].contains(['*', '?', '[', '\\']) {
+                return Self::Literal(pattern);
+            }
+            let mut quoted = text.to_owned();
+            quoted.push('\\');
+            return CString::new(quoted).map_or(Self::Invalid, |pattern| Self::Native {
+                pattern,
+                ascii_questions: false,
+            });
         }
         CString::new(text).map_or(Self::Invalid, |pattern| Self::Native {
             pattern,

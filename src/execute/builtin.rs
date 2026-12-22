@@ -1273,7 +1273,7 @@ fn run_redirected_builtin(
             {
                 continue;
             }
-            let original = match SavedFd::capture(action, actions) {
+            let original = match SavedFd::capture_redirect(session, action, actions) {
                 Ok(original) => original,
                 Err(error) => {
                     if let Some(outer) = preapplied {
