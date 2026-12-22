@@ -15225,6 +15225,14 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"oldest\n")
 
+    def test_leaving_search_preview_preserves_recalled_edits(self):
+        for edit, expected in ((b"", b"newerX"), (b"Y", b"newerY")):
+            fd = self.terminal_session(editing=True)
+            os.write(fd, b"history -c; history -s 'echo older'; history -s 'echo newer'\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"\x10X\x0e\x12newer\x05" + edit + b"\x10\x10\x0e\r")
+            self.read_until(fd, expected + b"\r\n")
+
     def test_motion_after_search_redraws_normal_prompt(self):
         for query in (b"older", b"ZZZ"):
             fd = self.terminal_session(editing=True)

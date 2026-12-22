@@ -7,6 +7,7 @@ pub(super) struct Recall {
     cursor: usize,
     filter: Option<Matches>,
     // Recalled rows with changes, until the line is accepted.
+    preview: bool,
     changed: foldhash::HashMap<usize, String>,
 }
 
@@ -38,18 +39,22 @@ impl Recall {
             draft: String::new(),
             cursor: 0,
             filter: None,
+            preview: false,
             changed: Default::default(),
         }
     }
 
     // Keep the changes to a row before its text is replaced.
     fn leave(&mut self, lines: &[String], text: &str) {
+        // Search displays the saved line. Leaving that preview unchanged
+        // must not undo an earlier edit made through ordinary recall.
+        let preview = std::mem::take(&mut self.preview);
         let Some(line) = lines.get(self.index) else {
             return;
         };
         if text != line {
             text.clone_into(self.changed.entry(self.index).or_default());
-        } else if !self.changed.is_empty() {
+        } else if !preview && !self.changed.is_empty() {
             self.changed.remove(&self.index);
         }
     }
@@ -122,6 +127,7 @@ impl Recall {
         }
         self.end = end;
         self.index = index;
+        self.preview = true;
         self.filter = None;
     }
 
@@ -187,6 +193,7 @@ impl Recall {
         if self.end != end {
             self.end = end;
             self.index = end;
+            self.preview = false;
             self.filter = None;
             self.changed.clear();
         }
