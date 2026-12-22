@@ -23,10 +23,62 @@ fn continues(line: &str) -> bool {
 }
 
 impl HereDocHint {
+    pub(crate) fn in_substitution(&self) -> bool {
+        self.compact != CompactClose::Disabled
+    }
+
+    // The ordinary reader must resume directly after a compact end when
+    // there is no later exact delimiter. Check the remaining source once,
+    // without executing it or folding later commands into this parse.
+    pub(crate) fn exact_ahead(
+        &mut self,
+        mut source: impl std::io::BufRead,
+    ) -> std::io::Result<bool> {
+        let mut line = Vec::new();
+        let delimiter = self.delimiter.as_bytes();
+        loop {
+            let start = line.len();
+            if source.read_until(b'\n', &mut line)? == 0 {
+                return Ok(false);
+            }
+            if line.last() == Some(&b'\n') {
+                line.pop();
+                if !self.quoted
+                    && line[start..]
+                        .iter()
+                        .rev()
+                        .take_while(|&&c| c == b'\\')
+                        .count()
+                        % 2
+                        == 1
+                {
+                    line.pop();
+                    continue;
+                }
+            }
+            if line == delimiter
+                || self.strip_tabs
+                    && line
+                        .iter()
+                        .skip_while(|&&c| c == b'\t')
+                        .copied()
+                        .eq(delimiter.iter().copied())
+            {
+                // Do not recheck every compact-looking body line.
+                self.compact = CompactClose::Disabled;
+                return Ok(true);
+            }
+            line.clear();
+        }
+    }
+
     /// Whether the line can be a delimiter with the parenthesis that ends a
     /// substitution around the document. A body fragment does not see it.
     pub(crate) fn may_close_group(&self, line: &str) -> bool {
-        line.contains(')')
+        line.trim_end_matches('\n') != self.delimiter
+            && !(self.strip_tabs
+                && line.trim_start_matches('\t').trim_end_matches('\n') == self.delimiter)
+            && line.contains(')')
             && (self.continued
                 || line
                     .trim_start_matches('\t')
@@ -230,6 +282,8 @@ pub(super) enum CompactClose {
 }
 
 thread_local! {
+    // Retain a confirmed fallback while reparsing its enclosing command.
+    pub(crate) static CONFIRMED_COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Commands read from standard input share the rest of it with `read`.
     pub(crate) static SHARED_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -690,7 +744,7 @@ fn body(
     let closer = loop {
         let remaining = chars.as_str();
         if remaining.is_empty() {
-            if !final_input {
+            if !(final_input || quoted_fallback.is_some() && CONFIRMED_COMPACT.get()) {
                 return Err(Error::HereDoc(HereDocHint {
                     delimiter: doc.delimiter.clone(),
                     quoted: doc.quoted,
@@ -746,7 +800,9 @@ fn body(
             && closer.len() <= fragment.len()
         {
             let cursor = &remaining[fragment.len() - closer.len()..];
-            if closer == ")" && line.len() == doc.delimiter.len() + 1 {
+            // On a shared stream read must still be able to consume the
+            // next line. A file or command string can wait for an exact end.
+            if closer == ")" && line.len() == doc.delimiter.len() + 1 && SHARED_INPUT.get() {
                 break Some(cursor);
             }
             // A later complete delimiter makes this line body data. Preserve

@@ -49,6 +49,29 @@ for directory names that require quotes.
 押した後の状態は 0 ではなく、上と同じ値になる。Readline の `shell-expand-line` は未実装で、
 引用符の必要なディレクトリ名に対する fzf の Alt-C で必要になる。
 
+## 2026-12-22 · Script input (#128, #129) / スクリプト入力
+
+Pipe `set -o history -H`, `echo hello`, then a nested loop in an `if`
+with `echo 'a`, `!!`, `b'` on separate lines. Bash 5.3.20 and Tonari
+print literal `!!`. See `test_history_in_fragment_uses_lexer_context`
+for custom markers, POSIX mode and other branches. Long piped branches
+now avoid repeated prefix parsing but still miss the
+[timing target](benchmarks.md#input-128).
+
+With the [compact example](engineering-notes.md#2026-12-22--existing-input-behavior--既存の入力処理),
+Bash 5.2.37 executes `echo BODY` and exits 2. In a file or `-c`, Tonari
+prints `<EOF)` then `echo BODY>` on the next line and exits 0, keeping
+the text as data. On shared stdin, even redirected from a regular file,
+`EOF)` closes immediately so a following `read` can consume its input.
+
+上記の入れ子の引用内で Bash 5.3.20 と Tonari は `!!` をそのまま出力する。
+独自の履歴文字、POSIX モード、他の分岐も上記テストで検証する。
+長い分岐の再解析を減らしたが[速度目標](benchmarks.md#input-128)は未達。
+開発ノートの例では Bash 5.2.37 は本文を実行し状態 2 で終了する。Tonari の
+ファイルと `-c` は本文を保持し、2行を表示して状態 0 で終了する。標準入力を
+共有する場合は通常ファイルからのリダイレクトでも `read` の行を先読みしないよう
+`EOF)` で即座に閉じる。
+
 ## 2026-12-20 · Repeated reads and queued Enter / 反復読み取りと確定
 
 GNU Bash 5.3.20 and Tonari both produce
