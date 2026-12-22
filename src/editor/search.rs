@@ -473,8 +473,20 @@ impl ReverseSearch {
         }
     }
 
-    // Resolve the occurrence only when a navigation key leaves incremental
-    // search. Ordinary acceptance must not load or scan the whole history.
+    // Drop journal pages and query caches while the user edits the hit.
+    pub(super) fn into_position(self) -> Self {
+        Self {
+            query: self.query,
+            index: self.index,
+            local: self.local,
+            appended: self.appended,
+            original: self.original,
+            original_cursor: self.original_cursor,
+            ..Self::default()
+        }
+    }
+
+    // Resolve the occurrence only when navigating history.
     pub(super) fn resume_recall(
         self,
         session: &Session,

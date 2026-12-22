@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use super::fd::Endpoint;
 use std::io;
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::rc::Rc;
@@ -9,32 +9,24 @@ pub(crate) struct Coprocess {
     name: String,
     pid_name: String,
     pid: libc::pid_t,
-    fds: [Cell<Option<RawFd>>; 2],
+    pub(super) fds: [Rc<Endpoint>; 2],
 }
 
 impl Coprocess {
     fn close(&self) {
         for fd in &self.fds {
-            if let Some(raw) = fd.take() {
-                unsafe { libc::close(raw) };
-            }
+            fd.close();
         }
-    }
-}
-
-impl Drop for Coprocess {
-    fn drop(&mut self) {
-        self.close();
     }
 }
 
 pub(super) fn replaced(session: &mut Session, destination: RawFd) {
     for i in 0..session.coprocesses.len() {
         let job = &session.coprocesses[i];
-        let Some(end) = job.fds.iter().position(|fd| fd.get() == Some(destination)) else {
+        let Some(end) = job.fds.iter().position(|fd| fd.owns(destination)) else {
             continue;
         };
-        job.fds[end].set(None);
+        job.fds[end].detach();
         if !session.coprocesses[i + 1..]
             .iter()
             .any(|newer| newer.name == job.name)
@@ -165,8 +157,8 @@ pub(crate) fn launch(
         pid_name,
         pid,
         fds: [
-            Cell::new(Some(reader.into_raw_fd())),
-            Cell::new(Some(writer.into_raw_fd())),
+            Endpoint::new(reader.into_raw_fd()),
+            Endpoint::new(writer.into_raw_fd()),
         ],
     }));
     Ok(Flow::Continue(0))

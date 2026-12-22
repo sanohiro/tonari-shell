@@ -299,6 +299,14 @@ impl<T: AsRef<str>> Matcher<T> {
                 .as_bytes()
                 .iter()
                 .any(|b| matches!(b, b'*' | b'[' | b'\\'));
+        // glibc can retry a failed multibyte match as bytes. Use the
+        // existing locale-aware token matcher for mixed wildcard patterns.
+        if cfg!(target_env = "gnu") && !pathname && !ascii_questions && text.contains(['?', '[']) {
+            return bracket::BracketPattern::new(text.as_bytes())
+                .map_or(Self::Invalid, |compiled| {
+                    Self::Bracket(Box::new(compiled), pattern)
+                });
+        }
         CString::new(text).map_or(Self::Invalid, |pattern| Self::Native {
             pattern,
             ascii_questions,
@@ -346,7 +354,25 @@ impl<T: AsRef<str>> Matcher<T> {
             Self::AsciiList(_, mask) => {
                 matches!(value, &[b] if b.is_ascii() && mask[(b / 64) as usize] & (1 << (b % 64)) != 0)
             }
-            Self::Native { pattern, .. } => {
+            Self::Native {
+                pattern,
+                ascii_questions,
+            } => {
+                // Some fnmatch implementations retry a failed UTF-8 match
+                // bytewise, so both ? and ?? can match a single é. The
+                // pattern here is ASCII with only literal and ? atoms.
+                if *ascii_questions
+                    && !value.is_ascii()
+                    && bracket::BracketPattern::utf8_locale()
+                    && let Ok(text) = std::str::from_utf8(value)
+                {
+                    let mut chars = text.chars();
+                    return pattern.as_bytes().iter().all(|&p| {
+                        chars
+                            .next()
+                            .is_some_and(|c| p == b'?' || c == char::from(p))
+                    }) && chars.as_str().is_empty();
+                }
                 let test = |name: &CStr| unsafe {
                     libc::fnmatch(
                         pattern.as_ptr(),

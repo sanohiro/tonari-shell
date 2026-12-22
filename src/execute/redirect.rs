@@ -748,12 +748,47 @@ pub(super) enum SavedFd {
     Unchanged,
     Closed,
     Open(fd::PrivateFile),
+    Pipe(std::rc::Weak<fd::Endpoint>),
 }
 
 impl SavedFd {
-    pub(super) fn restore_all(saved: impl IntoIterator<Item = (RawFd, Self)>) -> io::Result<()> {
+    // Call only after all reservations that can fail. A saved endpoint
+    // belongs to the outer command even if a nested exec reuses its number.
+    pub(super) fn suspend_pipe(&mut self, session: &Session, fd: RawFd) {
+        if fd < fd::FIRST_NONSTANDARD || !matches!(self, Self::Open(_)) {
+            return;
+        }
+        let owner = fd::pipe_ends(session).find(|end| end.owns(fd));
+        if let Some(end) = owner {
+            let Self::Open(file) = std::mem::replace(self, Self::Unchanged) else {
+                unreachable!()
+            };
+            end.suspend(fd, file);
+            *self = Self::Pipe(Rc::downgrade(end));
+        }
+    }
+
+    pub(super) fn commit(&self, fd: RawFd) {
+        // Let fd_replaced retire the original endpoint on a permanent exec.
+        if let Self::Pipe(saved) = self
+            && let Some(end) = saved.upgrade()
+        {
+            end.resume(fd);
+        }
+    }
+
+    pub(super) fn restore_all(
+        session: &mut Session,
+        saved: impl IntoIterator<Item = (RawFd, Self)>,
+    ) -> io::Result<()> {
         let mut result = Ok(());
         for (fd, original) in saved {
+            // A nested command may have reused the temporarily vacant
+            // number. Its new owner must not later close the restored fd.
+            if fd >= fd::FIRST_NONSTANDARD {
+                session.substitutions.replaced(fd);
+                coprocess::replaced(session, fd);
+            }
             if let Err(e) = original.restore(fd) {
                 result = Err(e);
             }
@@ -798,6 +833,25 @@ impl SavedFd {
                 unsafe { libc::close(fd) };
             }
             Self::Open(file) => duplicate(file.as_raw_fd(), fd)?,
+            Self::Pipe(saved) => {
+                if let Some(end) = saved.upgrade()
+                    && let Some((file, flags)) = end.resume(fd)
+                {
+                    if let Err(error) = duplicate(file.as_raw_fd(), fd) {
+                        end.detach();
+                        return Err(error);
+                    }
+                    // dup2 clears close-on-exec. Coprocess ends are private
+                    // to shell commands, process substitutions are inherited.
+                    if flags > 0 && unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } < 0 {
+                        let error = io::Error::last_os_error();
+                        end.close();
+                        return Err(error);
+                    }
+                } else {
+                    unsafe { libc::close(fd) };
+                }
+            }
         }
         Ok(())
     }

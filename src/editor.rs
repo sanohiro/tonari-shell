@@ -1165,6 +1165,7 @@ pub fn line(
     let mut token_recall = None;
     let mut search: Option<ReverseSearch> = None;
     let mut search_prompt = String::new();
+    let mut pending_match: Option<Box<(ReverseSearch, String, u64)>> = None;
     let mut last_tab = false;
     let mut tab_preview = None;
     let mut menu: Option<(complete::Completion, String, usize, usize)> = None;
@@ -1251,6 +1252,15 @@ pub fn line(
             search.prompt(screen.width, &mut search_prompt);
             &search_prompt
         } else {
+            if !search_prompt.is_empty() && !replaying {
+                // The terminal still shows the search prompt, even when
+                // the key that ended the search only moved the cursor.
+                search_prompt.clear();
+                edit.motion = false;
+                edit.middle = None;
+                edit.appended = None;
+                edit.erased = None;
+            }
             prompt
         };
         // A signal can interrupt any part of one input operation. Retry that
@@ -1736,6 +1746,26 @@ pub fn line(
             Action::NextDirectory => Action::ForwardWord,
             action => action,
         };
+        // Keep editing a search hit cheap even with a large on-disk journal.
+        if search.is_none()
+            && (history_navigation
+                || matches!(
+                    action,
+                    Action::Search
+                        | Action::ForwardSearch
+                        | Action::LastArg
+                        | Action::ViSearch
+                        | Action::ViRepeatSearch
+                ))
+            && let Some(hit) = pending_match.take()
+        {
+            let (state, line, revision) = *hit;
+            if revision == session.history_revision() {
+                session.load_initial_history();
+                state.resume_recall(session, &line, &mut recall);
+                history_position = recall.position();
+            }
+        }
         if (history_navigation && (session.vi || !recall.local_step(action, cursor))
             || recall.position() < session.history_lines().len()
                 && matches!(
@@ -1925,6 +1955,16 @@ pub fn line(
                         if matched {
                             state.resume_recall(session, &text, &mut recall);
                         }
+                    } else if matched
+                        && !state.query.is_empty()
+                        && action != Action::Accept
+                        && read.is_none()
+                    {
+                        pending_match = Some(Box::new((
+                            state.into_position(),
+                            text.clone(),
+                            session.history_revision(),
+                        )));
                     }
                     if action == Action::Accept && !matched {
                         continue;

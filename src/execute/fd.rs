@@ -19,6 +19,83 @@ const PRIVATE_FD_STEPS: &[RawFd] = &[
     FIRST_NONSTANDARD,
 ];
 
+// A temporary redirect can occupy a pipe's public number while the
+// original description lives in a private backup. Only the active owner
+// may close that number. Retirement also cancels any pending restoration.
+enum PipeState {
+    Open(RawFd),
+    Saved(PrivateFile, i32),
+    Closed,
+}
+
+pub(super) struct Endpoint(RefCell<PipeState>);
+
+impl Endpoint {
+    pub(super) fn new(fd: RawFd) -> Rc<Self> {
+        Rc::new(Self(RefCell::new(PipeState::Open(fd))))
+    }
+
+    pub(super) fn owns(&self, fd: RawFd) -> bool {
+        matches!(*self.0.borrow(), PipeState::Open(n) if n == fd)
+    }
+
+    pub(super) fn detach(&self) {
+        self.0.replace(PipeState::Closed);
+    }
+
+    pub(super) fn suspend(&self, fd: RawFd, file: PrivateFile) {
+        // Keep the backup with its owner so a forked shell can release
+        // inherited writers even when the original stack never returns.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        self.0.replace(PipeState::Saved(file, flags));
+    }
+
+    pub(super) fn resume(&self, fd: RawFd) -> Option<(PrivateFile, i32)> {
+        let mut state = self.0.borrow_mut();
+        if matches!(*state, PipeState::Saved(..))
+            && let PipeState::Saved(file, flags) =
+                std::mem::replace(&mut *state, PipeState::Open(fd))
+        {
+            return Some((file, flags));
+        }
+        None
+    }
+
+    fn discard_backup(&self) {
+        if matches!(*self.0.borrow(), PipeState::Saved(..)) {
+            self.detach();
+        }
+    }
+
+    pub(super) fn close(&self) {
+        if let PipeState::Open(fd) = self.0.replace(PipeState::Closed) {
+            unsafe { libc::close(fd) };
+        }
+    }
+}
+
+pub(super) fn pipe_ends(session: &crate::Session) -> impl Iterator<Item = &Rc<Endpoint>> {
+    session
+        .substitutions
+        .active
+        .iter()
+        .chain(session.coprocesses.iter().flat_map(|job| &job.fds))
+}
+
+// A child may still use live public endpoints. It will never unwind the
+// parent's redirect scope, so its private copies must not delay EOF.
+pub(crate) fn discard_pipe_backups(session: &crate::Session) {
+    for end in pipe_ends(session) {
+        end.discard_backup();
+    }
+}
+
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 // Rust opens /dev/null on missing standard descriptors before calling main.
 // A shell must preserve an inherited close for both builtins and children.
 mod standard_at_exec {

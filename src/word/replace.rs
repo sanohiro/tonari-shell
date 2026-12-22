@@ -378,6 +378,20 @@ fn substitute_inner(
     let escaped_end = pattern.bytes().rev().take_while(|&b| b == b'\\').count() % 2 != 0;
     let basic = group.is_none().then(|| compiled.basic());
     let width = basic.as_ref().and_then(|_| compiled.width());
+    // At an anchored edge only the scalar and byte cuts can match.
+    // Avoid indexing the entire value or retrying every shorter suffix.
+    if width.is_some() && matches!(mode, Prefix | Suffix) {
+        if let Some(cut) = crate::pattern::trim_boundary(&text, compiled, mode == Prefix, true) {
+            let range = if mode == Prefix {
+                0..cut
+            } else {
+                cut..text.len()
+            };
+            let replacement = literal_replacement(template, &text[range.clone()], expand_amp);
+            text.replace_range(range, &replacement);
+        }
+        return text;
+    }
     let max_width = width.as_ref().map(|f| f.width);
     let ascii = width.as_ref().filter(|_| text.is_ascii());
     if ascii.is_none()
