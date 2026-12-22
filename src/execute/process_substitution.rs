@@ -1,25 +1,13 @@
-use std::cell::Cell;
+use super::fd::Endpoint;
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::rc::Rc;
 
 use crate::{Session, parser::Statement};
 
-struct Endpoint {
-    fd: Cell<Option<RawFd>>,
-}
-
-impl Drop for Endpoint {
-    fn drop(&mut self) {
-        if let Some(fd) = self.fd.take() {
-            unsafe { libc::close(fd) };
-        }
-    }
-}
-
 #[derive(Default, Clone)]
 pub(crate) struct Substitutions {
-    active: Vec<Rc<Endpoint>>,
+    pub(super) active: Vec<Rc<Endpoint>>,
     // A completed process may still be named by wait after its fd closes.
     pub(crate) current_scope: usize,
     pending: Vec<libc::pid_t>,
@@ -247,8 +235,8 @@ impl Substitutions {
 
     pub(super) fn replaced(&mut self, fd: RawFd) {
         for end in &self.active {
-            if end.fd.get() == Some(fd) {
-                end.fd.set(None);
+            if end.owns(fd) {
+                end.detach();
             }
         }
     }
@@ -301,11 +289,7 @@ pub(crate) fn launch(
             .active
             .drain(session.substitutions.current_scope..)
         {
-            if let Some(fd) = endpoint.fd.take() {
-                unsafe {
-                    libc::close(fd);
-                }
-            }
+            endpoint.close();
         }
         if super::duplicate(child.as_raw_fd(), target).is_err() {
             unsafe { libc::_exit(1) }
@@ -334,9 +318,10 @@ pub(crate) fn launch(
     }
     // PID reuse supersedes the completed substitution before callers can wait.
     session.substitutions.finished.take(pid);
-    session.substitutions.active.push(Rc::new(Endpoint {
-        fd: Cell::new(Some(keep.into_raw_fd())),
-    }));
+    session
+        .substitutions
+        .active
+        .push(Endpoint::new(keep.into_raw_fd()));
     crate::traps::note_action_children(std::iter::once(pid));
     session.substitutions.pending.push(pid);
     session.substitutions.last_poll = None;

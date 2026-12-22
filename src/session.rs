@@ -1342,6 +1342,7 @@ impl Session {
                     command.inherit_trap_aliases();
                 }
                 self.traps.after_fork(self.errtrace, self.functrace);
+                crate::execute::fd::discard_pipe_backups(self);
                 self.substitutions.after_fork();
                 child(self);
                 Ok(0)

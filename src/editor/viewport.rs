@@ -144,64 +144,74 @@ impl Screen {
     }
     pub(super) fn window_frame(&mut self, prompt: &str, text: &str, cursor: usize, hint: &str) {
         self.windowed = true;
-        self.output.clear();
-        let mut pos = self.prompt.draw(prompt, self.width, &mut self.output);
-        let width = self.width;
-        let rows = self.height.saturating_sub(pos.row + 3).clamp(1, 16);
-        // Reserve one cell for each truncation mark on a single-row viewport.
-        // A full prompt would leave no place for the caret or its draft.
-        if pos.row >= self.height || pos.col + 2 >= width * rows {
+        // Wide graphemes can leave a cell unused at each wrap. Only
+        // retry if the actual frame would scroll its first row away.
+        let mut limit = usize::MAX;
+        let (pos, caret) = loop {
             self.output.clear();
-            pos = Position::default();
-        }
-        let available = width * rows - pos.col;
-        let marks = available >= 4;
-        let budget = available - if marks { 2 } else { 0 };
-        let mut start = self.view.start.min(text.len());
-        while !text.is_char_boundary(start) {
-            start -= 1;
-        }
-        let (span, mut spare) = extent(&text[start..], budget, width, false);
-        let mut end = start + span;
-        if (cursor <= start && start != 0) || cursor > end || cursor == end && end < text.len() {
-            let before = if cursor == text.len() {
-                budget - budget / 4
-            } else {
-                budget / 2
-            };
-            // Bindings expose character offsets, including positions inside a
-            // grapheme. Measure both halves from the same caret used for drawing.
-            let (prefix, unused) = extent(&text[..cursor], before, width, true);
-            start = cursor - prefix;
-            let (span, left) = extent(&text[cursor..], budget - before + unused, width, false);
-            end = cursor + span;
-            spare = left;
-        }
-        self.view.start = start;
-        if marks && start != 0 {
-            draw_text("…", width, &mut self.output, &mut pos);
-        }
-        self.syntax
-            .draw(text, start..cursor, width, &mut self.output, &mut pos);
-        let caret = pos;
-        self.syntax
-            .draw(text, cursor..end, width, &mut self.output, &mut pos);
-        self.had_hint = false;
-        if end < text.len() {
-            if marks {
+            let mut pos = self.prompt.draw(prompt, self.width, &mut self.output);
+            let width = self.width;
+            let rows = self.height.saturating_sub(pos.row + 3).clamp(1, 16);
+            // Reserve one cell for each truncation mark on a single-row viewport.
+            // A full prompt would leave no place for the caret or its draft.
+            if pos.row >= self.height || pos.col + 2 >= width * rows {
+                self.output.clear();
+                pos = Position::default();
+            }
+            let available = width * rows - pos.col;
+            let marks = available >= 4;
+            let budget = (available - if marks { 2 } else { 0 }).min(limit);
+            let mut start = self.view.start.min(text.len());
+            while !text.is_char_boundary(start) {
+                start -= 1;
+            }
+            let (span, mut spare) = extent(&text[start..], budget, width, false);
+            let mut end = start + span;
+            if (cursor <= start && start != 0) || cursor > end || cursor == end && end < text.len()
+            {
+                let before = if cursor == text.len() {
+                    budget - budget / 4
+                } else {
+                    budget / 2
+                };
+                // Bindings expose character offsets, including positions inside a
+                // grapheme. Measure both halves from the same caret used for drawing.
+                let (prefix, unused) = extent(&text[..cursor], before, width, true);
+                start = cursor - prefix;
+                let (span, left) = extent(&text[cursor..], budget - before + unused, width, false);
+                end = cursor + span;
+                spare = left;
+            }
+            if marks && start != 0 {
                 draw_text("…", width, &mut self.output, &mut pos);
             }
-        } else if !hint.is_empty() {
-            let n = extent(hint, spare, width, false).0;
-            self.had_hint = n == hint.len();
-            self.output.push_str("\x1b[2m");
-            draw_text(&hint[..n], width, &mut self.output, &mut pos);
-            if marks && n < hint.len() {
-                draw_text("…", width, &mut self.output, &mut pos);
+            self.syntax
+                .draw(text, start..cursor, width, &mut self.output, &mut pos);
+            let caret = pos;
+            self.syntax
+                .draw(text, cursor..end, width, &mut self.output, &mut pos);
+            self.had_hint = false;
+            if end < text.len() {
+                if marks {
+                    draw_text("…", width, &mut self.output, &mut pos);
+                }
+            } else if !hint.is_empty() {
+                let n = extent(hint, spare, width, false).0;
+                self.had_hint = n == hint.len();
+                self.output.push_str("\x1b[2m");
+                draw_text(&hint[..n], width, &mut self.output, &mut pos);
+                if marks && n < hint.len() {
+                    draw_text("…", width, &mut self.output, &mut pos);
+                }
+                self.output.push_str("\x1b[0m");
             }
-            self.output.push_str("\x1b[0m");
-        }
-        if self.output == self.view.image {
+            if pos.row < self.height || budget == 0 {
+                self.view.start = start;
+                break (pos, caret);
+            }
+            limit = budget.saturating_sub(rows.max(budget / 4));
+        };
+        if !self.view.image.is_empty() && self.output == self.view.image {
             self.output.clear();
             move_to(
                 &mut self.output,
@@ -291,6 +301,32 @@ mod tests {
             screen.window_frame("", draft, draft.len(), "");
             assert_eq!(screen.view.image, "?");
         }
+    }
+
+    #[test]
+    fn wide_wrapping_keeps_the_caret_on_screen() {
+        for width in 3..=12 {
+            for glyph in ["雪", "😀", "x雪", "🧑‍💻"] {
+                let mut screen = Screen::new(Some((19, width)));
+                let text = format!("始{}", glyph.repeat(150));
+                for cursor in [text.len(), 0, 3, text.len() - glyph.len()] {
+                    screen.window_frame("> ", &text, cursor, "");
+                    assert!(screen.end_row < screen.height, "{width} {glyph} {cursor}");
+                    if cursor == 0 {
+                        assert!(screen.view.image.contains('始'));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_window_erases_the_previous_frame() {
+        let mut screen = Screen::new(Some((1, 4)));
+        screen.frame("> ", ":", 1, "");
+        screen.window_frame("> ", ":\n", 2, "");
+        assert!(screen.output.contains("\x1b[J"));
+        assert_eq!(screen.end_row, 0);
     }
 
     #[test]

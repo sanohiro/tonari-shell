@@ -7,26 +7,28 @@ pub(super) struct Recall {
     cursor: usize,
     filter: Option<Matches>,
     // Recalled rows with changes, until the line is accepted.
-    changed: Vec<(usize, String)>,
+    preview: bool,
+    changed: foldhash::HashMap<usize, String>,
 }
 
 #[derive(Default)]
 struct Matches {
     // Source indices, newest first. Inspect each skipped history row at most once.
     rows: Vec<usize>,
-    seen: foldhash::HashSet<String>,
+    // History stays stable until the prefix search ends. Keep row
+    // numbers instead of a second copy of every matching command.
+    seen: foldhash::HashMap<u64, usize>,
     position: usize,
     exhausted: bool,
 }
 
 // The text of a row with its changes.
 fn shown<'a>(
-    changed: &'a [(usize, String)],
+    changed: &'a foldhash::HashMap<usize, String>,
     lines: &'a [String],
     index: usize,
 ) -> Option<&'a String> {
-    let change = changed.iter().find(|(row, _)| *row == index);
-    change.map(|(_, text)| text).or_else(|| lines.get(index))
+    changed.get(&index).or_else(|| lines.get(index))
 }
 
 impl Recall {
@@ -37,23 +39,23 @@ impl Recall {
             draft: String::new(),
             cursor: 0,
             filter: None,
-            changed: Vec::new(),
+            preview: false,
+            changed: Default::default(),
         }
     }
 
     // Keep the changes to a row before its text is replaced.
     fn leave(&mut self, lines: &[String], text: &str) {
+        // Search displays the saved line. Leaving that preview unchanged
+        // must not undo an earlier edit made through ordinary recall.
+        let preview = std::mem::take(&mut self.preview);
         let Some(line) = lines.get(self.index) else {
             return;
         };
-        let known = self.changed.iter().position(|(row, _)| *row == self.index);
-        match (known, text != line) {
-            (Some(i), true) => text.clone_into(&mut self.changed[i].1),
-            (Some(i), false) => {
-                self.changed.swap_remove(i);
-            }
-            (None, true) => self.changed.push((self.index, text.to_owned())),
-            (None, false) => {}
+        if text != line {
+            text.clone_into(self.changed.entry(self.index).or_default());
+        } else if !preview && !self.changed.is_empty() {
+            self.changed.remove(&self.index);
         }
     }
 
@@ -82,8 +84,12 @@ impl Recall {
     pub(super) fn prepend_history(&mut self, end: usize) {
         // Only an unfiltered cursor can precede the initial import.
         self.index = end.saturating_sub(self.end - self.index);
-        for (row, _) in &mut self.changed {
-            *row = end.saturating_sub(self.end - *row);
+        if !self.changed.is_empty() {
+            self.changed = self
+                .changed
+                .drain()
+                .map(|(row, line)| (end.saturating_sub(self.end - row), line))
+                .collect();
         }
         self.end = end;
     }
@@ -121,6 +127,7 @@ impl Recall {
         }
         self.end = end;
         self.index = index;
+        self.preview = true;
         self.filter = None;
     }
 
@@ -186,6 +193,7 @@ impl Recall {
         if self.end != end {
             self.end = end;
             self.index = end;
+            self.preview = false;
             self.filter = None;
             self.changed.clear();
         }
@@ -220,8 +228,21 @@ impl Recall {
                                         shown(changed, lines, last) != Some(line)
                                     })
                                 } else {
-                                    !matches.seen.contains(line)
-                                        && matches.seen.insert(line.clone())
+                                    use std::hash::BuildHasher;
+                                    let hash = matches.seen.hasher().hash_one(line);
+                                    match matches.seen.entry(hash) {
+                                        std::collections::hash_map::Entry::Vacant(entry) => {
+                                            entry.insert(i);
+                                            true
+                                        }
+                                        std::collections::hash_map::Entry::Occupied(entry) => {
+                                            // A hash collision must not hide a distinct row.
+                                            shown(changed, lines, *entry.get()) != Some(line)
+                                                && !matches.rows.iter().any(|&row| {
+                                                    shown(changed, lines, row) == Some(line)
+                                                })
+                                        }
+                                    }
                                 }
                             {
                                 matches.rows.push(i);

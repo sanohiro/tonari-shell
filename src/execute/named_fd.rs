@@ -122,8 +122,9 @@ impl Scope {
                 && (name.is_none() || close)
                 && !self.restore.iter().any(|(n, _)| *n == r.fd)
             {
-                self.restore
-                    .push((r.fd, SavedFd::capture(&action, actions)?));
+                let mut original = SavedFd::capture_redirect(session, &action, actions)?;
+                original.suspend_pipe(session, r.fd);
+                self.restore.push((r.fd, original));
             }
             match apply_protected(actions, libc::PIPE_BUF, session, status) {
                 Ok(()) => {}
@@ -175,11 +176,14 @@ impl Scope {
 
     fn finish(self, session: &mut Session, committed: bool) -> io::Result<()> {
         if committed {
+            for (fd, original) in self.restore {
+                original.commit(fd);
+            }
             for (fd, closed) in self.changed {
                 fd_replaced(session, fd, closed);
             }
         } else {
-            SavedFd::restore_all(self.restore.into_iter().rev())?;
+            SavedFd::restore_all(session, self.restore.into_iter().rev())?;
         }
         Ok(())
     }

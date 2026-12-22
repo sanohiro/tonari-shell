@@ -1806,6 +1806,105 @@ done""", 0, b"1\n2\n3\nf4\nf5\n")
                 p = self.command(sh, src + ' & pid=$!; wait "$pid"; read id <out; [[ $pid = "$id" ]]')
                 self.assertEqual((p.returncode, p.stderr), (0, b""))
 
+    def test_temporary_pipe_redirect_waits_for_eof(self):
+        for sh in self.shells_for(5):
+            for close in ('exec {r}>&-', 'eval "exec $r>&-"'):
+                with self.subTest(sh=sh, close=close):
+                    source = ('f(){ ' + close + '; }; g(){ r=${1##*/}; eval "f $r>out"; }; '
+                              'g >(cat); wait "$!"; echo done')
+                    result = self.command(sh, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"done\n", b""))
+
+    def test_temporary_pipe_redirect_survives_coproc_exit(self):
+        # Bash 5.3 closes the redirected file, then restores a stale pipe.
+        for end in ('r', 'w'):
+            for extra in ('', '{temp}>scratch '):
+                with self.subTest(end=end, extra=extra):
+                    source = ('f(){ echo done >&$dup; wait "$p"; echo hello >&$dest; }; '
+                              'coproc C { read line; }; w=${C[1]}; r=${C[0]}; p=$C_PID; '
+                              'exec {dup}>&$w; dest=$' + end + '; eval "f ' + extra + '$dest>out"; '
+                              'test -e /dev/fd/$dest && echo leaked; cat out')
+                    result = self.command(TONARI, source)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"hello\n", b""))
+
+    def test_temporary_pipe_redirect_failed_reservation_retires_owner(self):
+        # Bash 5.3 also closes the new process substitution when X exits.
+        for command in (":", "exec"):
+            with self.subTest(command=command):
+                source = ('coproc X { read a; }; n=${X[0]}; w=${X[1]}; limit=$(ulimit -Sn); '
+                          'ulimit -Sn 3; eval "' + command + ' $n<&-"; rc=$?; ulimit -Sn "$limit"; '
+                          'f(){ echo go >&$w; wait "$X_PID"; cat "$1"; }; '
+                          '((rc != 0)) && f <(echo fresh)')
+                result = self.command(TONARI, source)
+                self.assertEqual((result.returncode, result.stdout), (0, b"fresh\n"))
+                self.assertTrue(result.stderr)
+
+        # Also cover the inverse lifetime, with the substitution leaving scope first.
+        source = ('limit=$(ulimit -Sn); f(){ n=${1##*/}; ulimit -Sn 3; eval ": $n<&-"; '
+                  'ulimit -Sn "$limit"; coproc X { echo fresh; read a; }; }; f <(echo old); '
+                  'read -r y <&"${X[0]}"; echo "$?:$y"; echo go >&"${X[1]}"; wait')
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout), (0, b"0:fresh\n"))
+
+    def test_temporary_pipe_redirect_reused_by_another_coprocess(self):
+        source = ('coproc P { cat; }; w=${P[1]}; r=${P[0]}; '
+                  '{ exec {r}<&-; coproc Q { cat; }; } {r}<&-; '
+                  'eval "exec $r>/dev/null"; q=${Q[1]}; exec {q}>&-; wait "$Q_PID"; '
+                  'echo test >&$r; echo $?; exec {w}>&-; wait')
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"0\n", b""))
+
+    @unittest.skipUnless(sys.platform == "linux", "uses /proc/self/fd")
+    def test_temporary_pipe_redirect_restores_close_on_exec(self):
+        for sh in self.shells_for(5):
+            source = ('coproc P { cat; }; w=${P[1]}; : {w}>&-; '
+                      '/usr/bin/test -e /proc/self/fd/$w && echo inherited; exec {w}>&-; wait')
+            result = self.command(sh, source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+    def test_temporary_pipe_redirect_child_releases_backup(self):
+        # The background shell waits for us. A copy of the hidden writer
+        # in that child would prevent cat from signaling EOF until timeout.
+        source = ('coproc P { cat; echo done; }; w=${P[1]}; r=${P[0]}; '
+                  '{ { while [[ ! -e stop ]]; do sleep .02; done; } & } {w}>&-; '
+                  'exec {w}>&-; read -t 1 -u "$r" x; echo "$?:$x"; : >stop; wait')
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"0:done\n", b""))
+
+    def test_anchored_question_replacements(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for sh in self.shells_for(5):
+            s = 'v=é; printf "<%s>" "${v/#??/X}" "${v/%??/X}" "${v//??/X}" "${v##??}"; '
+            s += 'v=日x🌱; printf "<%s>" "${v/#?x/Y}" "${v/%x?/Z}" "${v/%?x/N}"'
+            result = self.command(sh, s)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, "<é><é><é><é><Y🌱><日Z><日x🌱>".encode(), b""))
+            result = self.command(sh, 'v=éa; echo "${v/#??[a]/X}" "${v/%??[a]/X}"; '
+                                      'case é in ??*) echo wrong;; *) echo ok;; esac; '
+                                      'case 日 in [!é][!é][!é]) echo wrong;; *) echo ok;; esac')
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, "éa éa\nok\nok\n".encode(), b""))
+            # A final unpaired backslash is literal after a question mark.
+            source = ('v=$1; shift; for p; do [[ $v == $p ]]; echo "$?"; '
+                      'case "$v" in $p) echo matched;; *) echo no;; esac; '
+                      'printf "<%s>\\n" "${v##$p}" "${v%%$p}"; done')
+            result = self.command(sh, source, "shell", "é\\", "?\\", "??\\", "??\\\\")
+            expected = "0\nmatched\n<>\n<>\n" + "1\nno\n<é\\>\n<é\\>\n" * 2
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, expected.encode(), b""))
+        v = "a" + "日" * 8192 + "x"
+        result = self.command(TONARI, 'p=$2; echo "${1/%$p/Y}"', 'shell', v, '?' * 8191 + 'a')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, (v + "\n").encode(), b""))
+
+    def test_history_prefix_duplicate_rows(self):
+        self.env["INPUTRC"] = "/dev/null"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, "history -s v=東京A; history -s v=東京B; history -s v=東京A; echo rea''dy\r".encode())
+        self.read_until(fd, b"ready\r\n")
+        os.write(fd, "v=東京\x1b[A\x1b[A\x1b[A\r".encode())
+        os.write(fd, b'printf "<%s>\\n" "$v"\r')
+        self.read_until(fd, "<東京B>\r\n".encode())
+
     def test_substitutions_inherit_live_coprocess_endpoints(self):
         for sh in self.shells_for(5):
             for route in ['v=$(f); echo "$v"', '/bin/cat <(f)']:
@@ -15136,6 +15235,7 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.env.update(HISTFILE=str(saved), HISTSIZE="100")
         for shell in self.shells_for(5):
             for key, expected in ((b"\x10", b"oldest"), (b"\x1b[A", b"oldest"),
+                                  (b"\x05\x0e", b"newest"), (b"\x01\x10", b"oldest"),
                                   (b"\x0e", b"newest"), (b"\x1b[B", b"newest")):
                 with self.subTest(shell=shell, key=key):
                     saved.write_text("echo oldest >result\necho middle >result\necho newest >result\n")
@@ -15151,6 +15251,26 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         os.write(fd, b"\x12middle\x12\x10\r")
         self.read_until(fd, b"\x1b[?2004h")
         self.assertEqual((self.cwd / "result").read_bytes(), b"oldest\n")
+
+    def test_leaving_search_preview_preserves_recalled_edits(self):
+        for edit, expected in ((b"", b"newerX"), (b"Y", b"newerY")):
+            fd = self.terminal_session(editing=True)
+            os.write(fd, b"history -c; history -s 'echo older'; history -s 'echo newer'\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"\x10X\x0e\x12newer\x05" + edit + b"\x10\x10\x0e\r")
+            self.read_until(fd, expected + b"\r\n")
+
+    def test_motion_after_search_redraws_normal_prompt(self):
+        for query in (b"older", b"ZZZ"):
+            fd = self.terminal_session(editing=True)
+            os.write(fd, b"history -s 'echo older'\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"echo draft\x12" + query)
+            self.read_until(fd, query)
+            os.write(fd, b"\x05")
+            self.read_until(fd, PROMPT)
+            os.write(fd, b"a\r")
+            self.read_until(fd, b"oldera\r\n" if query == b"older" else b"drafta\r\n")
 
     def test_reverse_search_navigation_restores_draft_cursor(self):
         saved = self.cwd / "saved"

@@ -1,5 +1,85 @@
 # Startup and execution / 起動と実行性能
 
+<a id="runtime-audit-1222"></a>
+## 2026-12-22 · Recall, input and expansion / 履歴・入力・展開
+
+Linux x86-64 WSL2, GNU release from `cargo build --release --locked`,
+`6133bee` (3,997,584 B) and `cdbe83f` (4,015,184 B), Bash 5.3.20.
+Use absolute paths for OLD, NEW and BASH53. Seven rotating runs per case.
+Cells show median [min, max] ms. Prefix recall uses Tonari's default Up
+binding in a fresh 24×80 PTY. Load rows with 1,000 trailing ASCII letters,
+recall the first match and time the remaining arrows through the visible
+oldest command. Verify execution. RSS is the median change in Linux
+VmRSS during that interval. Bash Up has different semantics.
+
+Linux x86-64 WSL2、上記 GNU リリース2版と Bash 5.3.20。各実行ファイルは
+絶対パスで指定し、順番を変えて7回測定。表はミリ秒の中央値 [最小, 最大]。
+24行80列の新規端末で末尾に英字1,000文字を持つ行を読み、前方一致の1件目
+から最古の行の表示までを測り、実行結果も確認。RSS はその区間の増分の中央値。
+Bash の標準の上矢印は動作が異なる。
+
+```sh
+export LC_ALL=C.UTF-8
+python3 tools/bench_runtime_audit.py "$OLD" "$NEW" "$BASH53"
+python3 tools/bench_editing.py --size 256 --runs 31 --case append --case 'IME at head' "$OLD" "$NEW" "$BASH53"
+python3 tools/bench_editing.py --size 256 --runs 101 --case append --case 'IME at head' "$NEW" "$OLD" "$BASH53"
+```
+
+| Work / 操作 | Old / 旧 | New / 新 | Bash or RSS change / Bash または RSS 増分 |
+|---|---:|---:|---:|
+| Up 500 | 19.27 [18.85, 19.58] | 17.96 [17.52, 18.47] | 472 → 0 KiB |
+| Up 1000 | 38.78 [36.43, 39.76] | 36.84 [35.85, 37.48] | 980 → 36 KiB |
+| Up 2000 | 83.95 [83.18, 86.91] | 80.89 [77.34, 81.99] | 1708 → 104 KiB |
+| UTF-8 suffix miss ×4, N=512 | 8.00 [7.92, 8.32] | 1.02 [0.98, 1.16] | 1.32 [1.30, 1.58] |
+| N=1024 | 28.28 [27.49, 29.46] | 1.29 [1.13, 1.57] | 1.73 [1.49, 2.04] |
+| N=2048 | 99.39 [99.24, 100.03] | 1.32 [1.10, 1.55] | 1.97 [1.84, 2.20] |
+| UTF-8 prefix hit ×400, N=2048 | 23.64 [23.40, 24.09] | 2.75 [2.48, 2.93] | 305.06 [302.65, 307.05] |
+| ASCII prefix hit ×400, N=2048 | 1.79 [1.59, 2.10] | 1.59 [1.51, 1.85] | 23.20 [22.97, 23.36] |
+
+Keep the row index and boundary reuse. The first row-index version
+also improved 2,000 rows from 85.77 to 81.32 ms and 1,608 to 100 KiB.
+A concurrent build and test run gave 80–133 ms for the final version,
+so the table uses isolated runs. Replacement includes startup and result
+checks. Short misses still exceed two thirds of Bash time at some sizes.
+
+For append, the 31-run median/p95 moved from 0.122/0.157 to
+0.129/0.211 ms. Reversing order for 101 runs gave 0.117/0.147 to
+0.114/0.145 ms (Bash 0.123/0.167). IME insertion at the head moved
+from 0.135/0.176 to 0.130/0.159 and then 0.129/0.178 to 0.130/0.182
+(Bash 0.197/0.249). No consistent change in ordinary edit latency.
+
+行番号の保持と境界判定の再利用を採用した。行番号を使った初版でも2,000件で
+85.77 → 81.32 ms、1,608 → 100 KiB。ビルド・テスト並行時は最終版で
+80〜133 ms とばらついたため、表は単独測定。置換は起動と結果確認を含み、
+短い不一致では一部で Bash の 2/3 を超える。上記の追加入力と先頭への IME
+入力の中央値／95パーセンタイルは31回と逆順101回で増減が入れ替わり、
+通常の編集応答に一貫した変化は見られなかった。
+
+Run each snippet with `-c` in a scratch directory. Eleven rotating runs.
+The first checks ordinary process substitution, the second counts open
+descriptors after temporary redirection. Both involve 80 forks and miss
+the two-thirds time target. Medians in old/new/Bash order were
+16.31/16.54/22.78 ms and 15.54/14.93/18.15 ms. The old build
+retained one descriptor per iteration. At 4, 8 and 16 iterations the
+counts went from 8/12/20 to 4/4/4, matching Bash.
+
+各行を作業用ディレクトリで `-c` に渡し、交互に11回測定。通常のプロセス
+置換と一時リダイレクト後の記述子数を確認。各80回の fork を含み 2/3 には
+未達。上の中央値は旧版／新版／Bash の順。4・8・16回で記述子数は
+8・12・20 から Bash と同じ 4・4・4 になった。
+
+```sh
+for ((i=0;i<80;i++)); do read x < <(echo ok); done; wait; echo "$x"
+f(){ exec {r}>&-; }; g(){ r=${1##*/}; eval "f $r>out"; }; for ((i=0;i<80;i++)); do g <(:); done; wait; set -- /proc/$$/fd/*; echo $#
+```
+
+Shipping static PIE, `TONARI_AMD64_BASELINE=generic tools/build-release.sh`.
+File 3,028,632 → 3,030,840 B, .text 2,787,632 → 2,789,851 B.
+No shared dependencies. macOS and arm64 were unavailable.
+
+配布版 static PIE は同コマンドで実測。全体 +2,208 B、機械語 +2,219 B、
+共有依存なし。macOS と arm64 は未計測。
+
 <a id="paste-124"></a>
 ## 2026-12-22 · Paste boundary / 貼り付けの境界
 

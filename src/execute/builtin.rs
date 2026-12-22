@@ -1273,7 +1273,7 @@ fn run_redirected_builtin(
             {
                 continue;
             }
-            let original = match SavedFd::capture(action, actions) {
+            let original = match SavedFd::capture_redirect(session, action, actions) {
                 Ok(original) => original,
                 Err(error) => {
                     if let Some(outer) = preapplied {
@@ -1288,6 +1288,9 @@ fn run_redirected_builtin(
                 None => extra.push((fd, original)),
             }
         }
+    }
+    for (fd, original) in &mut extra {
+        original.suspend_pipe(session, *fd);
     }
     // Only a descriptor that the undo below reopens can carry the caller's
     // sink again. A body may have closed and reused that number.
@@ -1335,6 +1338,9 @@ fn run_redirected_builtin(
         session.stdin_redirected = old_input;
     }
     if applied && matches!(builtin, Builtin::Exec) && matches!(flow, Flow::Continue(0)) {
+        for (fd, original) in &extra {
+            original.commit(*fd);
+        }
         for action in cmd.redirects.iter().map(action) {
             if !action.same_fd() {
                 fd_replaced(session, action.destination(), action.closes_fd());
@@ -1343,6 +1349,7 @@ fn run_redirected_builtin(
         return Ok(flow);
     }
     if let Err(error) = SavedFd::restore_all(
+        session,
         saved
             .into_iter()
             .enumerate()
