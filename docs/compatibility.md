@@ -8,9 +8,10 @@ These cases now match Bash 5.3.20:
 - `TERM` and `HUP` end the shell during `$(…)`, an earlier pipeline stage
   and `. <(…)` without waiting for the child.
 - Ctrl-Z in a loop ends the loop with status 146 on macOS and 148 on
-  Linux (128 + `SIGTSTP`). Hooks, sourced files and traps do not print `[n] pid`.
+  Linux (128 + `SIGTSTP`). The stop signal still counts when the last pipeline stage has exited.
+  Hooks, sourced files and traps do not print `[n] pid`.
 - Jobs that are still stopped receive `TERM` and `CONT` at exit, after the
-  `EXIT` trap.
+  `EXIT` trap. Partially running pipelines and jobs resumed by the trap are spared.
 - `$name/` and `${name}/` complete with completion functions.
 - Changes to a recalled history line survive moving to another line and
   back. Bash also keeps them in the list for later prompts. Tonari drops
@@ -31,9 +32,11 @@ for directory names that require quotes.
 - `$(…)`、パイプラインの前段、`. <(…)` の実行中に `TERM` や `HUP` を受けると、
   子を待たずに終了する。
 - ループ中の Ctrl-Z は、macOS では状態 146、Linux では 148
-  （128 + `SIGTSTP`）でループを終える。フック、読み込んだファイル、
+  （128 + `SIGTSTP`）でループを終える。パイプライン末尾の終了後も停止シグナルで判定する。
+  フック、読み込んだファイル、
   トラップでは `[n] pid` を表示しない。
 - 終了時、`EXIT` トラップの後に、停止中のジョブへ `TERM` と `CONT` を送る。
+  一部が実行中のパイプラインとトラップで再開したジョブは対象外とする。
 - `$name/` と `${name}/` も補完関数で補完できる。
 - 呼び出した履歴の行を変更し、別の行へ移って戻っても変更が残る。Bash は後の
   プロンプトの履歴にも変更を残すが、Tonari は履歴をセッション間で共有するため、

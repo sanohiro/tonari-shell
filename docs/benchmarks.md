@@ -1,5 +1,25 @@
 # Startup and execution / 起動と実行性能
 
+<a id="job-stop-20261222"></a>
+## 2026-12-22 · Stopped pipeline / パイプラインの停止
+
+Linux x86-64, `cargo build --release --locked`, local GNU build
+3,980,728 B (258c15ae was 3,980,536 B). Alternate 21 fresh PTYs per
+shell with `TERM=dumb PS1='P> '` and `--norc --noediting -i`. Send the
+`sleep 4 | true` loop from `test_loop_uses_stopped_pipeline_member_signal`,
+wait 50 ms, time Ctrl-Z through the next prompt, require `rc=148` and
+no inner echo, then `kill -9 %1`. The original failed the output check.
+
+Linux x86-64、上記のローカル GNU ビルド。各シェルを交互に新しい PTY で
+21 回ずつ起動し、上記のループ送信から 50 ms 後に Ctrl-Z を入力して次の
+プロンプトまでを測定。`inner` が出ず `rc=148` になることを確認し、停止した
+ジョブを終了した。修正前は出力の確認に失敗した。
+
+| µs | Min / 最小 | Median / 中央値 | Max / 最大 |
+|---|---:|---:|---:|
+| Bash 5.2.37 | 227 | 257 | 300 |
+| Tonari | 313 | 431 | 561 |
+
 <a id="audit-20261222"></a>
 ## 2026-12-22 · After the 1.0.0 audit / 1.0.0 監査後
 

@@ -868,7 +868,13 @@ impl Jobs {
     }
     fn note_suspended(&mut self, job: &Job) {
         let ctrl_z = signal_status(libc::SIGTSTP);
-        if self.terminal().is_some_and(|t| t.interactive) && job.status() == ctrl_z {
+        // A later stage may have exited normally, even with status 128 + SIGTSTP.
+        if self.terminal().is_some_and(|t| t.interactive)
+            && job
+                .children
+                .iter()
+                .any(|p| p.state == State::Stopped(ctrl_z))
+        {
             self.foreground_interrupted = true;
             self.foreground_suspended = true;
         }
@@ -1072,8 +1078,14 @@ impl Jobs {
     }
 
     // Bash ends jobs that are still stopped when an interactive shell exits.
-    pub(crate) fn end_stopped(&self) {
-        for job in self.table.iter().filter(|job| job.stopped()) {
+    pub(crate) fn end_stopped(&mut self) {
+        // An EXIT trap may have sent SIGCONT before SIGCHLD was delivered.
+        self.poll();
+        for job in self
+            .table
+            .iter()
+            .filter(|job| !job.active() && job.stopped())
+        {
             if let Some(group) = job.group {
                 unsafe {
                     libc::kill(-group, libc::SIGTERM);

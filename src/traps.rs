@@ -1682,7 +1682,7 @@ pub(crate) fn finish_shell(session: &mut Session, code: u8, save_history: bool) 
     {
         session.jobs.hangup();
     }
-    let end_stopped = |session: &Session, signal: i32| {
+    let end_stopped = |session: &mut Session, signal: i32| {
         if session.interactive && signal == 0 && TERMINATING.load(Relaxed) == 0 {
             session.jobs.end_stopped();
         }

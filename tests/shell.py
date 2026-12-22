@@ -382,6 +382,44 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
         ):
             self.compare(f"{setup}compgen {command}", 0 if stdout else 1, stdout.encode())
 
+    def test_exit_only_terminates_fully_stopped_jobs(self):
+        # Ignore the orphaned group's HUP so that TERM is observable on its own.
+        for shell in self.shells_for(5):
+            for mode in ("partial", "continued", "stopped"):
+                with self.subTest(shell=shell, mode=mode):
+                    fd = self.terminal_session(shell=shell)
+                    partial = mode == "partial"
+                    first = "sh -c 'trap \"\" HUP; kill -STOP $$' | " if partial else ""
+                    stop = "" if partial else "kill -STOP $$; "
+                    command = (first + """sh -c 'trap "" HUP; trap "echo terminated; exit" TERM; """
+                               + stop + "sleep .6; echo survived' &")
+                    os.write(fd, command.encode() + b"\r")
+                    self.read_until(fd, PROMPT)
+                    time.sleep(.15)
+                    resume = b"trap 'kill -CONT %1' EXIT; " if mode == "continued" else b""
+                    os.write(fd, b"jobs -l; " + resume + b"exit; exit\r")
+                    shown = self.read_until(fd, None)
+                    expected = b"terminated" if mode == "stopped" else b"survived"
+                    self.assertIn(b"\n" + expected + b"\r\n", shown)
+
+    def test_loop_uses_stopped_pipeline_member_signal(self):
+        status = str(128 + signal.SIGTSTP).encode()
+        for shell in self.shells_for(5):
+            for ctrl_z in (True, False):
+                with self.subTest(shell=shell, ctrl_z=ctrl_z):
+                    fd = self.terminal_session(shell=shell)
+                    pipeline = (b"sleep 4 | true" if ctrl_z else
+                                b"sh -c 'kill -STOP $$' | sh -c 'exit " + status + b"'")
+                    os.write(fd, b"for i in 1; do " + pipeline + b"; echo inner; done; echo rc=$?\r")
+                    if ctrl_z:
+                        time.sleep(.3)
+                        os.write(fd, b"\x1a")
+                    shown = self.read_until(fd, PROMPT)
+                    os.write(fd, b"kill -9 %1\r")
+                    self.read_until(fd, PROMPT)
+                    self.assertEqual(b"\ninner\r\n" in shown, not ctrl_z, shown)
+                    self.assertIn(b"\nrc=" + (status if ctrl_z else b"0") + b"\r\n", shown)
+
     def test_exit_trap_can_resume_a_stopped_job(self):
         for shell in self.shells_for(5):
             with self.subTest(shell=shell):

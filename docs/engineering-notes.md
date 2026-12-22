@@ -92,6 +92,85 @@ Tab でシェルが終了した。どんな比較結果でも動くマージに�
 並び順と件数は複数試す。20 個と 31 個で速かったソートが、3 個、11 個、21 個では
 遅かった。
 
+## 2026-12-22 · Ctrl-Z after a pipeline tail exits / パイプライン末尾の終了後の Ctrl-Z
+
+On Linux x86-64 in a PTY, run the following in interactive Bash 5.2.37
+and PR #131 at `258c15ae` (`/tmp/tonari131/target/release/tonari`,
+1.0.0, `BASH_VERSION=5.2.0(1)-tonari`). Press Ctrl-Z after `true` exits
+while `sleep` is running, then clean up with `kill -9 %1`.
+
+```sh
+for i in 1; do sleep 4 | true; echo inner; done; echo rc=$?
+```
+
+Both reported a stopped job. Bash printed only `rc=148` after the notice.
+Tonari ran the remaining loop body and printed `inner` and `rc=0`.
+Removing `| true` gave `rc=148` in both. In `Jobs::note_suspended`,
+`Job::status()` returns the completed last stage's zero before reaching
+the stopped stage. Loop control needs the stop signal independently of
+the pipeline exit status.
+
+Linux x86-64 の PTY で上記の Bash と Tonari を対話起動し、`true` 終了後、
+`sleep` の実行中に Ctrl-Z を押した。確認後に `kill -9 %1` で片付ける。
+両方とも停止を表示したが、Bash はその後に `rc=148` だけを出し、Tonari は
+ループの残りを実行して `inner` と `rc=0` を出した。`| true` を除くと両方とも
+`rc=148` になった。`Jobs::note_suspended` が使う `Job::status()` は停止した
+段に達する前に末尾の終了値 0 を返す。ループの中断判定にはパイプラインの
+終了値とは別に停止シグナルが必要になる。
+
+The converse also reproduces. Replace `sleep 4 | true` with
+`sh -c 'kill -STOP $$' | sh -c 'exit 148'` and press no keys after Enter.
+Only the PR breaks the loop. A numeric exit status cannot identify Ctrl-Z.
+
+逆に `sleep 4 | true` を `sh -c 'kill -STOP $$' | sh -c 'exit 148'` に替え、
+Enter 後はキーを押さないと、PR 版だけがループを抜けた。数値だけでは
+Ctrl-Z を判定できない。
+
+### Running jobs at exit / 終了時の実行中ジョブ
+
+In separate fresh PTYs on the same system, enter the first line of each
+pair, wait 250 ms and enter the second. Keep the PTY open to read the result.
+
+同じ環境で各組を別の新しい PTY で試す。1 行目の実行から 250 ms 後に
+2 行目を入力し、出力が届くまで PTY を開いておく。
+
+```sh
+sh -c 'trap "" HUP; kill -STOP $$; sleep .3' | sh -c 'trap "" HUP; trap "echo got-term >&2; exit" TERM; sleep .7; echo survived >&2' &
+jobs -l; exit; exit
+```
+
+```sh
+sh -c 'trap "" HUP; trap "echo got-term >&2; exit" TERM; kill -STOP $$; sleep .3; echo survived >&2' &
+jobs -l; trap 'kill -CONT %1' EXIT; exit; exit
+```
+
+Bash and the local main build printed `survived` in both cases. PR #131
+printed `got-term` twice across the two runs. `Jobs::end_stopped` signals
+the whole group if any member is stopped, even when another is running.
+The second job resumes in the EXIT trap, but the kill builtin leaves the
+recorded stop in place. Cleanup needs the current state of the whole job
+so that running work can finish.
+
+両例とも Bash と手元の main 版は `survived`、PR 版は `got-term` を出した。
+`Jobs::end_stopped` は一部のプロセスだけが停止していてもグループ全体へ
+TERM を送る。後者では EXIT トラップ内で再開しても kill 組み込みが停止記録を
+更新しない。実行中の処理を打ち切らないよう、終了処理にはジョブ全体の
+最新の状態が必要になる。
+
+**2026-12-22 follow-up.** Check each child's recorded stop signal in
+`note_suspended`. After the EXIT trap, poll without waiting for a SIGCHLD
+notification and require a stopped member and no running members before
+sending TERM and CONT. All four failures above now pass, as does the
+control where a fully stopped job must receive TERM. Run
+`python3 tests/shell.py target/release/tonari -k test_exit_only -k test_loop_uses_stopped`.
+See [PTY timings](benchmarks.md#job-stop-20261222).
+
+**2026-12-22 追記。** `note_suspended` で各子プロセスの停止シグナルを確認する。
+EXIT トラップ後は SIGCHLD の通知を待たずに状態を再取得し、停止中の子がいて
+実行中の子がいない場合だけ TERM と CONT を送る。上記の失敗 4 例と、
+停止したままのジョブが TERM を受ける対照例が上記コマンドで通った。
+[端末での計測](benchmarks.md#job-stop-20261222)も参照。
+
 ## 2026-12-21 · Linux preview memory and PTY boundaries / Linux のメモリ測定と端末出力の境界
 
 On WSL2, `tools/bench_shell_memory.py --picker 20000` could time out
