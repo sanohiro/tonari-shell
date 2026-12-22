@@ -1131,6 +1131,102 @@ echo after""")
         r = self.command(TONARI, 'false | true; ! { :; } <missing; echo "$? ${PIPESTATUS[*]}"')
         self.assertEqual(r.stdout, b"0 1\n")
 
+    def test_interrupted_paste_never_submits_its_tail(self):
+        for key in (b"\x03", b"\x1c"):
+            for split in (False, True):
+                for trap in (False, True):
+                    with self.subTest(key=key, split=split, trap=trap):
+                        fd = self.terminal_session(editing=True)
+                        if trap:
+                            os.write(fd, b"trap 'echo signal\"\"SEEN' INT QUIT\r")
+                            self.read_until(fd, b"\x1b[?2004h")
+                        opener = b"\x1b[200~echo prefix"
+                        if split:
+                            os.write(fd, opener)
+                            self.read_until(fd, b"prefix")
+                            opener = b""
+                        os.write(fd, opener + key + b"touch ran\r\x1b[20")
+                        self.read_until(fd, b"Paste canceled")
+                        time.sleep(.05)
+                        os.write(fd, b"1~")
+                        if trap:
+                            self.read_until(fd, b"signalSEEN\r\n")
+                        os.write(fd, b"echo new''LINE\r")
+                        self.read_until(fd, b"newLINE\r\n")
+                        self.assertFalse((self.cwd / "ran").exists())
+
+    def test_interrupted_paste_allows_second_cancel(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\x1b[200~echo prefix\x03touch ran\r")
+        self.read_until(fd, b"Paste canceled")
+        os.write(fd, b"\x03")
+        self.read_until(fd, PROMPT)
+        os.write(fd, b"echo new''LINE\r")
+        self.read_until(fd, b"newLINE\r\n")
+        self.assertFalse((self.cwd / "ran").exists())
+
+    def test_paste_signal_at_decoder_boundaries(self):
+        for split in (1, 2, 3, 4, 5):
+            with self.subTest(split=split):
+                fd = self.terminal_session(editing=True)
+                marker = b"\x1b[200~"
+                os.write(fd, marker[:split] + b"\x03")
+                if split == 3:
+                    time.sleep(.1)
+                os.write(fd, marker[split:] + b"touch ran\r\x1b[201~")
+                self.read_until(fd, b"Paste canceled")
+                os.write(fd, b"echo ok''NEXT\r")
+                self.read_until(fd, b"okNEXT\r\n")
+                self.assertFalse((self.cwd / "ran").exists())
+        for key in (b"\x03", b"\x1c"):
+            with self.subTest(key=key):
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"trap 'echo signal\"\"SEEN' INT QUIT\r")
+                self.read_until(fd, b"\x1b[?2004h")
+                os.write(fd, b"\x1b[200~\x03" + key + b"echo ok''NEXT\r")
+                self.read_until(fd, b"okNEXT\r\n")
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"\x1b[200~echo HI\x1b[201~\x03\recho ok''NEXT\r")
+        self.assertNotIn(b"\nHI\r\n", self.read_until(fd, b"okNEXT\r\n"))
+
+    def test_paste_interrupt_inside_terminator_delivers_one_trap(self):
+        for key, expected in ((b"\x03", b"intSEEN"), (b"\x1c", b"quitSEEN")):
+            fd = self.terminal_session(editing=True)
+            os.write(fd, b"trap 'echo int\"\"SEEN' INT; trap 'echo quit\"\"SEEN' QUIT\r")
+            self.read_until(fd, b"\x1b[?2004h")
+            os.write(fd, b"\x1b[200~echo bad\x1b[2" + key + b"01~echo ok''NEXT\r")
+            output = self.read_until(fd, b"okNEXT\r\n")
+            self.assertEqual(output.count(b"SEEN\r\n"), 1, output)
+            self.assertIn(expected, output)
+
+    def test_paste_cancel_before_trap_read(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"trap 'read v; echo caught=$v' INT\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"\x1b[200~abc\x03touch ran\r\x1b[201~DATA\n")
+        self.read_until(fd, b"caught=DATA\r\n")
+        self.assertFalse((self.cwd / "ran").exists())
+
+    def test_paste_interrupt_during_edited_read(self):
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"v=old; read -e -p 'typed'INPUT v; echo still''RUNNING\r")
+        self.read_until(fd, b"typedINPUT")
+        os.write(fd, b"\x1b[200~abc\x03touch ran\r\x1b[201~")
+        self.assertNotIn(b"stillRUNNING", self.read_until(fd, PROMPT))
+        os.write(fd, b'echo "status=$? value=$v"\r')
+        self.read_until(fd, b"status=130 value=old\r\n")
+        self.assertFalse((self.cwd / "ran").exists())
+
+    def test_canceled_paste_then_terminal_reader(self):
+        for command in (b"read -e v", b"read v", b"v=$(head -n1)"):
+            with self.subTest(command=command):
+                fd = self.terminal_session(editing=True)
+                os.write(fd, b"\x1b[200~a\x03touch ran\r\x1b[201~")
+                self.read_until(fd, b"Paste canceled")
+                os.write(fd, command + b"; echo got=$v\rDATA\n")
+                self.read_until(fd, b"got=DATA\r\n")
+                self.assertFalse((self.cwd / "ran").exists())
+
     def test_pasted_exit_130_and_interrupt(self):
         for shell in (BASH, TONARI):
             fd = self.terminal_session(editing=True, shell=shell)

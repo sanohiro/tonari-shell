@@ -1,5 +1,26 @@
 # Engineering notes / 開発知見
 
+## 2026-12-22 · Interrupted bracketed paste (#124) / 貼り付けの中断
+
+The tty can flush the opening marker on VINTR or VQUIT before the editor
+sees it. While editing with bracketed paste, save the signal characters
+and read them in order with ISIG off. Restore signal handling for callbacks,
+nested reads and terminal handoff. A physical interrupt within a packet
+discards through its terminator before dispatching the trap once.
+A second interrupt abandons the wait if the sender has stopped.
+Do not consume a byte beyond the marker. Otherwise a trapped interrupt
+immediately after the paste can have different effects depending on the
+packet length. Run `python3 tests/shell.py target/release/tonari -k paste`.
+See [measurements](benchmarks.md#paste-124).
+
+端末が VINTR や VQUIT を受けると、エディタが読む前に開始マーカーが
+消える場合がある。貼り付け対応の編集中はシグナル文字を保存し、ISIG を
+外して順に読む。コールバック、入れ子の読み取り、端末の引き渡しでは元に戻す。
+中断した貼り付けは終端まで捨ててからトラップを一度実行する。送信が止まった
+場合は再度の中断で待機を解く。終端の次の1バイトまで読むと、貼り付けの
+長さによって直後のトラップの作用が変わる。上記のテストと
+[計測結果](benchmarks.md#paste-124)を参照。
+
 ## 2026-12-22 · Audit after 1.0.0 / 1.0.0 後の監査
 
 Compare with v1.0.0 (`8d8ab9c8`), the first build to contain none of

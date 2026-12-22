@@ -250,6 +250,13 @@ pub(super) fn interactive_loop(
                     continue;
                 }
                 Ok(editor::Input::End) => Ok(Some(false)),
+                Ok(editor::Input::PasteCanceled(signal)) => {
+                    // The editor already delivered this signal to the handler.
+                    source.clear();
+                    paste_offset = paste.len();
+                    status = traps::signal_status(signal);
+                    continue;
+                }
                 Ok(editor::Input::Cancel) => Ok(None),
                 Err(error) => Err(error),
             }

@@ -35,6 +35,7 @@ pub enum Input {
     Line(String),
     End,
     Cancel,
+    PasteCanceled(i32),
     Directory(io::Result<()>),
     Control(crate::Flow),
 }
@@ -1101,6 +1102,17 @@ fn read_interrupted(
     prompts: (&str, LineView<'_>),
 ) -> io::Result<Option<Input>> {
     let (prompt, line) = prompts;
+    if let Some(signal) = keys.canceled_paste
+        && keys.discard_end.is_none()
+    {
+        if session.traps.terminal_pending()
+            && let Some(outcome) = read_trap(term, session, status, screen, recall)?
+        {
+            return Ok(Some(outcome));
+        }
+        screen.cancel(prompt, line.text)?;
+        return Ok(Some(Input::PasteCanceled(signal)));
+    }
     if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
         screen.resize();
     } else if session.traps.terminal_pending() {

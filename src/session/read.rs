@@ -576,6 +576,9 @@ pub(super) fn run(
             Ok(crate::editor::Input::Line(text)) => edited = Some(text.into_bytes().into_iter()),
             Ok(crate::editor::Input::Directory(_)) => unreachable!(),
             Ok(crate::editor::Input::End) => edited = Some(Vec::new().into_iter()),
+            Ok(crate::editor::Input::PasteCanceled(signal)) => {
+                return Flow::Unwind(crate::traps::signal_status(signal));
+            }
             Ok(crate::editor::Input::Cancel) => {
                 return Flow::Unwind(crate::traps::signal_status(libc::SIGINT));
             }

@@ -30,7 +30,38 @@ fn watch_resize() {
     }
 }
 
+thread_local! {
+    // Only bytes read from the terminal are signal characters. Macros and
+    // decoder retries already belong to the editor.
+    pub(super) static SIGNAL_KEYS: std::cell::Cell<Option<(u8, u8)>> = const { std::cell::Cell::new(None) };
+}
+
+fn key_signal(key: u8) -> Option<i32> {
+    let (intr, quit) = SIGNAL_KEYS.get()?;
+    if key == libc::_POSIX_VDISABLE {
+        None
+    } else if key == intr {
+        Some(libc::SIGINT)
+    } else if key == quit {
+        Some(libc::SIGQUIT)
+    } else {
+        None
+    }
+}
+
+pub(super) fn signal_key(key: u8) -> bool {
+    if let Some(signal) = key_signal(key) {
+        unsafe {
+            crate::sys::raise(signal);
+        }
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) struct Terminal {
+    _keys: crate::ScopedCell<Option<(u8, u8)>>,
     original: libc::termios,
     bracketed_paste: bool,
     _signals: Option<crate::traps::TerminalSignals>,
@@ -59,6 +90,14 @@ impl Terminal {
         let mut new = old;
         new.c_lflag &= !(libc::ICANON | libc::ECHO | libc::IEXTEN);
         new.c_iflag &= !(libc::IXON | libc::ICRNL);
+        // ISIG flushes a queued paste opener before we can observe it.
+        // Keep the original order until the editor hands off the terminal.
+        let keys = if bracketed && old.c_lflag & libc::ISIG != 0 {
+            new.c_lflag &= !libc::ISIG;
+            Some((old.c_cc[libc::VINTR], old.c_cc[libc::VQUIT]))
+        } else {
+            None
+        };
         new.c_cc[libc::VSUSP] = libc::_POSIX_VDISABLE as _;
         new.c_cc[libc::VMIN] = 0;
         new.c_cc[libc::VTIME] = 0;
@@ -72,6 +111,7 @@ impl Terminal {
             return Err(io::Error::last_os_error());
         }
         let term = Self {
+            _keys: crate::ScopedCell::enter(&SIGNAL_KEYS, keys),
             original: old,
             bracketed_paste: bracketed,
             _signals: signals,
@@ -93,10 +133,11 @@ impl Drop for Terminal {
     }
 }
 
-fn byte() -> io::Result<Option<u8>> {
+fn byte(raw: bool) -> io::Result<Option<u8>> {
     let mut key = [0u8];
     loop {
         match crate::terminal_read(&mut key, true, true) {
+            Ok(1) if !raw && signal_key(key[0]) => continue,
             Ok(n) => return Ok((n == 1).then_some(key[0])),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
             Err(e) => return Err(e),
@@ -136,6 +177,7 @@ pub(super) fn wait_for_key(session: &Session, millis: i32) -> io::Result<bool> {
     Ok(ready)
 }
 
+const PASTE_START: &[u8; 6] = b"\x1b[200~";
 const PASTE_END: &[u8; 6] = b"\x1b[201~";
 
 fn paste_end_prefix(data: &[u8]) -> u8 {
@@ -153,6 +195,7 @@ pub(super) struct Keys {
     pub(super) anchor_history: bool,
     pub(super) binding_key: u8,
     paste: Option<Vec<u8>>,
+    pub(super) canceled_paste: Option<i32>,
     pub(super) discard_end: Option<u8>,
     sequence: Vec<u8>,
 }
@@ -222,13 +265,28 @@ impl Keys {
         }
         self.expansions = 0;
         self.continuing_burst = false;
-        byte()
+        byte(false)
     }
 
     // After canceling a split paste, later packets still belong to the
     // canceled edit. Read through its end marker without growing a buffer.
     pub(super) fn discard_paste(&mut self) -> io::Result<()> {
-        while let Some(byte) = self.get()? {
+        loop {
+            // After a physical cancellation the only queued bytes are the
+            // remaining bytes of that same tty read. A second cancel releases
+            // the reader even if the first signal has a handler.
+            let next = if self.canceled_paste.is_some() {
+                match self.queued.pop_front() {
+                    Some(b) => Some(b),
+                    None => byte(true)?,
+                }
+            } else {
+                self.get()?
+            };
+            let Some(byte) = next else { break };
+            if self.canceled_paste.is_some() && key_signal(byte).is_some() {
+                break;
+            }
             let matched = self.discard_end.unwrap();
             let next = if byte == PASTE_END[usize::from(matched)] {
                 matched + 1
@@ -245,7 +303,7 @@ impl Keys {
     }
 
     pub(super) fn pasting(&self) -> bool {
-        self.paste.is_some()
+        self.paste.is_some() || self.canceled_paste.is_some()
     }
 
     // A later editor may receive the rest of this packet. Only the marker
@@ -264,7 +322,10 @@ impl Keys {
         if prefix.is_some() {
             session.editor_discard_paste = prefix;
         }
-        if prefix.is_some() || matches!(result, Ok(super::Input::Control(_))) {
+        if self.canceled_paste.is_some()
+            || prefix.is_some()
+            || matches!(result, Ok(super::Input::Control(_)))
+        {
             session.editor_queue = std::mem::take(&mut self.queued);
         }
         result
@@ -279,7 +340,7 @@ impl Keys {
         let mut b = 0u8;
         if unsafe { libc::read(0, std::ptr::addr_of_mut!(b).cast(), 1) } == 1 {
             self.expansions = 0;
-            Some(b)
+            (!signal_key(b)).then_some(b)
         } else {
             None
         }
@@ -502,7 +563,31 @@ impl Keys {
         let mut best = exact.map(|action| (1, action));
         while longer {
             // Consume one byte at a time; a foreground child owns later typeahead.
-            let key = if let Some(key) = self.immediate() {
+            let key = if self.queued.is_empty() && PASTE_START.starts_with(&seq) {
+                // Preserve the prefix across a trap during either poll or read.
+                let mut b = 0u8;
+                let next = if unsafe { libc::read(0, (&mut b as *mut u8).cast(), 1) } == 1 {
+                    self.escape_key(&seq, b)
+                } else {
+                    wait_for_key(session, session.bindings.timeout()).and_then(|ready| {
+                        if ready {
+                            self.escape_byte(&seq)
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                };
+                match next {
+                    Ok(Some(key)) => key,
+                    Ok(None) => break,
+                    Err(e) => {
+                        if self.canceled_paste.is_none() {
+                            self.unread(&seq[1..]);
+                        }
+                        return Err(e);
+                    }
+                }
+            } else if let Some(key) = self.immediate() {
                 key
             } else {
                 let next = wait_for_key(session, session.bindings.timeout())
@@ -543,15 +628,78 @@ impl Keys {
         Ok(action)
     }
 
-    // After the end marker one byte still belongs to the editor. It could be
-    // Enter, so leave everything after that byte on the tty for the next reader.
+    // While decoding an opener, an interrupt may arrive between any two
+    // bytes. Only a complete opener reserves the rest of the packet.
+    pub(super) fn escape_byte(&mut self, prefix: &[u8]) -> io::Result<Option<u8>> {
+        if !self.queued.is_empty() || !PASTE_START.starts_with(prefix) {
+            return self.get();
+        }
+        let Some(key) = byte(true)? else {
+            return Ok(None);
+        };
+        self.escape_key(prefix, key)
+    }
+
+    fn escape_key(&mut self, prefix: &[u8], key: u8) -> io::Result<Option<u8>> {
+        let Some(signal) = key_signal(key) else {
+            return Ok(Some(key));
+        };
+        let mut tail = Vec::new();
+        for &expected in &PASTE_START[prefix.len()..] {
+            // A split opener has no deadline. A second interrupt releases
+            // the wait if the terminal abandoned this sequence.
+            let Some(next) = byte(true)? else { break };
+            if key_signal(next).is_some() {
+                tail.clear();
+                break;
+            }
+            tail.push(next);
+            if next != expected {
+                break;
+            }
+        }
+        if tail == PASTE_START[prefix.len()..] {
+            return self.cancel_start(signal, 0);
+        }
+        self.unread(&tail);
+        self.canceled_paste = Some(signal);
+        unsafe {
+            crate::sys::raise(signal);
+        }
+        Err(io::ErrorKind::Interrupted.into())
+    }
+
+    fn cancel_start<T>(&mut self, signal: i32, matched: u8) -> io::Result<T> {
+        self.paste = None;
+        self.discard_end = Some(matched);
+        self.canceled_paste = Some(signal);
+        io::stderr()
+            .write_all(b"\r\nPaste canceled. Press Ctrl-C again if the paste has stopped.\r\n")?;
+        self.cancel_packet()
+    }
+
+    // Finish the packet before a trap or a new reader can claim the tty.
+    fn cancel_packet<T>(&mut self) -> io::Result<T> {
+        self.discard_paste()?;
+        let signal = self.canceled_paste.unwrap();
+        unsafe {
+            crate::sys::raise(signal);
+        }
+        Err(io::ErrorKind::Interrupted.into())
+    }
+
+    // Never read through the end marker. The next byte could be a signal
+    // key, and replaying it as a macro would bypass terminal handling.
     pub(super) fn resume_paste(
         &mut self,
         paint: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<String> {
+        if self.canceled_paste.is_some() {
+            return self.cancel_packet();
+        }
         let data = self.paste.get_or_insert_default();
         let mut matched = usize::from(paste_end_prefix(data));
-        let mut chunk = [0; PASTE_END.len() + 1];
+        let mut chunk = [0; PASTE_END.len()];
         let mut displayed = 0;
         const PREVIEW_INTERVAL: usize = 16 * 1024;
         let mut checkpoint = PREVIEW_INTERVAL;
@@ -572,7 +720,8 @@ impl Keys {
                 }
             }
             let limit = chunk.len() - matched;
-            let n = if self.queued.is_empty() {
+            let physical = self.queued.is_empty();
+            let n = if physical {
                 let immediate = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), limit) };
                 if immediate > 0 {
                     immediate as usize
@@ -598,22 +747,29 @@ impl Keys {
                 }
                 n
             };
+            if physical
+                && let Some((index, signal)) = chunk[..n]
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, &b)| key_signal(b).map(|sig| (i, sig)))
+            {
+                data.extend_from_slice(&chunk[..index]);
+                let prefix = paste_end_prefix(data);
+                self.unread(&chunk[index + 1..n]);
+                return self.cancel_start(signal, prefix);
+            }
             data.extend_from_slice(&chunk[..n]);
             if matched == 0 && !chunk[..n].contains(&PASTE_END[0]) {
                 continue;
             }
-            for (i, &b) in chunk[..n].iter().enumerate() {
+            for &b in &chunk[..n] {
                 matched = if b == PASTE_END[matched] {
                     matched + 1
                 } else {
                     usize::from(b == PASTE_END[0])
                 };
                 if matched == PASTE_END.len() {
-                    let following = &chunk[i + 1..n];
-                    if let Some(&key) = following.first() {
-                        self.queued.push_front(key);
-                    }
-                    data.truncate(data.len() - PASTE_END.len() - following.len());
+                    data.truncate(data.len() - PASTE_END.len());
                     break 'paste;
                 }
             }

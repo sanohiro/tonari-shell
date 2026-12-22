@@ -67,13 +67,16 @@ pub(crate) fn with_input<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
     // in a Bash callback must block for a byte instead of observing EOF.
     let mut saved = unsafe { std::mem::zeroed::<libc::termios>() };
     let restore = !enabled
-        && active()
+        && (active() || super::input::SIGNAL_KEYS.get().is_some())
         && terminal_available()
         && unsafe { crate::sys::tcgetattr(0, &mut saved) } == 0
         && saved.c_cc[libc::VMIN] == 0
         && {
             let mut blocking = saved;
             blocking.c_cc[libc::VMIN] = 1;
+            if super::input::SIGNAL_KEYS.get().is_some() {
+                blocking.c_lflag |= libc::ISIG;
+            }
             unsafe { crate::sys::tcsetattr(0, libc::TCSANOW, &blocking) == 0 }
         };
     let previous = ENABLED.replace(enabled && ENABLED.get());
@@ -228,6 +231,10 @@ impl Preview {
                 if n == 0 {
                     self.stopped = true;
                 }
+                break;
+            }
+            if super::input::signal_key(byte) {
+                self.stopped = true;
                 break;
             }
             self.replay.push_back(byte);

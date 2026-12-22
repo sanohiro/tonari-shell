@@ -1,5 +1,20 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-22 · Canceling a paste / 貼り付けの取り消し
+
+An ordinary exit status 130 in pasted commands still permits the next
+line, as in Bash 5.3.20. A physical Ctrl-C or Ctrl-\ inside a bracketed
+paste cancels the edit. Tonari waits for the closing marker so that
+`touch ran` in the tail cannot run. If transmission has stopped, press
+Ctrl-C again to return to the prompt. The next input then starts a new
+command. Linux PTY tests cover both keys and split markers. macOS pending.
+
+貼り付けたコマンドが通常終了で状態 130 を返した場合、Bash 5.3.20 と同様に
+次の行も実行する。貼り付け中の Ctrl-C または Ctrl-\ は編集を取り消す。
+後半の `touch ran` が実行されないよう終端まで待つ。送信が止まった場合に限り、
+再度 Ctrl-C でプロンプトに戻り、以降を新しい入力として扱う。
+Linux の端末で両キーと分割マーカーを検証した。macOS は未確認。
+
 ## 2026-12-22 · Audit after 1.0.0 / 1.0.0 後の監査
 
 These cases now match Bash 5.3.20:

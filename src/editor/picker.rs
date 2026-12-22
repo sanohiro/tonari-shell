@@ -249,14 +249,14 @@ fn read_escape(
         };
         let next = match ready {
             Ok(false) => return Ok(if len == 1 { Key::Cancel } else { Key::Ignore }),
-            Ok(true) => keys.get(),
+            Ok(true) => keys.escape_byte(&prefix[..len]),
             Err(error) => Err(error),
         };
         let b = match next {
             Ok(Some(b)) => b,
             Ok(None) => return Ok(Key::Cancel),
             Err(error) => {
-                if error.kind() == io::ErrorKind::Interrupted {
+                if error.kind() == io::ErrorKind::Interrupted && keys.canceled_paste.is_none() {
                     keys.unread(&prefix[..len]);
                 }
                 return Err(error);
