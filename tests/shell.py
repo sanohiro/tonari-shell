@@ -264,6 +264,78 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                     r = self.command(shell, 'compgen -W "$1" -- "$2"', "sh", words, prefix)
                     self.assertEqual((r.returncode, r.stdout, r.stderr), (0, stdout, b""))
 
+    def test_exact_heredoc_delimiter_precedes_compact_fallback(self):
+        path = self.cwd / "body"
+        for delim, prefix in (("E", ""), ("'E'", ""), ("-E", "\t")):
+            source = f'x=$(cat <<{delim}\n{prefix}E)\ntouch unexpected\nE\n)\nprintf "<%s>" "$x"\n'
+            path.write_text(source)
+            for args in (["-c", source], [path]):
+                with self.subTest(delim=delim, mode=args[0]):
+                    p = subprocess.run([TONARI, *args], cwd=self.cwd, env=self.env, capture_output=True)
+                    self.assertFalse((self.cwd / "unexpected").exists())
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<E)\ntouch unexpected>", b""))
+
+    def test_compact_heredoc_preserves_next_input_unit(self):
+        script = 'x=$(cat <<E\na\nE)\nshopt -s expand_aliases\nalias foo="echo ok"\nfoo\n'
+        path = self.cwd / "script"
+        path.write_text(script)
+        for args in (["-c", script], [path]):
+            p = subprocess.run([TONARI, *args], cwd=self.cwd, env=self.env, capture_output=True)
+            self.assertEqual((p.returncode, p.stdout), (0, b"ok\n"), p.stderr)
+        for nested, expected in (
+            ("if :; then\n" + script.replace("shopt", "fi\nshopt"), b"ok\n"),
+            (script.replace("<<E", "<<'E)'").replace("E)\n", "E)\n)\n")
+             + "cat <<'E)'\nb\nE)\n", b"ok\nb\n"),
+        ):
+            path.write_text(nested)
+            for args in (["-c", nested], [path]):
+                p = subprocess.run([TONARI, *args], cwd=self.cwd, env=self.env, capture_output=True)
+                self.assertEqual((p.returncode, p.stdout), (0, expected), p.stderr)
+        path.write_text('x=$(cat <<E\nE)\ntouch unexpected\nE\n)\necho "$x"\n')
+        p = subprocess.run([TONARI, "-v", path], cwd=self.cwd, env=self.env, capture_output=True)
+        self.assertFalse((self.cwd / "unexpected").exists())
+        self.assertEqual((p.returncode, p.stdout), (0, b"E)\ntouch unexpected\n"), p.stderr)
+        for start, end in (("if :; then", "fi"), ("case a in\na)", ";;\nesac")):
+            script = f'{start}\nx=$(cat <<E\na\nE)\nread v\n{end}\necho BAD\necho "$v:$x"\n'
+            path.write_text(script)
+            for pipe in (True, False):
+                with path.open("rb") as f:
+                    mode = {"input": script.encode()} if pipe else {"stdin": f}
+                    p = subprocess.run([TONARI], env=self.env, capture_output=True, timeout=5, **mode)
+                    self.assertEqual((p.returncode, p.stdout), (0, b"echo BAD:a\n"), p.stderr)
+
+    def test_history_in_fragment_uses_lexer_context(self):
+        for sh in self.shells_for(5):
+            for opening, closing in (("if :; then\nfor i in 1; do", "done\nfi"),
+                                     ("case x in\nx)", ";;\nesac"),
+                                     ("if false; then :\nelif :; then", "fi")):
+                for body in ("echo 'a\n!!\nb'", "cat <<'E'\na\n!!\nb\nE"):
+                    for setup, marker in (("", "!!"), ("set -o posix\n", "!!"), ("histchars='@^#'\n", "@@")):
+                        source = (setup + "set -o history -H\necho hello\n" + opening + "\n"
+                                  + body.replace("!!", marker) + "\n" + closing + "\necho end\n")
+                        with self.subTest(sh=sh, source=source):
+                            p = subprocess.run([sh], input=source.encode(), cwd=self.cwd, env=self.env,
+                                               capture_output=True, timeout=5)
+                            self.assertEqual((p.returncode, p.stdout, p.stderr),
+                                             (0, f"hello\na\n{marker}\nb\nend\n".encode(), b""))
+
+    def test_long_pipe_branches_and_parameter_operands(self):
+        for sh in self.shells_for(5):
+            # Bash 5.2 runs out of parser stack near 2,500 elif arms.
+            n = 4000 if sh == TONARI else 800
+            for source, expected in (
+                ("x=z; if false; then :\n" + "".join(f"elif [ $x = {i} ]\nthen\n echo {i}\n" for i in range(n))
+                 + "else echo end; fi\n", b"end\n"),
+                ("case z in\n" + "".join(f"{i}) case a in\na) echo bad;;\nesac;;\n" for i in range(n))
+                 + "z) echo end;;\nesac\n", b"end\n"),
+                ("case z in\n" + "".join(f"{i}) case a in a) echo bad;; esac;;\n" for i in range(n))
+                 + "z) echo end;;\nesac\n", b"end\n"),
+                ("unset u; x=${u:-\n" + "$((1+2))\n" * n + "}\necho ${#x}\n", f"{2*n+1}\n".encode()),
+            ):
+                with self.subTest(sh=sh, head=source[:20]):
+                    p = subprocess.run([sh], input=source.encode(), env=self.env, capture_output=True, timeout=5)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
+
     def test_piped_compound_commands_are_read_once(self):
         # A pipe is parsed line by line. Rereading the whole command for every
         # command in parentheses or escaped quote took minutes at these sizes.

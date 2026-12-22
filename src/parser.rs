@@ -54,7 +54,7 @@ pub(crate) fn is_function_name(name: &str) -> bool {
 }
 pub(crate) use aliases::BackquoteAliases;
 pub(crate) use here_doc::{
-    DraftHereDoc, HereDocHint, ReadWarnings, SHARED_INPUT, expansion_string,
+    CONFIRMED_COMPACT, DraftHereDoc, HereDocHint, ReadWarnings, SHARED_INPUT, expansion_string,
 };
 pub(crate) use lexer::tilde_prefix;
 use lexer::{LexWord, Token, lex};
@@ -388,6 +388,7 @@ pub fn session_source(
     eof: bool,
     session: &crate::Session,
 ) -> Result<Vec<Statement>, Error> {
+    let _shared = crate::ScopedCell::enter(&SHARED_INPUT, session.interactive);
     session_source_at(source, eof, session, 1)
 }
 
@@ -475,6 +476,35 @@ pub(crate) fn word_line(source: &str, session: &crate::Session) -> bool {
                 .iter()
                 .all(|token| matches!(token, Token::Word(_) | Token::Newline))
         })
+    })
+}
+
+// A complete arithmetic expansion or a simple nested parameter cannot
+// supply the closing brace of its parent. Reject context-sensitive quoting,
+// escapes and unmatched braces. Let the operand lexer decide each boundary.
+pub(crate) fn parameter_line(source: &str, session: &crate::Session) -> bool {
+    if !source.contains('$')
+        || source.contains(['\\', '\'', '"', '`', '\0'])
+        || source.contains("<<")
+    {
+        return false;
+    }
+    let _warnings = ReadWarnings::begin();
+    with_read_options(session, 1, || {
+        let mut chars = source.chars();
+        while let Some(c) = chars.next() {
+            if c == '}' {
+                return false;
+            }
+            if c == '$'
+                && (!(chars.as_str().starts_with("((") || chars.as_str().starts_with('{'))
+                    || lexer::dollar(&mut chars, &mut crate::word::WordBuilder::default(), false)
+                        .is_err())
+            {
+                return false;
+            }
+        }
+        true
     })
 }
 
@@ -1818,6 +1848,12 @@ impl Reader {
             let condition = self.list(&["then"])?;
             self.expect("then")?;
             let body = self.list(&["else", "elif", "fi"])?;
+            // Only a nonempty branch can legally accept another elif.
+            // Distinguish this boundary from an else body or an empty then.
+            if self.tokens.is_empty() {
+                let boundary = if body.is_empty() { "then" } else { "elif" };
+                return Err(Error::Incomplete(Incomplete::CompoundEnd(boundary)));
+            }
             branches.push((exact_box(condition), exact_box(body)));
             if self.keyword() != Some("elif") {
                 break;

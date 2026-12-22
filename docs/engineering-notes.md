@@ -171,6 +171,58 @@ EXIT トラップ後は SIGCHLD の通知を待たずに状態を再取得し、
 停止したままのジョブが TERM を受ける対照例が上記コマンドで通った。
 [端末での計測](benchmarks.md#job-stop-20261222)も参照。
 
+## 2026-12-22 · Existing input behavior / 既存の入力処理
+
+On `8d8ab9c8`, `17d05f8` and Bash 5.2.37, passing the following to `-c` executes
+`echo BODY` and exits 2. Dash keeps both lines as data and exits 0.
+The compact `EOF)` path in `parser::here_doc::body` commits before checking
+for the later exact delimiter. Separately, a file with `x=${u:-` followed by
+N lines of `$((1+2))` and a final `}` reparses the growing prefix on each
+line in `input::run`. With u unset, `echo ${#x}` prints 2N+1 at N = 200,
+400 and 800. Neither observation is new to this PR.
+
+```sh
+x=$(cat <<'EOF'
+EOF)
+echo BODY
+EOF
+)
+printf '<%s>\n' "$x"
+```
+
+`8d8ab9c8`、`17d05f8` と Bash 5.2.37 で上記を `-c` に渡すと `echo BODY` が実行され、
+状態 2 で終了した。Dash は 2 行ともデータとして扱い状態 0 で終了した。
+`parser::here_doc::body` は後続の完全一致を調べる前に `EOF)` で打ち切る。
+別件で、ファイルに `x=${u:-`、N 行の `$((1+2))`、`}` を順に書くと
+`input::run` が毎行それまでの入力を再解析する。u が未設定の場合、
+N = 200、400、800 で `echo ${#x}` は 2N+1 を出した。どちらも既存の挙動。
+
+### Follow-up on 2026-12-22 / 同日の追記
+
+In a command string or seekable script, look for an exact delimiter before
+accepting a compact close and remember the decision until the surrounding
+command ends. Shared stdin must stop immediately to leave the next line for
+`read`. Check `test_compact_heredoc_preserves_next_input_unit`, including
+verbose files, a literal closing parenthesis and aliases after an `if`.
+
+For #128, the innermost unfinished fragment already carries the lexer's
+quote and here-document state. Use it before expanding history. For #129,
+only a nonempty then-body permits another branch. Parse short branch
+headers and nested arms separately within the prefix budget, and use the
+operand lexer to skip balanced expansions. This avoids parsing the growing
+prefix at each boundary. See [pipe measurements](benchmarks.md#input-128).
+
+コマンド文字列とシーク可能なスクリプトでは、完全一致の終端を探してから
+短縮形の採否を決め、外側のコマンドが終わるまで保持する。共有標準入力は
+`read` に次の行を残すため即座に閉じる。上記テストは `-v`、右括弧を含む
+終端、`if` の後のエイリアスも検証する。
+
+履歴展開の前に最も内側の解析断片から字句解析器の引用とヒアドキュメントの
+状態を取得する（#128）。空でない then 節の後だけ次の分岐を許す（#129）。
+既読量に応じて短い分岐や入れ子の節を個別に解析し、閉じた展開はオペランドの
+字句解析器で確認する。これにより毎回先頭から解析せずに済む。
+[パイプ入力の計測](benchmarks.md#input-128)を参照。
+
 ## 2026-12-21 · Linux preview memory and PTY boundaries / Linux のメモリ測定と端末出力の境界
 
 On WSL2, `tools/bench_shell_memory.py --picker 20000` could time out

@@ -175,9 +175,9 @@ pub fn file_script(
     }
     // A sourced /dev/fd on Darwin can share a seek position with its caller.
     // The whole-file readers start at zero; stream from any other offset.
-    let metadata =
-        metadata.filter(|_| !session.verbose && file.stream_position().is_ok_and(|pos| pos == 0));
+    let metadata = metadata.filter(|_| file.stream_position().is_ok_and(|pos| pos == 0));
     if let Some(meta) = &metadata
+        && !session.verbose
         && meta.is_file()
         && (session.source_depth > 0 && (1..128 * 1024).contains(&meta.len())
             || check && (8192..=2 * 1024 * 1024).contains(&meta.len()))
@@ -222,6 +222,7 @@ pub fn file_script(
         }
     }
     if let Some(meta) = &metadata
+        && !session.verbose
         && (session.source_depth != 0 || !session.history_enabled)
         && let Some((program, end, next_line)) = file_group(session, &file, meta)
     {
@@ -509,11 +510,38 @@ pub(crate) fn still_open(
             if close == "esac" {
                 // A case pattern is a different grammar from a command. Require
                 // a complete arm, so the real esac stays with the outer parser.
-                !text.contains("esac")
-                    && (text.trim_end().ends_with(";;") || text.trim_end().ends_with(";&"))
-                    && parser::validate_tail(&format!("case x in\n{text}\nesac"), session, 1, false)
+                let end = text.trim_end();
+                if !(end.ends_with(";;") || end.ends_with(";&")) {
+                    return false;
+                }
+                let arm = format!("case x in\n{text}\nesac");
+                if !text.contains("esac") {
+                    return parser::validate_tail(&arm, session, 1, false);
+                }
+                // A nested case may close on the pattern line. Reject an
+                // outer esac followed by a separate unfinished case.
+                let _warnings = parser::ReadWarnings::begin();
+                parser::session_source_at(&arm, false, session, 1).is_ok_and(|program| {
+                    program.len() == 1 && matches!(program[0].command, parser::Command::Case(_))
+                })
             } else {
-                independent_assignment(text) || parser::validate_tail(text, session, 1, false)
+                // A reserved opener or a pending here-document needs the
+                // fragment parser anyway. Do not parse that line twice.
+                let first = text.trim_start_matches([' ', '\t']);
+                if first.starts_with("if ")
+                    || first.starts_with("for ")
+                    || first.starts_with("case ")
+                    || first.starts_with("elif ")
+                    || first.starts_with("else ")
+                    || first == "else\n"
+                    || first.contains("<<")
+                    || first == "fi\n"
+                {
+                    return false;
+                }
+                independent_assignment(text)
+                    || self_contained_words(line)
+                    || parser::validate_tail(text, session, 1, false)
             }
         }
         Some(SingleQuote) => memchr::memchr2(b'\'', 0, line).is_none(),
@@ -550,7 +578,10 @@ pub(crate) fn still_open(
             )
             | Subshell,
         ) => {
-            (line.iter().all(plain) || self_contained_words(line))
+            (line.iter().all(plain)
+                || self_contained_words(line)
+                || matches!(reason, Some(Message("unterminated parameter expansion")))
+                    && parser::parameter_line(text, session))
                 && !matches!(
                     line.trim_ascii().split(|b| b.is_ascii_whitespace()).next(),
                     Some(b"then" | b"else" | b"elif" | b"fi" | b"do" | b"done" | b"esac" | b"in")
@@ -644,6 +675,7 @@ struct BodyFragment {
     inner: Option<parser::Incomplete>,
     here: Option<parser::HereDocHint>,
     in_case_arm: bool,
+    elif: bool,
     nested: Option<Box<BodyFragment>>,
 }
 
@@ -690,15 +722,40 @@ fn may_be_complete(line: &str) -> bool {
 }
 
 impl BodyFragment {
+    // The most recent lexer result may belong to a fragment rather than
+    // the whole command. Finished fragments retain no lexical context.
+    fn history_context(&self) -> (bool, Option<char>) {
+        let mut part = self;
+        while let Some(next) = &part.nested {
+            if next.text.is_empty() {
+                break;
+            }
+            part = next;
+        }
+        (
+            part.here.is_some(),
+            part.inner
+                .and_then(|reason| parser::Error::Incomplete(reason).pending_quote()),
+        )
+    }
+
     fn continues(
         &mut self,
-        reason: Option<parser::Incomplete>,
+        reason: &mut Option<parser::Incomplete>,
         // Bytes of the open command read before this line.
         before: usize,
         line: &str,
         session: &Session,
     ) -> bool {
-        self.extend(reason, before, line, session, true)
+        let more = self.extend(*reason, before, line, session, true);
+        if more
+            && matches!(reason, Some(parser::Incomplete::CompoundEnd("then")))
+            && self.text.is_empty()
+            && !blank_or_comment(line, session)
+        {
+            *reason = Some(parser::Incomplete::CompoundEnd("elif"));
+        }
+        more
     }
 
     fn extend(
@@ -722,6 +779,7 @@ impl BodyFragment {
         if self.text.is_empty() {
             self.inner = None;
             self.in_case_arm = false;
+            self.elif = false;
             self.nested = None;
             self.here = None;
         }
@@ -739,10 +797,16 @@ impl BodyFragment {
             self.here = None;
             return false;
         }
+        let mut line = line;
         if self.text.is_empty() {
             let first = line.trim_start_matches([' ', '\t']);
             let word = first.split([' ', '\t', '\n', ';']).next();
-            if !matches!(
+            if close == "elif" && word == Some("elif") && before >= LONG_GROUP {
+                // A real fi belongs to the caller. Keep the synthetic header
+                // only until the first complete command of this branch.
+                self.elif = true;
+                line = &first[2..]; // Read elif as an independent if.
+            } else if !matches!(
                 word,
                 Some("if" | "for" | "while" | "until" | "case" | "select" | "{")
             ) && !first.contains("<<")
@@ -756,8 +820,9 @@ impl BodyFragment {
         }
         // Lines of the fragment are parsed again and again. Give up before that
         // costs more than a small part of one parse of the whole command.
-        if close == ")"
-            && ((self.text.len() + line.len()).pow(2) > before
+        let branch = self.elif;
+        if (close == ")" || branch)
+            && ((self.text.len() + line.len()).saturating_pow(2) > before
                 || self.here.as_ref().is_some_and(|h| h.may_close_group(line)))
         {
             self.text.clear();
@@ -773,7 +838,7 @@ impl BodyFragment {
             return true;
         }
         self.here = None;
-        if close != "esac" && self.inner.is_some() {
+        if !branch && close != "esac" && self.inner.is_some() {
             // Keep one inner fragment for large nested commands. A nested
             // header otherwise triggers a parse of the growing outer body.
             if outer
@@ -802,6 +867,25 @@ impl BodyFragment {
         }
         self.inner = None;
         if close == "esac" && line.contains("esac") {
+            // A nested case may close inside an arm. Accept only a complete
+            // arm, or a body that still needs its outer terminator.
+            let end = line.trim_ascii();
+            if before >= LONG_GROUP
+                && matches!(end, "esac" | "esac;;" | "esac ;;" | "esac;&")
+                && self.text.len().saturating_pow(2) <= before
+            {
+                let complete = end != "esac";
+                let suffix = if complete { "\nesac" } else { "\n;;\nesac" };
+                if parser::validate_tail(&format!("{}{suffix}", self.text), session, 1, false) {
+                    if complete {
+                        self.text.clear();
+                    } else {
+                        self.in_case_arm = true;
+                        self.inner = Some(parser::Incomplete::CompoundEnd("esac"));
+                    }
+                    return true;
+                }
+            }
             self.text.clear();
             return false;
         }
@@ -819,13 +903,25 @@ impl BodyFragment {
                 self.text.clear();
                 // A real esac may span physical lines. Recheck the full command
                 // before consuming another line that belongs to read.
-                close != "esac" || append_esac
+                !branch && (close != "esac" || append_esac)
             }
             Err(parser::Error::HereDoc(hint)) => {
+                // Only the outer input reader knows the rest of the source.
+                if hint.in_substitution() {
+                    self.text.clear();
+                    return false;
+                }
                 self.here = Some(hint);
                 true
             }
             Err(parser::Error::Incomplete(reason)) => {
+                if branch
+                    && matches!(reason, parser::Incomplete::CompoundEnd("elif"))
+                    && parser::validate_tail(&format!("{}\nfi", self.text), session, 1, false)
+                {
+                    self.text.clear();
+                    return true;
+                }
                 if close == "esac"
                     && matches!(reason, parser::Incomplete::CompoundEnd("esac"))
                     && !self.in_case_arm
@@ -1018,11 +1114,13 @@ fn run(
     let mut input = Vec::new();
     let mut state = ScriptState::new(status);
     let mut fragment = BodyFragment::default();
+    let mut immediate = false;
     if base_line > 1 {
         state.record(status);
     }
     loop {
         if input.is_empty() {
+            immediate = false;
             fragment.text.clear();
             crate::session::trim_vec(&mut input);
             if matches!(extent, InputExtent::Stream)
@@ -1067,16 +1165,25 @@ fn run(
             let Ok(line) = std::str::from_utf8(&input[line_start..]) else {
                 return error("expected UTF-8 command text", 2);
             };
-            match history_input(session, line, state.history_quote, true) {
-                Some(std::borrow::Cow::Owned(replacement)) => {
-                    input.truncate(line_start);
-                    input.extend_from_slice(replacement.as_bytes());
+            let (document, quote) = if fragment.text.is_empty() {
+                (false, state.history_quote)
+            } else {
+                fragment.history_context()
+            };
+            // A physical line wholly inside a literal cannot expand an
+            // event, even if it contains the current history character.
+            if !document && (quote != Some('\'') || line.contains('\'')) {
+                match history_input(session, line, quote, true) {
+                    Some(std::borrow::Cow::Owned(replacement)) => {
+                        input.truncate(line_start);
+                        input.extend_from_slice(replacement.as_bytes());
+                    }
+                    None => {
+                        input.truncate(line_start);
+                        input.push(b'\n');
+                    }
+                    _ => {}
                 }
-                None => {
-                    input.truncate(line_start);
-                    input.push(b'\n');
-                }
-                _ => {}
             }
         }
         if let Some(incomplete) = state.incomplete
@@ -1085,10 +1192,10 @@ fn run(
             let Ok(line) = std::str::from_utf8(&input[line_start..]) else {
                 return error("expected UTF-8 command text", 2);
             };
-            // History expansion reads the open quote from the full parse, so
-            // it does not skip more parses for a long command.
+            // Preserve the enclosing lexer context when history is active.
+            // Synthetic branch headers do not carry that context.
             let before = if session.histexpand { 0 } else { line_start };
-            if fragment.continues(Some(incomplete), before, line, session)
+            if fragment.continues(&mut state.incomplete, before, line, session)
                 || matches!(incomplete, parser::Incomplete::Subshell)
                     && line.contains(')')
                     && !session.reads_aliases()
@@ -1101,8 +1208,25 @@ fn run(
             let Ok(line) = std::str::from_utf8(&input[line_start..]) else {
                 return error("expected UTF-8 command text", 2);
             };
+            let compact = !from_stdin && hint.in_substitution() && hint.may_close_group(line);
             if n != 0 && !hint.may_finish(line) {
                 continue;
+            }
+            if compact {
+                let later = match extent {
+                    InputExtent::Buffered => hint.exact_ahead(reader.buffer()),
+                    InputExtent::File { .. } => reader.stream_position().and_then(|pos| {
+                        let found = hint.exact_ahead(&mut reader);
+                        reader.seek(io::SeekFrom::Start(pos))?;
+                        found
+                    }),
+                    InputExtent::Stream => Ok(false),
+                };
+                match later {
+                    Ok(true) => continue,
+                    Err(e) => return error(e, 1),
+                    Ok(false) => immediate = true,
+                }
             }
             state.here_doc = None;
         }
@@ -1168,6 +1292,7 @@ fn run(
             && (!shared_offset || !session.reads_aliases());
         let mut result = parse_prefix(session, text, buffered, |s| {
             let _shared = crate::ScopedCell::enter(&parser::SHARED_INPUT, from_stdin);
+            let _compact = crate::ScopedCell::enter(&parser::CONFIRMED_COMPACT, immediate);
             parser::session_source_at(text, n == 0, s, base_line)
         });
         // A large compound can start near the end of a read buffer. After
@@ -1417,6 +1542,7 @@ fn text_units(
     let mut check_tail = check && !session.verbose && source.len() <= 1024 * 1024;
     let mut edited: Option<String> = None;
     let mut fragment = BodyFragment::default();
+    let mut immediate = false;
     let mut lines = source.split_inclusive('\n');
     while let Some(line) = lines.next() {
         line_number += 1;
@@ -1429,6 +1555,7 @@ fn text_units(
         }
         let new_command = start == end;
         if new_command {
+            immediate = false;
             fragment.text.clear();
         }
         end += line.len();
@@ -1456,17 +1583,26 @@ fn text_units(
         }
         if !last
             && !expand_history
-            && fragment.continues(state.incomplete, end - line.len() - start, line, session)
+            && fragment.continues(
+                &mut state.incomplete,
+                end - line.len() - start,
+                line,
+                session,
+            )
         {
             continue;
         }
-        if !last
-            && state
-                .here_doc
-                .as_mut()
-                .is_some_and(|hint| !hint.may_finish(line))
-        {
-            continue;
+        if !last && let Some(hint) = &mut state.here_doc {
+            let compact = hint.in_substitution() && hint.may_close_group(line);
+            if !hint.may_finish(line) {
+                continue;
+            }
+            if compact {
+                if hint.exact_ahead(&source.as_bytes()[end..]).unwrap() {
+                    continue;
+                }
+                immediate = true;
+            }
         }
         state.here_doc = None;
         let mut text = edited.as_deref().unwrap_or(&source[start..end]);
@@ -1485,6 +1621,7 @@ fn text_units(
         }
         let probe = new_command && !last && !session.verbose && !expand_history;
         let parse = |session: &mut Session, unit: &str, eof| {
+            let _compact = crate::ScopedCell::enter(&parser::CONFIRMED_COMPACT, immediate);
             // Share the bounded eval cache for repeated source units. Avoid
             // filling it with short setup lines from larger scripts.
             if eval_line.is_some()

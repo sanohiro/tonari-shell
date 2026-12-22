@@ -84,6 +84,42 @@ python3 tools/bench_startup.py BEFORE AFTER --bash BASH --runs 21
 python3 tools/bench_audit_sweep.py BEFORE AFTER --runs 5
 ```
 
+<a id="input-128"></a>
+## 2026-12-22 · Compound stdin / 複合コマンドの標準入力
+
+Linux x86-64 WSL2, GNU `cargo build --release --locked`. Median ms of three
+rotating subprocess runs through a pipe with stdout, stderr and status checked.
+N = 800. Initial used the fragment parser. Revised skips duplicate header
+validation and checks independent words before constructing a parser.
+Do not infer a speedup from the small difference for quoted history.
+
+| Workload / 入力 | Bash 5.3.20 | 1.0.0 | Initial / 初版 | Revised / 修正版 |
+|---|---:|---:|---:|---:|
+| elif | 14.74 | 617.50 | 19.76 | 18.47 |
+| nested case / 入れ子 | 14.84 | 280.51 | 20.78 | 20.52 |
+| parameter / 引数展開 | 4.42 | 53.11 | 4.72 | 4.55 |
+| quoted !! / 引用内 | 2.54 | wrong output | 2.13 | 2.16 |
+| bytes | 4587392 | 3954168 | 3984552 | 3990872 |
+
+```sh
+env -u u python3 tools/bench_input_followups.py "$BASH53" "$V100" "$INITIAL" "$NEW"
+python3 tools/bench_input_followups.py --count "$V100" "$NEW"
+```
+
+Use paths to the respective executables. Omit the intermediate build when
+unavailable. Cachegrind 3.24.0 simulated instruction references ranged
+from 22.91% to 99.42% of 1.0.0 over all 48 controls (one to six arms,
+eight body shapes). Native retired instruction counters unavailable.
+Keep the revision for the lower counts and correct history. Pipe timings
+still miss the two-thirds target. Shared stdin must preserve unread bytes.
+
+上記環境でパイプに流し、出力・診断・終了状態を照合して交互に3回測った
+中央値。初版の断片解析から、見出しの二重解析と単純な単語の解析器生成を
+省いた。各変数は実行ファイルのパス。中間版は省略できる。1〜6節、8種類の
+本文の全48条件で Cachegrind の命令参照数が減り、履歴の結果も正しいため採用。
+実機のリタイア命令数は未測定。引用内の微差から高速化は判断しない。
+パイプでは Bash の3分の2という目標に届かない。共有入力の未読部分を守る必要がある。
+
 <a id="preview-memory"></a>
 ## 2026-12-21 · Linux memory for the 1.0.0 preview / 1.0.0 プレビューの Linux メモリ測定
 
