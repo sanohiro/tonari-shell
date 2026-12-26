@@ -1,5 +1,61 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · Redirect backups / リダイレクトの退避
+
+Linux x86-64 WSL2, `/tmp/pr1ship` (release, tree of `c8f1c10`).
+In `test_temporary_pipe_redirect_child_releases_duplicate` a background
+shell given `3>&-` still held the writer saved by its parent. It timed
+out instead of reading `done` after the parent restored and closed 3.
+The timeout repeated with `3>other` and `3>&1`. The old cleanup covered
+tracked endpoints only. Tag ordinary undo copies in the private file
+registry too, so the child drops them while keeping scripts and its tty.
+
+With `ulimit -n 5; echo foo >x 2>&1; echo "$?"` Tonari repeatedly
+reported 1 without creating x instead of writing foo and reporting 0.
+The builtin saved both destinations up front. Open each source before
+saving its own destination. This also lets a here string reuse its
+closed writer's slot. Run `tests/review_builtins.py` with Tonari and
+Bash. See [measurements](benchmarks.md#redirect-backups-1227).
+
+同環境・同版で、親が記述子3を復元して閉じても、上記の子シェルに
+退避した書き込み端が残り、`done` を読めず時間切れになった。閉じる場合も
+ファイルや標準出力へ切り替える場合も再現。追跡中のパイプに加え、通常の
+退避用記述子も子で破棄し、スクリプトと制御端末は維持する。
+
+上記の上限5の例では、両方を先に退避していたため x が作られず終了値1に
+なった。各入力元を開いた後で個別に退避すると x に foo が書かれ終了値0に
+なる。ヒアストリングも書き込み端を閉じた後の番号を再利用できる。
+検証は上記のテストと[計測結果](benchmarks.md#redirect-backups-1227)を参照。
+
+Same environment. With `shopt -s lastpipe; exec <<<outer; f(){ exec <<<inner; }; echo piped | f <<<temp; read a; echo "$a"`
+the base repeatedly printed `piped` instead of `outer`. Restore the
+replacement flag alongside fd 0. With a FIFO, a USR1 trap can run
+`exec >out` while an open blocks. Saving after the open preserves the
+trap's output destination. See the [regressions](compatibility.md#2026-12-27--redirect-order-and-eof--リダイレクトの順序と-eof).
+
+同条件で上記の入力は outer の代わりに piped を繰り返し出力した。
+記述子0の復元時に恒久変更の印も戻す。FIFO の open 待ちで USR1 の
+トラップが `exec >out` を実行した場合も、開いた後で退避すれば
+トラップが選んだ出力先が残る。
+
+On this host, `exec 7>&1; ulimit -Sn 5; exec -- 7>&-; echo "$?"`
+repeatedly printed 1 instead of 0 with `2ebfeda`. The temporary-close
+guard treated exec options as a temporary command. Deferring the close
+in `3db38b1` let `3>"$(echo leaked >&20; echo /dev/null)"` still write
+after `exec 20>&1; ulimit -Sn 15; exec 20>&-` in the same redirect list.
+Close immediately instead. If rollback cannot reach the old number, raise
+only the soft limit for that dup2 within the current hard limit, then reset
+it. No shell code runs during the retry. Run `tests/shell.py` with
+`-k above_limit`.
+
+同環境の `2ebfeda` では上記の例で 0 の代わりに 1 が再現した。
+オプション付き exec も一時変更とみなしていた。`3db38b1` のように
+閉じるのを遅らせると、同じ指定一覧にある後続のコマンド置換が
+閉じたはずの記述子20へ書けた。指定順に閉じ、失敗時に元の番号を
+復元できない場合だけ、ハード上限の範囲内でソフト上限を上げて
+dup2 を再試行し、すぐに戻す。この間シェルの入力は実行しない。
+上記テストで確認できる。
+
 ## 2026-12-27 · printf output state / printf の出力状態
 
 Linux x86-64 WSL2, Tonari 1.0.1 (`/usr/libexec/tonari/bash`, also

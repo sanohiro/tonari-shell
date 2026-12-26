@@ -547,6 +547,19 @@ fn open_redirect_once(
 }
 
 impl Action<'_> {
+    #[cold]
+    pub(super) fn report_save_error(&self, error: io::Error) {
+        let subject = match self {
+            Self::Open(_, path, _) => path,
+            Self::HereInput(..) => "here-document",
+            _ => "redirection",
+        };
+        diagnostic!(
+            "{subject}: cannot duplicate fd: {}",
+            crate::builtins::os_message(&error)
+        );
+    }
+
     pub(super) fn closes_fd(&self) -> bool {
         matches!(self, Self::Close(_) | Self::CloseMoved(_))
     }
@@ -565,28 +578,20 @@ impl Action<'_> {
         }
     }
 
-    fn references(&self, fd: RawFd) -> bool {
-        if self.same_fd() {
-            return false;
+    fn source_fd(&self) -> Option<RawFd> {
+        match self {
+            Self::Dup(src, _, _) => Some(*src),
+            Self::Open(_, path, _) => path_fd(path),
+            _ => None,
         }
-        self.destination() == fd
-            || match self {
-                Self::Dup(src, _, _) => *src == fd,
-                Self::Open(_, path, _) => path_fd(path) == Some(fd),
-                _ => false,
-            }
+    }
+
+    fn references(&self, fd: RawFd) -> bool {
+        !self.same_fd() && (self.destination() == fd || self.source_fd() == Some(fd))
     }
 
     fn references_extra(&self) -> bool {
-        if self.same_fd() {
-            return false;
-        }
-        self.destination() >= 3
-            || match self {
-                Self::Dup(src, _, _) => *src >= 3,
-                Self::Open(_, path, _) => path_fd(path).is_some_and(|n| n >= 3),
-                _ => false,
-            }
+        !self.same_fd() && (self.destination() >= 3 || self.source_fd().is_some_and(|n| n >= 3))
     }
 }
 
@@ -610,7 +615,7 @@ pub(super) fn apply(actions: &[Action<'_>], pipe_limit: usize, session: &mut Ses
         diagnostic!("redirection: {e}");
         return false;
     }
-    apply_protected(actions, pipe_limit, session, 0).is_ok()
+    apply_protected(actions, pipe_limit, session, 0, None).is_ok()
 }
 
 #[derive(Clone, Copy)]
@@ -619,28 +624,151 @@ pub(super) enum ApplyFailure {
     Trap(Flow),
 }
 
+// A backup must avoid all sources and destinations, including closed
+// numbers. For long lists merge consecutive numbers once, so a single
+// failed probe skips a whole reserved range even beyond a free gap.
+fn reserved_ranges(actions: &[Action<'_>]) -> Vec<(RawFd, RawFd)> {
+    let mut ranges = Vec::new();
+    for action in actions.iter().filter(|a| !a.same_fd()) {
+        let dst = action.destination();
+        ranges.push((dst, dst));
+        if let Some(src) = action.source_fd() {
+            ranges.push((src, src));
+        }
+    }
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, last| {
+        if next.0 > last.1.saturating_add(1) {
+            return false;
+        }
+        last.1 = next.1;
+        true
+    });
+    ranges
+}
+
+pub(super) struct Undo<'a> {
+    // Ordinary builtins keep the three most common slots on the stack.
+    // Deferred redirects keep all entries in their ordered restore list.
+    pub(super) exec: bool,
+    pub(super) standard: &'a mut [SavedFd],
+    pub(super) stdin_replaced: &'a mut bool,
+    pub(super) extra: &'a mut Vec<(RawFd, SavedFd)>,
+}
+
+impl Undo<'_> {
+    fn save(
+        &mut self,
+        session: &mut Session,
+        action: &Action<'_>,
+        actions: &[Action<'_>],
+        ranges: &[(RawFd, RawFd)],
+        opened_on_target: bool,
+    ) -> io::Result<()> {
+        let fd = action.destination();
+        let slot = self.standard.get_mut(fd as usize);
+        if slot.as_ref().map_or_else(
+            || self.extra.iter().any(|(n, _)| *n == fd),
+            |s| !matches!(s, SavedFd::Unchanged),
+        ) {
+            return Ok(());
+        }
+        let mut original = if opened_on_target {
+            SavedFd::Closed
+        } else {
+            SavedFd::capture_redirect(session, action, actions, ranges)?
+        };
+        // A live descriptor can survive a lower soft limit, but dup2
+        // cannot put it back after a temporary close. Exec closes
+        // permanently and only needs restoration on failure.
+        if action.closes_fd()
+            && !self.exec
+            && let SavedFd::Open(file) = &original
+            && file.as_raw_fd() < fd
+        {
+            let mut limit = std::mem::MaybeUninit::uninit();
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if fd as libc::rlim_t >= unsafe { limit.assume_init() }.rlim_cur {
+                return Err(io::Error::from_raw_os_error(libc::EMFILE));
+            }
+        }
+        if fd == 0 {
+            // A trap may have replaced stdin while the source was opening.
+            *self.stdin_replaced = session.stdin_replaced;
+        }
+        original.suspend_pipe(session, fd);
+        match slot {
+            Some(slot) => *slot = original,
+            None => self.extra.push((fd, original)),
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn apply_protected(
     actions: &[Action<'_>],
     pipe_limit: usize,
     session: &mut Session,
     status: u8,
+    mut undo: Option<Undo<'_>>,
 ) -> Result<(), ApplyFailure> {
+    let ranges = if undo.is_some() && actions.len() >= 16 {
+        reserved_ranges(actions)
+    } else {
+        Vec::new()
+    };
     for (index, a) in actions.iter().enumerate() {
+        // Open each source before saving its destination. This preserves file
+        // creation on a failed save and frees a here input's writer for reuse.
+        let fail_save = |error| {
+            a.report_save_error(error);
+            ApplyFailure::At(index)
+        };
+        let mut save = |session: &mut Session, opened_on_target| {
+            if let Some(undo) = &mut undo {
+                undo.save(session, a, actions, &ranges, opened_on_target)?;
+            }
+            Ok(())
+        };
+        let mut save_open = |session: &mut Session, mut opened: OwnedFd| {
+            let source = opened.as_raw_fd();
+            if let Err(error) = save(session, source == a.destination()) {
+                // A free slot reserved for a later redirect can hold the
+                // source until dup2. Free its original slot for the backup.
+                if source >= fd::FIRST_NONSTANDARD
+                    && !actions.iter().any(|action| action.references(source))
+                    && let Ok(copy) = fd::duplicate_except(source, fd::FIRST_NONSTANDARD, |_| false)
+                {
+                    opened = copy.into();
+                    if save(session, false).is_ok() {
+                        return Ok(opened);
+                    }
+                }
+                // The open itself may have occupied a closed stderr.
+                drop(opened);
+                return Err(fail_save(error));
+            }
+            Ok(opened)
+        };
         match a {
             Action::HereInput(dest, body) => {
-                let redirected = here_input::open(body, pipe_limit, session).and_then(|fd| {
-                    if fd.as_raw_fd() != *dest {
-                        return duplicate(fd.as_raw_fd(), *dest);
-                    }
+                let fail = |error: io::Error| {
+                    diagnostic!("here-document: {}", crate::builtins::os_message(&error));
+                    ApplyFailure::At(index)
+                };
+                let fd = here_input::open(body, pipe_limit, session).map_err(fail)?;
+                let fd = save_open(session, fd)?;
+                if fd.as_raw_fd() != *dest {
+                    let result = duplicate(fd.as_raw_fd(), *dest);
+                    drop(fd);
+                    result.map_err(fail)?;
+                } else {
                     if unsafe { libc::fcntl(*dest, libc::F_SETFD, 0) } < 0 {
-                        return Err(io::Error::last_os_error());
+                        return Err(fail(io::Error::last_os_error()));
                     }
                     let _ = fd.into_raw_fd();
-                    Ok(())
-                });
-                if let Err(error) = redirected {
-                    diagnostic!("here-document: {}", crate::builtins::os_message(&error));
-                    return Err(ApplyFailure::At(index));
                 }
             }
             Action::Open(dest, path, flags) => {
@@ -649,9 +777,11 @@ pub(super) fn apply_protected(
                 else {
                     return Err(ApplyFailure::At(index));
                 };
+                let fd = save_open(session, fd)?;
                 if fd.as_raw_fd() == *dest {
                     let _ = fd.into_raw_fd();
                 } else if let Err(error) = duplicate(fd.as_raw_fd(), *dest) {
+                    drop(fd);
                     diagnostic!("{dest}: {}", crate::builtins::os_message(&error));
                     return Err(ApplyFailure::At(index));
                 }
@@ -660,6 +790,7 @@ pub(super) fn apply_protected(
                 if src == dst {
                     continue;
                 }
+                save(session, false).map_err(fail_save)?;
                 if let Err(error) = duplicate(*src, *dst) {
                     if error.raw_os_error() == Some(libc::EBADF) {
                         match label {
@@ -674,6 +805,7 @@ pub(super) fn apply_protected(
                 }
             }
             Action::Close(fd) | Action::CloseMoved(fd) => {
+                save(session, false).map_err(fail_save)?;
                 unsafe { libc::close(*fd) };
             }
         }
@@ -751,9 +883,43 @@ pub(super) enum SavedFd {
     Pipe(std::rc::Weak<fd::Endpoint>),
 }
 
+// A descriptor opened before a lower soft limit can still be live on
+// entry. An exec close must take effect before the next operand expands.
+// Only on failed restoration, allow dup2 to put that number back. No
+// command runs under the temporary limit and the hard limit never changes.
+fn restore_duplicate(src: RawFd, dest: RawFd) -> io::Result<()> {
+    let Err(error) = duplicate(src, dest) else {
+        return Ok(());
+    };
+    if error.raw_os_error() != Some(libc::EBADF) {
+        return Err(error);
+    }
+    let mut limit = std::mem::MaybeUninit::uninit();
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
+        return Err(error);
+    }
+    let limit = unsafe { limit.assume_init() };
+    let needed = dest as libc::rlim_t + 1;
+    if needed <= limit.rlim_cur || needed > limit.rlim_max {
+        return Err(error);
+    }
+    let raised = libc::rlimit {
+        rlim_cur: needed,
+        ..limit
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } != 0 {
+        return Err(error);
+    }
+    let result = duplicate(src, dest);
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    result
+}
+
 impl SavedFd {
-    // Call only after all reservations that can fail. A saved endpoint
-    // belongs to the outer command even if a nested exec reuses its number.
+    // Record each suspended endpoint for restoration even if a later
+    // redirect fails. A nested exec may reuse its original number.
     pub(super) fn suspend_pipe(&mut self, session: &Session, fd: RawFd) {
         if fd < fd::FIRST_NONSTANDARD || !matches!(self, Self::Open(_)) {
             return;
@@ -779,6 +945,7 @@ impl SavedFd {
 
     pub(super) fn restore_all(
         session: &mut Session,
+        stdin_replaced: bool,
         saved: impl IntoIterator<Item = (RawFd, Self)>,
     ) -> io::Result<()> {
         let mut result = Ok(());
@@ -789,19 +956,25 @@ impl SavedFd {
                 session.substitutions.replaced(fd);
                 coprocess::replaced(session, fd);
             }
+            let restores_input = fd == 0 && !matches!(original, Self::Unchanged);
             if let Err(e) = original.restore(fd) {
                 result = Err(e);
+            } else if restores_input {
+                // The inner exec no longer owns stdin. In particular,
+                // lastpipe still needs to restore the outer reader.
+                session.stdin_replaced = stdin_replaced;
             }
         }
         result
     }
 
-    pub(super) fn capture_redirect(
+    fn capture_redirect(
         session: &mut Session,
         action: &Action<'_>,
         actions: &[Action<'_>],
+        ranges: &[(RawFd, RawFd)],
     ) -> io::Result<Self> {
-        Self::capture(action, actions).inspect_err(|_| {
+        Self::capture_from(action, actions, ranges).inspect_err(|_| {
             // Bash closes n>&- even if it cannot reserve an undo descriptor.
             // Retire its owner before another pipe can reuse the number.
             if let Action::Close(fd) = action {
@@ -812,12 +985,28 @@ impl SavedFd {
     }
 
     pub(super) fn capture(action: &Action<'_>, actions: &[Action<'_>]) -> io::Result<Self> {
+        Self::capture_from(action, actions, &[])
+    }
+
+    fn capture_from(
+        action: &Action<'_>,
+        actions: &[Action<'_>],
+        ranges: &[(RawFd, RawFd)],
+    ) -> io::Result<Self> {
         let fd = action.destination();
-        let reserved = |n| actions.iter().any(|a| a.references(n));
-        match fd::duplicate_except(fd, fd::SHELL_FD_MIN, reserved)
-            .or_else(|_| fd::duplicate_except(fd, fd::FIRST_NONSTANDARD, reserved))
+        let reserved_end = |n| {
+            if ranges.is_empty() {
+                return actions.iter().any(|a| a.references(n)).then_some(n);
+            }
+            let i = ranges.partition_point(|&(_, end)| end < n);
+            ranges
+                .get(i)
+                .and_then(|&(start, end)| (start <= n).then_some(end))
+        };
+        match fd::duplicate_skipping(fd, fd::SHELL_FD_MIN, reserved_end)
+            .or_else(|_| fd::duplicate_skipping(fd, fd::FIRST_NONSTANDARD, reserved_end))
         {
-            Ok(file) => Ok(Self::Open(fd::PrivateFile::track(file))),
+            Ok(file) => Ok(Self::Open(fd::PrivateFile::backup(file))),
             Err(e) if e.raw_os_error() == Some(libc::EBADF) => Ok(Self::Closed),
             Err(e) => Err(e),
         }
@@ -832,12 +1021,12 @@ impl SavedFd {
             Self::Closed => {
                 unsafe { libc::close(fd) };
             }
-            Self::Open(file) => duplicate(file.as_raw_fd(), fd)?,
+            Self::Open(file) => restore_duplicate(file.as_raw_fd(), fd)?,
             Self::Pipe(saved) => {
                 if let Some(end) = saved.upgrade()
                     && let Some((file, flags)) = end.resume(fd)
                 {
-                    if let Err(error) = duplicate(file.as_raw_fd(), fd) {
+                    if let Err(error) = restore_duplicate(file.as_raw_fd(), fd) {
                         end.detach();
                         return Err(error);
                     }
@@ -860,6 +1049,24 @@ impl SavedFd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_ranges_include_sources_and_keep_unreserved_gaps() {
+        let actions = [
+            Action::Close(12),
+            Action::Dup(10, 10, None),
+            Action::Open(15, "/dev/fd/11", libc::O_RDONLY),
+            Action::Dup(13, 12, None),
+            Action::CloseMoved(16),
+            Action::HereInput(9, b""),
+            Action::Close(i32::MAX),
+            Action::Close(i32::MAX),
+        ];
+        assert_eq!(
+            reserved_ranges(&actions),
+            [(9, 9), (11, 13), (15, 16), (i32::MAX, i32::MAX)]
+        );
+    }
 
     #[test]
     fn only_effective_actions_relocate_private_files() {

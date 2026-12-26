@@ -6,6 +6,8 @@ use std::os::fd::RawFd;
 #[derive(Default)]
 pub(super) struct Scope {
     restore: Vec<(RawFd, SavedFd)>,
+    stdin_replaced: bool,
+    exec: bool,
     changed: Vec<(RawFd, bool)>,
     isolated: bool,
     permanent: bool,
@@ -118,15 +120,13 @@ impl Scope {
             }
             let actions = std::slice::from_ref(&action);
             protect_fds(actions)?;
-            if !self.permanent
-                && (name.is_none() || close)
-                && !self.restore.iter().any(|(n, _)| *n == r.fd)
-            {
-                let mut original = SavedFd::capture_redirect(session, &action, actions)?;
-                original.suspend_pipe(session, r.fd);
-                self.restore.push((r.fd, original));
-            }
-            match apply_protected(actions, libc::PIPE_BUF, session, status) {
+            let undo = (!self.permanent).then_some(Undo {
+                exec: self.exec,
+                standard: &mut [],
+                stdin_replaced: &mut self.stdin_replaced,
+                extra: &mut self.restore,
+            });
+            match apply_protected(actions, libc::PIPE_BUF, session, status, undo) {
                 Ok(()) => {}
                 Err(ApplyFailure::At(_)) => return Ok(false),
                 Err(ApplyFailure::Trap(flow)) => {
@@ -183,7 +183,7 @@ impl Scope {
                 fd_replaced(session, fd, closed);
             }
         } else {
-            SavedFd::restore_all(session, self.restore.into_iter().rev())?;
+            SavedFd::restore_all(session, self.stdin_replaced, self.restore.into_iter().rev())?;
         }
         Ok(())
     }
@@ -273,10 +273,10 @@ fn command(
     let compound = cmd.compound.is_some();
     let isolated_null =
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
-    let selected = builtin(&cmd, status, session).is_some();
-    let persistent = selected && builtin::deferred_trace_release(&cmd, session);
-    let exec_release = selected && builtin::exec_trace_release(&cmd, session);
-    let (preapplied, pending) = if selected {
+    let selected = builtin(&cmd, status, session);
+    let persistent = selected.is_some() && builtin::deferred_trace_release(&cmd, session);
+    let exec_release = selected.is_some() && builtin::exec_trace_release(&cmd, session);
+    let (preapplied, pending) = if selected.is_some() {
         builtin::preapply_trace_fd(&cmd, session, persistent || exec_release)
     } else {
         (None, None)
@@ -289,6 +289,7 @@ fn command(
     let ran = Cell::new(false);
     let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
+        exec: matches!(selected, Some(Builtin::Exec)),
         enclosing_depth: cmd.enclosing_redirect_depth,
         preapplied_trace_fd: preapplied.get(),
         exec_trace_release: pending.filter(|_| exec_release),

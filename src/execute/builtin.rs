@@ -1011,10 +1011,7 @@ fn silent_redirect(
             }
             unsafe { libc::close(dest) };
         } else {
-            diagnostic!(
-                "redirection: {dest}: {}",
-                crate::builtins::os_message(&io::Error::last_os_error())
-            );
+            Action::Open(dest, path, flags).report_save_error(io::Error::last_os_error());
             return Ok(redirect_failure(cmd, session));
         }
     }
@@ -1186,9 +1183,9 @@ fn run_redirected_builtin(
             };
             return Ok(Flow::Continue(status));
         }
-        // Reserve the same descriptor as the ordinary redirect, including
-        // failure at RLIMIT_NOFILE. A byte-only builtin can write to the file
-        // directly, avoiding two changes to the process-wide stdout.
+        // Keep the direct writer's reserve-before-open guarantee. With
+        // one spare descriptor a truncating open could destroy the file
+        // before the attempt to save stdout reports the failure.
         let reservation = SavedFd::capture(&actions[0], actions)?;
         let fd = match open_redirect(path, *flags, session, last_status) {
             Ok(Some(fd)) => fd,
@@ -1256,42 +1253,22 @@ fn run_redirected_builtin(
     let mut deferred = pending.filter(|_| persistent);
     let exec_pending = pending.filter(|_| exec_release);
     let mut saved = [const { SavedFd::Unchanged }; 3];
+    let mut stdin_replaced = false;
     let mut extra = Vec::new();
-    if !stage_owns_redirects(cmd, session, final_command)
-        && (!final_command || can_install_trap(builtin, cmd, session) || session.traps.catches(0))
-    {
-        for action in actions {
-            if action.same_fd() {
-                continue;
-            }
-            let fd = action.destination();
-            let slot = saved.get_mut(fd as usize);
-            if slot
-                .as_ref()
-                .is_some_and(|s| !matches!(s, SavedFd::Unchanged))
-                || extra.iter().any(|(n, _)| *n == fd)
-            {
-                continue;
-            }
-            let original = match SavedFd::capture_redirect(session, action, actions) {
-                Ok(original) => original,
-                Err(error) => {
-                    if let Some(outer) = preapplied {
-                        session.release_temp_trace_fd(outer);
-                        session.reattach_trace_fd(outer);
-                    }
-                    return Err(error);
-                }
-            };
-            match slot {
-                Some(slot) => *slot = original,
-                None => extra.push((fd, original)),
-            }
-        }
-    }
-    for (fd, original) in &mut extra {
-        original.suspend_pipe(session, *fd);
-    }
+    let restore = !stage_owns_redirects(cmd, session, final_command)
+        && (!final_command || can_install_trap(builtin, cmd, session) || session.traps.catches(0));
+    let redirection = apply_protected(
+        actions,
+        here_pipe_limit(Some(builtin), cmd),
+        session,
+        last_status,
+        restore.then_some(Undo {
+            exec: matches!(builtin, Builtin::Exec),
+            standard: &mut saved,
+            stdin_replaced: &mut stdin_replaced,
+            extra: &mut extra,
+        }),
+    );
     // Only a descriptor that the undo below reopens can carry the caller's
     // sink again. A body may have closed and reused that number.
     let restored_outer_trace = preapplied.flatten().filter(|&fd| {
@@ -1300,12 +1277,6 @@ fn run_redirected_builtin(
             |s| !matches!(s, SavedFd::Unchanged),
         )
     });
-    let redirection = apply_protected(
-        actions,
-        here_pipe_limit(Some(builtin), cmd),
-        session,
-        last_status,
-    );
     let applied = redirection.is_ok();
     let old_input = session.stdin_redirected;
     if applied && actions.iter().any(|a| a.destination() == 0) {
@@ -1350,6 +1321,7 @@ fn run_redirected_builtin(
     }
     if let Err(error) = SavedFd::restore_all(
         session,
+        stdin_replaced,
         saved
             .into_iter()
             .enumerate()

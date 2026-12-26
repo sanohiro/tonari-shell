@@ -1,5 +1,66 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-27 · Redirect order and EOF / リダイレクトの順序と EOF
+
+Run `test_temporary_pipe_redirect_child_releases_duplicate` in
+`tests/shell.py`. The parent redirects fd 3 temporarily around a
+background job, restores it, sends another line, and closes it.
+GNU Bash 5.2.37 and 5.3.20 and the old Tonari print `timeout` before
+`before` and `after`. Tonari now prints `done` before those two lines.
+No public writer remains and the child never restores the parent's
+descriptors. Keeping an inaccessible writer can deadlock the reader.
+
+With `ulimit -n 5` and a subsequent `echo "$?"`, both GNU versions and
+Tonari write foo to x with `echo foo >x 2>&1`. With `echo foo >x 2>y`
+both files are created empty and status is 1. Tonari reports the failed
+save with its pathname in one diagnostic. An inert final command can
+still omit restoration, as in `test_final_mapfile_with_one_spare_fd`.
+The single direct writer keeps the [existing protection](compatibility/runtime-audit-v3.md)
+against truncation. At limit 4 with only 0–2 open, `echo foo >x; echo "$?"`
+reports 1 in both shells. Tonari leaves x untouched. Bash creates or
+truncates it before discovering it cannot save stdout.
+
+上記のテストでは、親が記述子3を一時的に変更して子を起動し、復元後に
+もう1行送って閉じる。両版の Bash と旧 Tonari は `timeout`、新 Tonari は
+`done` の後に `before` と `after` を出す。子が復元することのない書き込み端を
+残すと読み手が永久に待つため、破棄する。上限5で後続のコマンドがある場合、
+標準エラーを複製する例は成功し、別ファイルへ向ける例は空ファイル2個を
+作って終了値1になる。Tonari は退避できないパスを1回で報告する。
+復元不要の最終コマンドでは従来通り退避を省くことがある。
+単一ファイルに直接書く経路では既存内容の保護を優先する。上限4で
+上記の echo が終了値1になるとき、Bash は x を作成または空にするが
+Tonari は変更しない。
+
+In `test_lastpipe_restores_input_after_nested_temporary_redirect`,
+`echo piped | f <<<temp` runs `f(){ exec <<<inner; }` with lastpipe on.
+Restoring fd 0 also restores whether it had been replaced. The next
+read gets `outer` in both shells. Without the temporary input, Tonari
+keeps the intentional permanent replacement (`inner`), GNU restores
+`outer`. On Linux at limit 4, `echo abc 2>&- >>out` fails to save stdout.
+Tonari closes the temporary file before diagnosing failure. GNU Bash
+5.3.20 can write that diagnostic into out despite stderr being closed.
+Tonari also refuses a temporary close of a live descriptor above a
+lowered limit if an undo copy succeeded but dup2 could never restore
+it. See `test_redirect_failed_move_preserves_above_limit_descriptor`.
+
+上記の lastpipe の例では、標準入力を復元するときに恒久変更の有無も戻し、
+次の read は両方で outer を得る。一時変更がない場合は従来の仕様通り
+Tonari は inner、GNU は outer。上限4で標準エラーを閉じた上記の例では、
+GNU 版で out に混入する診断を Tonari は書かない。上限を下げた後も
+有効な記述子については、退避できても復元できない一時的な close を拒否する。
+
+After `exec 20>&1; ulimit -Sn 15`, `exec -- 20>&-` succeeds in both
+shells. With `exec 20>&- 3>&20`, the second redirect fails in both.
+GNU 5.3.20 loses fd 20. Tonari preserves it for the caller because the
+failed setup should be reversible. This requires the hard limit to
+still permit fd 20. Check inheritance in a child after
+raising the limit in `test_redirect_exec_failed_setup_restores_above_limit`.
+
+上記の上限変更後も両者で exec による恒久的な close は成功する。
+後続の複製が失敗した場合、GNU 5.3.20 は記述子20を失う。Tonari は
+設定失敗時にハード上限が許す範囲で20を復元する。上限を元に戻した後の
+子プロセスへの継承も上記のテストで確認する。
+
 ## 2026-12-27 · printf assignments / printf の代入
 
 GNU Bash 5.2.37, 5.3.20 and Tonari print `foo:0:3` for

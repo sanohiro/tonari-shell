@@ -1,5 +1,64 @@
 # Startup and execution / 起動と実行性能
 
+<a id="redirect-backups-1227"></a>
+## 2026-12-27 · Saving descriptors / 記述子の退避
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C locale, `cargo build --release --locked`
+(GNU). Compare `c8f1c10` (4,016,392 B), sequential backup with child
+cleanup (4,017,288 B), range lookup `fd54502` (4,026,440 B), Bash 5.3.20.
+The first trial opened the single direct output file before saving
+stdout. Restore the existing reserve-first behavior for that separate
+path to keep files intact on failure. All rows use `:` with multiple
+redirects. No perf or macOS available.
+
+Run `python3 tools/bench_redirect_backups.py "$OLD" "$FIRST" "$NEW" "$BASH53"`.
+Use absolute paths and omit FIRST for a base comparison. Each process opens
+N descriptors starting at 300, redirects them to stderr and verifies
+restoration on the first and last. The last number is the start of N
+reserved closes, or zero for none. Rotate seven measurements after one
+warmup. Median [min, max] ms including launch.
+
+Linux の上記 GNU 版3本と Bash を絶対パスで指定。初回版は逐次退避と子での
+解放を実装した段階。別経路の単一ファイル直接出力は退避失敗時の保護のため
+従来の順序に戻した。表は複数指定の `:`。300から N 個の記述子を開き、
+標準エラーへ付け替えて最初と最後の復元を確認する。末尾の数は閉じる
+N 個の開始番号で、0 は追加指定なし。予熱後に順序を変えて7回測り、
+起動込みのミリ秒で中央値 [最小, 最大] を示す。perf と macOS は未測定。
+
+| N × repeats / 回数 | Base / 旧 | First / 初回 | Ranges / 範囲 | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| 32 x 8, reserved=10 | 6.04 [5.93, 6.20] | 6.12 [5.94, 6.28] | 1.57 [1.48, 1.63] | 2.44 [2.33, 2.52] |
+| 32 x 8, reserved=11 | 5.82 [5.80, 5.95] | 5.87 [5.81, 5.99] | 1.53 [1.48, 1.72] | 2.46 [2.30, 2.65] |
+| 32 x 8, reserved=0 | 1.19 [1.13, 1.31] | 1.21 [1.11, 1.26] | 1.17 [1.13, 1.41] | 1.78 [1.70, 1.95] |
+| 32 x 2, reserved=10 | 2.17 [2.12, 2.22] | 2.15 [2.13, 2.35] | 1.05 [1.02, 1.19] | 1.35 [1.32, 1.71] |
+| 64 x 8, reserved=10 | 22.64 [22.36, 82.85] | 23.76 [22.61, 95.57] | 2.42 [2.25, 9.67] | 4.03 [3.67, 9.49] |
+| 64 x 8, reserved=11 | 71.08 [26.38, 88.96] | 94.05 [26.76, 108.91] | 2.68 [2.47, 10.38] | 4.76 [3.87, 13.52] |
+| 64 x 8, reserved=0 | 1.82 [1.57, 7.74] | 1.66 [1.57, 6.35] | 1.57 [1.51, 2.12] | 2.76 [2.53, 3.22] |
+| 64 x 2, reserved=10 | 7.10 [6.34, 9.05] | 7.43 [6.60, 7.86] | 1.52 [1.32, 6.23] | 1.84 [1.72, 3.75] |
+| 128 x 8, reserved=10 | 100.02 [99.78, 101.41] | 102.98 [102.39, 103.56] | 3.95 [3.82, 4.16] | 6.72 [6.58, 6.86] |
+| 128 x 8, reserved=11 | 99.00 [98.74, 102.42] | 102.52 [101.63, 106.09] | 4.03 [3.84, 4.31] | 6.63 [6.54, 6.94] |
+| 128 x 8, reserved=0 | 2.34 [2.30, 2.46] | 2.37 [2.31, 2.58] | 2.32 [2.25, 2.51] | 4.00 [3.96, 4.20] |
+| 128 x 2, reserved=10 | 30.76 [30.32, 98.70] | 32.58 [29.51, 108.61] | 2.00 [1.80, 6.32] | 3.25 [2.62, 4.01] |
+
+With 128 backups and closes from 10, each original command discarded
+16,384 fcntl copies and scanned the action list for each. Skipping just
+the initial range took 4.09 ms for eight commands but 98.50 ms when
+the closes began at 11. Merge the ranges once for long lists so either
+case needs at most one rejected copy per backup for that range.
+
+With stdout and stderr on /dev/null, time
+`x=$( { { sleep .15; :; } & } >/dev/null; printf x); [[ $x == x ]]`
+through shell exit. Median [min, max] ms for seven runs was
+164.17 [164.02,164.76] → 3.56 [1.42,4.15], Bash 164.14 [164.09,164.70].
+Redirecting just the background child took 1.33 → 1.52 ms, Bash 3.41 ms.
+
+128個の退避と10からの閉じる指定で、従来は1コマンドで16,384個の
+複製を捨て、毎回指定一覧を検索した。先頭の範囲だけ飛ばす試作は8回で
+4.09 ms、開始を11に変えると98.50 ms。長い一覧の範囲を統合して、
+どちらも各退避で同じ範囲を繰り返し試さずに済む。上記の置換では両出力を
+/dev/null に向け、終了まで7回計測。子に残った書き込み端を解放すると
+sleep の終了前に置換結果を取得できた。
+
 <a id="printf-state-1227"></a>
 ## 2026-12-27 · printf output and capture / printf の出力とコマンド置換
 
