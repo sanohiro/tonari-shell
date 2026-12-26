@@ -7,7 +7,7 @@ use std::os::fd::RawFd;
 pub(super) struct Scope {
     restore: Vec<(RawFd, SavedFd)>,
     stdin_replaced: bool,
-    commit_last: bool,
+    exec: bool,
     changed: Vec<(RawFd, bool)>,
     isolated: bool,
     permanent: bool,
@@ -60,6 +60,12 @@ impl Scope {
                     // Open first so /dev/fd and duplicate sources see the original table.
                     let source;
                     let action = action(&r);
+                    if self.exec
+                        && let Some(fd) = action.source_fd()
+                        && SavedFd::pending_close(&self.restore, fd)
+                    {
+                        return Err(io::Error::other(format!("{fd}: Bad file descriptor")));
+                    }
                     protect_fds(std::slice::from_ref(&action))?;
                     let fd = match action {
                         Action::Open(_, path, flags) => {
@@ -121,7 +127,7 @@ impl Scope {
             let actions = std::slice::from_ref(&action);
             protect_fds(actions)?;
             let undo = (!self.permanent).then_some(Undo {
-                commit_last: self.commit_last,
+                exec: self.exec,
                 standard: &mut [],
                 stdin_replaced: &mut self.stdin_replaced,
                 extra: &mut self.restore,
@@ -147,10 +153,7 @@ impl Scope {
         child_redirects: bool,
         captured: &Cell<Option<u8>>,
     ) -> Option<(Flow, usize)> {
-        let commit = self.commit_last;
-        let count = redirects.len();
-        for (index, raw) in redirects.into_iter().enumerate() {
-            self.commit_last = commit && index + 1 == count;
+        for raw in redirects {
             let line = raw.line;
             let flow = match self.redirect(session, raw, status, captured) {
                 Ok(true) => continue,
@@ -292,7 +295,7 @@ fn command(
     let ran = Cell::new(false);
     let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
-        commit_last: cmd.words.len() == 1 && matches!(selected, Some(Builtin::Exec)),
+        exec: matches!(selected, Some(Builtin::Exec)),
         enclosing_depth: cmd.enclosing_redirect_depth,
         preapplied_trace_fd: preapplied.get(),
         exec_trace_release: pending.filter(|_| exec_release),

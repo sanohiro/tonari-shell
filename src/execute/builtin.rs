@@ -1263,7 +1263,7 @@ fn run_redirected_builtin(
         session,
         last_status,
         restore.then_some(Undo {
-            commit_last: matches!(builtin, Builtin::Exec) && cmd.words.len() == 1,
+            exec: matches!(builtin, Builtin::Exec),
             standard: &mut saved,
             stdin_replaced: &mut stdin_replaced,
             extra: &mut extra,

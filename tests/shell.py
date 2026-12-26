@@ -1884,6 +1884,24 @@ done""", 0, b"1\n2\n3\nf4\nf5\n")
         self.compare("""exec 7>&1; limit=$(ulimit -Sn); ulimit -Sn 5
 exec 7>&-; echo "$?"; ulimit -Sn "$limit"; [[ ! -e /dev/fd/7 ]]""", 0, b"0\n")
 
+    def test_redirect_exec_closes_above_limit(self):
+        setup = 'n=7; exec 7>&1; limit=$(ulimit -Sn); ulimit -Sn 5; '
+        for cmd in ("exec -- 7>&-", "exec -c 7>&-", "exec -- {n}>&-", "exec 7>&- 7>&-"):
+            self.compare(setup + cmd + '; echo "$?"; ulimit -Sn "$limit"; [[ ! -e /dev/fd/7 ]]',
+                         0, b"0\n")
+        self.compare('exec 8>&1; ' + setup + 'exec 7>&- 8>&-; echo "$?"; '
+                     'ulimit -Sn "$limit"; [[ ! -e /dev/fd/7 && ! -e /dev/fd/8 ]]', 0, b"0\n")
+        self.compare(setup + 'exec /bin/echo done 7>&-; echo fallback', 0, b"done\n")
+
+    def test_redirect_exec_failed_setup_restores_above_limit(self):
+        for later in ("3>&20", "3</dev/fd/20", "{x}>&20", "3<missing"):
+            source = f"""exec 20>&1; limit=$(ulimit -Sn); ulimit -Sn 15
+exec 20>&- {later}; echo "$?"; ulimit -Sn "$limit"
+/bin/sh -c 'test -e /dev/fd/20 && echo kept'"""
+            result = self.command(TONARI, source)
+            self.assertEqual((result.returncode, result.stdout), (0, b"1\nkept\n"), result.stderr)
+            self.assertTrue(result.stderr)
+
     def test_temporary_pipe_redirect_child_releases_duplicate(self):
         # A child waiting for EOF must not hold a private copy of fd 3.
         # The parent still needs fd 3 after the temporary redirect returns.

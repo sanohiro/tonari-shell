@@ -38,6 +38,18 @@ trap's output destination. See the [regressions](compatibility.md#2026-12-27--re
 トラップが `exec >out` を実行した場合も、開いた後で退避すれば
 トラップが選んだ出力先が残る。
 
+On this host, `exec 7>&1; ulimit -Sn 5; exec -- 7>&-; echo "$?"`
+repeatedly printed 1 instead of 0 with `2ebfeda`. The temporary-close
+guard treated exec options as a temporary command. For an exec close
+above the new limit, mark the descriptor close-on-exec until commit.
+On rollback restore its original flags in place, since dup2 cannot
+reopen the number. Run `tests/shell.py` with `-k above_limit`.
+
+同環境の `2ebfeda` では上記の例で 0 の代わりに 1 が再現した。
+オプション付き exec も一時変更とみなしていた。上限以上の番号は
+dup2 で復元できないため、exec が確定するまで close-on-exec を
+設定し、失敗したら元のフラグに戻す。上記テストで確認できる。
+
 ## 2026-12-27 · printf output state / printf の出力状態
 
 Linux x86-64 WSL2, Tonari 1.0.1 (`/usr/libexec/tonari/bash`, also

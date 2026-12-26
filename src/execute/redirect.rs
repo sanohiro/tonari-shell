@@ -578,7 +578,7 @@ impl Action<'_> {
         }
     }
 
-    fn source_fd(&self) -> Option<RawFd> {
+    pub(super) fn source_fd(&self) -> Option<RawFd> {
         match self {
             Self::Dup(src, _, _) => Some(*src),
             Self::Open(_, path, _) => path_fd(path),
@@ -650,22 +650,25 @@ fn reserved_ranges(actions: &[Action<'_>]) -> Vec<(RawFd, RawFd)> {
 pub(super) struct Undo<'a> {
     // Ordinary builtins keep the three most common slots on the stack.
     // Deferred redirects keep all entries in their ordered restore list.
-    pub(super) commit_last: bool,
+    pub(super) exec: bool,
     pub(super) standard: &'a mut [SavedFd],
     pub(super) stdin_replaced: &'a mut bool,
     pub(super) extra: &'a mut Vec<(RawFd, SavedFd)>,
 }
 
 impl Undo<'_> {
+    fn pending_close(&self, fd: RawFd) -> bool {
+        self.exec && SavedFd::pending_close(self.extra, fd)
+    }
+
     fn save(
         &mut self,
         session: &mut Session,
-        index: usize,
+        action: &Action<'_>,
         actions: &[Action<'_>],
         ranges: &[(RawFd, RawFd)],
         opened_on_target: bool,
     ) -> io::Result<()> {
-        let action = &actions[index];
         let fd = action.destination();
         let slot = self.standard.get_mut(fd as usize);
         if slot.as_ref().map_or_else(
@@ -680,10 +683,9 @@ impl Undo<'_> {
             SavedFd::capture_redirect(session, action, actions, ranges)?
         };
         // A live descriptor can survive a lower soft limit, but dup2
-        // cannot put it back after a temporary close. A final exec
-        // close needs no rollback if this is the last redirect.
+        // cannot put it back after a temporary close. For exec, defer
+        // the close until commit so a failed setup can undo it in place.
         if action.closes_fd()
-            && !(self.commit_last && index + 1 == actions.len())
             && let SavedFd::Open(file) = &original
             && file.as_raw_fd() < fd
         {
@@ -692,7 +694,16 @@ impl Undo<'_> {
                 return Err(io::Error::last_os_error());
             }
             if fd as libc::rlim_t >= unsafe { limit.assume_init() }.rlim_cur {
-                return Err(io::Error::from_raw_os_error(libc::EMFILE));
+                if !self.exec {
+                    return Err(io::Error::from_raw_os_error(libc::EMFILE));
+                }
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                if flags < 0
+                    || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                original = SavedFd::CloseOnExec(flags);
             }
         }
         if fd == 0 {
@@ -723,13 +734,20 @@ pub(super) fn apply_protected(
     for (index, a) in actions.iter().enumerate() {
         // Open each source before saving its destination. This preserves file
         // creation on a failed save and frees a here input's writer for reuse.
+        if let Some(undo) = &undo
+            && let Some(src) = a.source_fd()
+            && undo.pending_close(src)
+        {
+            diagnostic!("{src}: Bad file descriptor");
+            return Err(ApplyFailure::At(index));
+        }
         let fail_save = |error| {
             a.report_save_error(error);
             ApplyFailure::At(index)
         };
         let mut save = |session: &mut Session, opened_on_target| {
             if let Some(undo) = &mut undo {
-                undo.save(session, index, actions, &ranges, opened_on_target)?;
+                undo.save(session, a, actions, &ranges, opened_on_target)?;
             }
             Ok(())
         };
@@ -807,7 +825,9 @@ pub(super) fn apply_protected(
             }
             Action::Close(fd) | Action::CloseMoved(fd) => {
                 save(session, false).map_err(fail_save)?;
-                unsafe { libc::close(*fd) };
+                if !undo.as_ref().is_some_and(|u| u.pending_close(*fd)) {
+                    unsafe { libc::close(*fd) };
+                }
             }
         }
     }
@@ -881,6 +901,7 @@ pub(super) enum SavedFd {
     Unchanged,
     Closed,
     Open(fd::PrivateFile),
+    CloseOnExec(i32),
     Pipe(std::rc::Weak<fd::Endpoint>),
 }
 
@@ -901,7 +922,17 @@ impl SavedFd {
         }
     }
 
+    pub(super) fn pending_close(saved: &[(RawFd, Self)], fd: RawFd) -> bool {
+        fd >= fd::FIRST_NONSTANDARD
+            && saved
+                .iter()
+                .any(|(n, entry)| *n == fd && matches!(entry, Self::CloseOnExec(_)))
+    }
+
     pub(super) fn commit(&self, fd: RawFd) {
+        if matches!(self, Self::CloseOnExec(_)) {
+            unsafe { libc::close(fd) };
+        }
         // Let fd_replaced retire the original endpoint on a permanent exec.
         if let Self::Pipe(saved) = self
             && let Some(end) = saved.upgrade()
@@ -919,7 +950,7 @@ impl SavedFd {
         for (fd, original) in saved {
             // A nested command may have reused the temporarily vacant
             // number. Its new owner must not later close the restored fd.
-            if fd >= fd::FIRST_NONSTANDARD {
+            if fd >= fd::FIRST_NONSTANDARD && !matches!(original, Self::CloseOnExec(_)) {
                 session.substitutions.replaced(fd);
                 coprocess::replaced(session, fd);
             }
@@ -989,6 +1020,11 @@ impl SavedFd {
                 unsafe { libc::close(fd) };
             }
             Self::Open(file) => duplicate(file.as_raw_fd(), fd)?,
+            Self::CloseOnExec(flags) => {
+                if unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
             Self::Pipe(saved) => {
                 if let Some(end) = saved.upgrade()
                     && let Some((file, flags)) = end.resume(fd)
