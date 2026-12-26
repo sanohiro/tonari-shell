@@ -12,6 +12,7 @@ use tonari_time_locales::numeric::{self, Numeric};
 struct Variables<'a, 'args> {
     shell: &'a mut Session,
     bindings: Option<&'a mut super::Bindings>,
+    prefixes: Vec<(String, Option<super::Variable>)>,
     capture: bool,
     has_target: bool,
     private: Option<Box<Session>>,
@@ -33,34 +34,46 @@ impl Variables<'_, '_> {
         if let Some(bindings) = &mut self.bindings {
             self.shell.reveal_output_binding(target, bindings);
         }
-        let session = self.write();
-        if let Err(error) = session.assign_builtin_target(target, value) {
+        if let Err(error) = self.assign(target, value) {
             if error == crate::session::SUBSCRIPT_RANGE {
                 diagnostic!("printf: {target}: bad array subscript");
                 return crate::Flow::Continue(1);
             }
             diagnostic!("printf: {target}: {error}");
-            return session.assignment_failure(target, error, 1);
+            return self.read().assignment_failure(target, error, 1);
         }
         crate::Flow::Continue(status)
     }
 
     fn assign_count(&mut self, name: &str, count: usize) -> Result<(), &'static str> {
-        let mut digits = itoa::Buffer::new();
-        let value = digits.format(count);
-        // Direct writes bypass a command prefix, but later conversions
-        // (including a write through a nameref) still see that prefix.
-        if let Some(outer) = self
-            .bindings
-            .as_mut()
-            .and_then(|b| b.variables.get_mut(name))
+        // A direct write makes the outer value visible to later expressions.
+        // GNU still resolves a scalar nameref write into the temporary slot.
+        if let Some(bindings) = &mut self.bindings
+            && let Some((key, outer)) = bindings.variables.remove_entry(name)
         {
-            let temporary = self.shell.variables.remove(name);
-            self.shell.restore_binding(name, outer.take());
-            let result = self.shell.assign_builtin_target(name, value);
-            *outer = self.shell.variables.remove(name);
-            self.shell.restore_binding(name, temporary);
-            return result;
+            if self.shell.has_namerefs {
+                self.prefixes.push((key, self.shell.variables.remove(name)));
+            }
+            self.shell.restore_binding(name, outer);
+        }
+        self.assign(name, itoa::Buffer::new().format(count))
+    }
+
+    fn assign(&mut self, name: &str, value: &str) -> Result<(), &'static str> {
+        if !self.prefixes.is_empty() {
+            let base = super::array::subscript(name).map_or(name, |(base, _)| base);
+            if self.shell.is_nameref(base)
+                && let Some(target) = self.shell.scalar_reference_target(base)
+                && let Some((key, temporary)) = self.prefixes.iter_mut().find(|(k, _)| k == target)
+            {
+                // Keep subscript evaluation and its side effects on this path.
+                let outer = self.shell.variables.remove(key.as_str());
+                self.shell.restore_binding(key, temporary.take());
+                let result = self.shell.assign_builtin_target(name, value);
+                *temporary = self.shell.variables.remove(key.as_str());
+                self.shell.restore_binding(key, outer);
+                return result;
+            }
         }
         self.write().assign_builtin_target(name, value)
     }
@@ -171,6 +184,7 @@ pub(crate) fn execute(
     let mut variables = Variables {
         shell: session,
         bindings,
+        prefixes: Vec::new(),
         capture: capture.is_some(),
         has_target: target.is_some(),
         private: None,

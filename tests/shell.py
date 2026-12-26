@@ -4833,6 +4833,14 @@ x=t builtin printf -v r 'ab%nc' x; echo ":$?:$x"
 x=t command printf 'a%nb%n' x x; echo ":$?:$x" """,
                      0, b"ab:0:1\n:0:2\nab:0:2\n")
 
+    def test_printf_count_prefix_keeps_outer_effects(self):
+        self.compare("""x=1; x=3 printf -v 'a[x++]' 'a%n' x; echo "$x:${!a[*]}"
+a=(left right); declare -n n='a[1]'
+a=t printf 'a%nb%n' a n; echo ":$?:${a[*]}"
+declare -n r=x; x=t printf -v 'r[i++]' 'ab%nc' x; echo "$x:$i"
+BASH_XTRACEFD=1 printf 'x%n' BASH_XTRACEFD; echo "alive:$?:$BASH_XTRACEFD" """,
+                     0, b"2:1\nab:0:1 2\n2:1\nxalive:0:1\n")
+
     def test_printf_count_rejects_unassignable_references(self):
         for decl in ("declare -n r='a[-1]'", "declare -n r"):
             source = decl + r"""
