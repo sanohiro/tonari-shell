@@ -4815,6 +4815,41 @@ history -d 1602; history -w saved; history 1; head -n 2 saved; tail -n 1 saved""
         self.assertIn(b"brace expansion exceeds byte limit", result.stderr)
         self.assertFalse((self.cwd / "sentinel").exists())
 
+    def test_printf_count_writes_through_a_command_prefix(self):
+        source = r"""x=old; y=outer
+x=new y=temp printf 'foo%n' x; echo ":$?:$x:$y"
+x=new builtin printf 'x%n' x; echo ":$?:$x"
+x=new command printf -v text 'abc%n%d%n' x 12 x; echo "$?:$x:$text"
+a=(left right); a=temp printf 'XY%n' a; echo ":${a[*]}"
+declare -n r=x
+x=temp printf 'abc%n' r; echo ":$x"
+v=$(x=temp printf 'ok%n' x; echo ":$x"); echo "$v:$x" """
+        self.compare(source, 0, b"foo:0:3:outer\nx:0:1\n0:5:abc12\nXY:2 right\nabc:5\nok:2:5\n")
+
+    def test_printf_count_rejects_unassignable_references(self):
+        for decl in ("declare -n r='a[-1]'", "declare -n r"):
+            source = decl + r"""
+printf 'a%nb' r; echo ":$?"
+printf -v text 'c%nd' r; echo "$text:$?"
+v=$(printf 'e%nf' r); echo "$v:$?" """
+            for shell, status in ((TONARI, 1), (BASH, 0)):
+                run = self.command(shell, source)
+                self.assertEqual(run.stdout, f"ab:{status}\ncd:{status}\nef:{status}\n".encode())
+                self.assertTrue(run.stderr)
+
+    def test_printf_failed_warning_flush_stops_later_counts(self):
+        for shell in (BASH, TONARI):
+            run = self.command(shell, r"""printf '%d\n%n' a n b m c p >&-
+echo "$?/$n/${m-unset}/${p-unset}" """)
+            self.assertEqual(run.stdout, b"1/2/unset/unset\n", run.stderr)
+            self.assertEqual(run.stderr.count(b"write error"), 1, run.stderr)
+
+    def test_printf_repeated_warning_flush_preserves_tail(self):
+        run = self.command(TONARI, r"""printf '%1024d\nZ%n' $(printf 'bad n %.0s' {1..160})
+echo ":$?/$n" """)
+        self.assertEqual(run.stdout, (b"0".rjust(1024) + b"\nZ") * 160 + b":1/1026\n")
+        self.assertEqual(run.stderr.count(b"invalid number"), 160)
+
     def test_readonly_printf_count_signals_failure(self):
         result = self.command(TONARI, """readonly n=9; printf '%n' n 2>/dev/null; echo "$? $n" """)
         self.assertEqual((result.returncode, result.stdout), (0, b"1 9\n"))
@@ -10247,6 +10282,39 @@ printf() { echo overridden; }; z=$(printf '%s' hi); echo "$z"''',
                      0, b"<ab><parent><0><><parent>overridden\n")
         if self.command(BASH, '[[ -n $BASHPID ]]').returncode == 0:
             self.compare('x=$(printf "%s" "$BASHPID"); [[ -n $BASHPID ]] && [[ $x != "$BASHPID" ]]', 0)
+
+    def test_captured_printf_preserves_trace_descriptor(self):
+        for cmd in ('printf -v BASH_XTRACEFD %s 2', 'builtin printf -vref 2',
+                    'command printf -- xx%n BASH_XTRACEFD', 'printf "$fmt" "$name"',
+                    'printf -v output xx%n ref'):
+            source = f"""exec 9>&1; BASH_XTRACEFD=9; declare -n ref=BASH_XTRACEFD
+fmt=xx%n; name=BASH_XTRACEFD
+x=$({cmd}); echo "alive:$?:$BASH_XTRACEFD" >&9"""
+            self.compare(source, 0, b"alive:0:9\n")
+        self.compare("""exec 9>&1
+x=$(printf '%s%n' 123456789 BASH_XTRACEFD 12 BASH_XTRACEFD)
+echo "alive:$x" >&9""", 0, b"alive:12345678912\n")
+        self.compare("""exec 9>&1
+x=$(printf -v BASH_XTRACEFD '000000002%n' BASH_XTRACEFD)
+echo alive >&9""", 0, b"alive\n")
+
+    def test_captured_printf_uses_child_subscript_and_locale_state(self):
+        self.compare("""x=$(printf -v 'a[BASH_SUBSHELL-1]' %s 42); echo "$?/${a-unset}" """,
+                     0, b"0/unset\n")
+        for name, call in (("LC_CTYPE", "printf %q é"), ("LC_NUMERIC", "printf %f 0")):
+            for suffix in ("", "; :"):
+                source = f"""unset LC_ALL; LANG=C.UTF-8; declare -n {name}='tmp[RANDOM]'
+RANDOM=137; before=$RANDOM; RANDOM=137; x=$({call}{suffix}); [[ $before == "$RANDOM" ]]"""
+                self.compare(source, 0, b"")
+
+    def test_printf_nested_invalid_time_formats(self):
+        for fmt, expected in (("%(" * 256 + "%(abc)T", "%(" * 256 + "abc"),
+                              ("%(" * 256 + ")x" * 256 + "%(abc)T", "%(" * 256 + ")x" * 256 + "abc"),
+                              ("%(" * 256 + "%(a(b)c)T%(tail)T", "%(" * 256 + "a(b)ctail")):
+            for shell in (TONARI, BASH):
+                run = self.command(shell, 'printf "$1" 0', 'shell', fmt)
+                self.assertEqual((run.returncode, run.stdout), (0, expected.encode()))
+                self.assertEqual(run.stderr.count(b"invalid time format"), 256)
 
     def test_captured_printf_associative_target_process_state(self):
         (self.cwd / "sub").mkdir()
