@@ -40,15 +40,21 @@ trap's output destination. See the [regressions](compatibility.md#2026-12-27--re
 
 On this host, `exec 7>&1; ulimit -Sn 5; exec -- 7>&-; echo "$?"`
 repeatedly printed 1 instead of 0 with `2ebfeda`. The temporary-close
-guard treated exec options as a temporary command. For an exec close
-above the new limit, mark the descriptor close-on-exec until commit.
-On rollback restore its original flags in place, since dup2 cannot
-reopen the number. Run `tests/shell.py` with `-k above_limit`.
+guard treated exec options as a temporary command. Deferring the close
+in `3db38b1` let `3>"$(echo leaked >&20; echo /dev/null)"` still write
+after `exec 20>&1; ulimit -Sn 15; exec 20>&-` in the same redirect list.
+Close immediately instead. If rollback cannot reach the old number, raise
+only the soft limit for that dup2 within the current hard limit, then reset
+it. No shell code runs during the retry. Run `tests/shell.py` with
+`-k above_limit`.
 
 同環境の `2ebfeda` では上記の例で 0 の代わりに 1 が再現した。
-オプション付き exec も一時変更とみなしていた。上限以上の番号は
-dup2 で復元できないため、exec が確定するまで close-on-exec を
-設定し、失敗したら元のフラグに戻す。上記テストで確認できる。
+オプション付き exec も一時変更とみなしていた。`3db38b1` のように
+閉じるのを遅らせると、同じ指定一覧にある後続のコマンド置換が
+閉じたはずの記述子20へ書けた。指定順に閉じ、失敗時に元の番号を
+復元できない場合だけ、ハード上限の範囲内でソフト上限を上げて
+dup2 を再試行し、すぐに戻す。この間シェルの入力は実行しない。
+上記テストで確認できる。
 
 ## 2026-12-27 · printf output state / printf の出力状態
 

@@ -60,12 +60,6 @@ impl Scope {
                     // Open first so /dev/fd and duplicate sources see the original table.
                     let source;
                     let action = action(&r);
-                    if self.exec
-                        && let Some(fd) = action.source_fd()
-                        && SavedFd::pending_close(&self.restore, fd)
-                    {
-                        return Err(io::Error::other(format!("{fd}: Bad file descriptor")));
-                    }
                     protect_fds(std::slice::from_ref(&action))?;
                     let fd = match action {
                         Action::Open(_, path, flags) => {

@@ -1894,13 +1894,26 @@ exec 7>&-; echo "$?"; ulimit -Sn "$limit"; [[ ! -e /dev/fd/7 ]]""", 0, b"0\n")
         self.compare(setup + 'exec /bin/echo done 7>&-; echo fallback', 0, b"done\n")
 
     def test_redirect_exec_failed_setup_restores_above_limit(self):
-        for later in ("3>&20", "3</dev/fd/20", "{x}>&20", "3<missing"):
+        for later in ("3>&20", "3</dev/fd/20", "3</dev/fd//20", "{x}>&20", "3<missing"):
             source = f"""exec 20>&1; limit=$(ulimit -Sn); ulimit -Sn 15
-exec 20>&- {later}; echo "$?"; ulimit -Sn "$limit"
+exec 20>&- {later}; echo "$?"; ulimit -Sn; ulimit -Sn "$limit"
 /bin/sh -c 'test -e /dev/fd/20 && echo kept'"""
             result = self.command(TONARI, source)
-            self.assertEqual((result.returncode, result.stdout), (0, b"1\nkept\n"), result.stderr)
+            self.assertEqual((result.returncode, result.stdout), (0, b"1\n15\nkept\n"), result.stderr)
             self.assertTrue(result.stderr)
+
+    def test_redirect_exec_above_limit_close_visible_during_expansion(self):
+        setup = 'exec 20>&1; ulimit -Sn 15; exec 20>&- '
+        self.compare(setup + '20>&20; echo "$?"; [[ ! -e /dev/fd/20 ]]', 0, b"0\n")
+        source = setup + '3>"$(echo leaked >&20; echo /dev/null)"; echo "$?"'
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout), (0, b"0\n"))
+        self.assertIn(b"Bad file descriptor", result.stderr)
+        reopen = setup + '20>"${ ulimit -Sn 100; echo /dev/null; }"'
+        self.compare(reopen + '; echo "$?"; [[ -e /dev/fd/20 ]]', 0, b"0\n", minimum=53)
+        result = self.command(TONARI, reopen + ' 3<missing; echo "$?"; echo retained >&20')
+        self.assertEqual((result.returncode, result.stdout), (0, b"1\nretained\n"), result.stderr)
+        self.assertTrue(result.stderr)
 
     def test_temporary_pipe_redirect_child_releases_duplicate(self):
         # A child waiting for EOF must not hold a private copy of fd 3.

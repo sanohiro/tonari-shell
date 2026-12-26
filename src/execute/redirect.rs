@@ -578,7 +578,7 @@ impl Action<'_> {
         }
     }
 
-    pub(super) fn source_fd(&self) -> Option<RawFd> {
+    fn source_fd(&self) -> Option<RawFd> {
         match self {
             Self::Dup(src, _, _) => Some(*src),
             Self::Open(_, path, _) => path_fd(path),
@@ -657,10 +657,6 @@ pub(super) struct Undo<'a> {
 }
 
 impl Undo<'_> {
-    fn pending_close(&self, fd: RawFd) -> bool {
-        self.exec && SavedFd::pending_close(self.extra, fd)
-    }
-
     fn save(
         &mut self,
         session: &mut Session,
@@ -683,9 +679,10 @@ impl Undo<'_> {
             SavedFd::capture_redirect(session, action, actions, ranges)?
         };
         // A live descriptor can survive a lower soft limit, but dup2
-        // cannot put it back after a temporary close. For exec, defer
-        // the close until commit so a failed setup can undo it in place.
+        // cannot put it back after a temporary close. Exec closes
+        // permanently and only needs restoration on failure.
         if action.closes_fd()
+            && !self.exec
             && let SavedFd::Open(file) = &original
             && file.as_raw_fd() < fd
         {
@@ -694,16 +691,7 @@ impl Undo<'_> {
                 return Err(io::Error::last_os_error());
             }
             if fd as libc::rlim_t >= unsafe { limit.assume_init() }.rlim_cur {
-                if !self.exec {
-                    return Err(io::Error::from_raw_os_error(libc::EMFILE));
-                }
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-                if flags < 0
-                    || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                original = SavedFd::CloseOnExec(flags);
+                return Err(io::Error::from_raw_os_error(libc::EMFILE));
             }
         }
         if fd == 0 {
@@ -734,13 +722,6 @@ pub(super) fn apply_protected(
     for (index, a) in actions.iter().enumerate() {
         // Open each source before saving its destination. This preserves file
         // creation on a failed save and frees a here input's writer for reuse.
-        if let Some(undo) = &undo
-            && let Some(src) = a.source_fd()
-            && undo.pending_close(src)
-        {
-            diagnostic!("{src}: Bad file descriptor");
-            return Err(ApplyFailure::At(index));
-        }
         let fail_save = |error| {
             a.report_save_error(error);
             ApplyFailure::At(index)
@@ -825,9 +806,7 @@ pub(super) fn apply_protected(
             }
             Action::Close(fd) | Action::CloseMoved(fd) => {
                 save(session, false).map_err(fail_save)?;
-                if !undo.as_ref().is_some_and(|u| u.pending_close(*fd)) {
-                    unsafe { libc::close(*fd) };
-                }
+                unsafe { libc::close(*fd) };
             }
         }
     }
@@ -901,8 +880,41 @@ pub(super) enum SavedFd {
     Unchanged,
     Closed,
     Open(fd::PrivateFile),
-    CloseOnExec(i32),
     Pipe(std::rc::Weak<fd::Endpoint>),
+}
+
+// A descriptor opened before a lower soft limit can still be live on
+// entry. An exec close must take effect before the next operand expands.
+// Only on failed restoration, allow dup2 to put that number back. No
+// command runs under the temporary limit and the hard limit never changes.
+fn restore_duplicate(src: RawFd, dest: RawFd) -> io::Result<()> {
+    let Err(error) = duplicate(src, dest) else {
+        return Ok(());
+    };
+    if error.raw_os_error() != Some(libc::EBADF) {
+        return Err(error);
+    }
+    let mut limit = std::mem::MaybeUninit::uninit();
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
+        return Err(error);
+    }
+    let limit = unsafe { limit.assume_init() };
+    let needed = dest as libc::rlim_t + 1;
+    if needed <= limit.rlim_cur || needed > limit.rlim_max {
+        return Err(error);
+    }
+    let raised = libc::rlimit {
+        rlim_cur: needed,
+        ..limit
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } != 0 {
+        return Err(error);
+    }
+    let result = duplicate(src, dest);
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    result
 }
 
 impl SavedFd {
@@ -922,17 +934,7 @@ impl SavedFd {
         }
     }
 
-    pub(super) fn pending_close(saved: &[(RawFd, Self)], fd: RawFd) -> bool {
-        fd >= fd::FIRST_NONSTANDARD
-            && saved
-                .iter()
-                .any(|(n, entry)| *n == fd && matches!(entry, Self::CloseOnExec(_)))
-    }
-
     pub(super) fn commit(&self, fd: RawFd) {
-        if matches!(self, Self::CloseOnExec(_)) {
-            unsafe { libc::close(fd) };
-        }
         // Let fd_replaced retire the original endpoint on a permanent exec.
         if let Self::Pipe(saved) = self
             && let Some(end) = saved.upgrade()
@@ -950,7 +952,7 @@ impl SavedFd {
         for (fd, original) in saved {
             // A nested command may have reused the temporarily vacant
             // number. Its new owner must not later close the restored fd.
-            if fd >= fd::FIRST_NONSTANDARD && !matches!(original, Self::CloseOnExec(_)) {
+            if fd >= fd::FIRST_NONSTANDARD {
                 session.substitutions.replaced(fd);
                 coprocess::replaced(session, fd);
             }
@@ -1019,17 +1021,12 @@ impl SavedFd {
             Self::Closed => {
                 unsafe { libc::close(fd) };
             }
-            Self::Open(file) => duplicate(file.as_raw_fd(), fd)?,
-            Self::CloseOnExec(flags) => {
-                if unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
+            Self::Open(file) => restore_duplicate(file.as_raw_fd(), fd)?,
             Self::Pipe(saved) => {
                 if let Some(end) = saved.upgrade()
                     && let Some((file, flags)) = end.resume(fd)
                 {
-                    if let Err(error) = duplicate(file.as_raw_fd(), fd) {
+                    if let Err(error) = restore_duplicate(file.as_raw_fd(), fd) {
                         end.detach();
                         return Err(error);
                     }

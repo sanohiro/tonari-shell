@@ -52,12 +52,13 @@ GNU 版で out に混入する診断を Tonari は書かない。上限を下げ
 After `exec 20>&1; ulimit -Sn 15`, `exec -- 20>&-` succeeds in both
 shells. With `exec 20>&- 3>&20`, the second redirect fails in both.
 GNU 5.3.20 loses fd 20. Tonari preserves it for the caller because the
-failed setup should be reversible. Check inheritance in a child after
+failed setup should be reversible. This requires the hard limit to
+still permit fd 20. Check inheritance in a child after
 raising the limit in `test_redirect_exec_failed_setup_restores_above_limit`.
 
 上記の上限変更後も両者で exec による恒久的な close は成功する。
 後続の複製が失敗した場合、GNU 5.3.20 は記述子20を失う。Tonari は
-設定失敗時に元に戻せるよう20を維持する。上限を元に戻した後の
+設定失敗時にハード上限が許す範囲で20を復元する。上限を元に戻した後の
 子プロセスへの継承も上記のテストで確認する。
 
 ## 2026-12-27 · printf assignments / printf の代入
