@@ -1,5 +1,36 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-27 · Redirect order and EOF / リダイレクトの順序と EOF
+
+Run `test_temporary_pipe_redirect_child_releases_duplicate` in
+`tests/shell.py`. The parent redirects fd 3 temporarily around a
+background job, restores it, sends another line, and closes it.
+GNU Bash 5.2.37 and 5.3.20 and the old Tonari print `timeout` before
+`before` and `after`. Tonari now prints `done` before those two lines.
+No public writer remains and the child never restores the parent's
+descriptors. Keeping an inaccessible writer can deadlock the reader.
+
+With `ulimit -n 5` and a subsequent `echo "$?"`, both GNU versions and
+Tonari write foo to x with `echo foo >x 2>&1`. With `echo foo >x 2>y`
+both files are created empty and status is 1. Tonari reports the failed
+save with its pathname in one diagnostic. An inert final command can
+still omit restoration, as in `test_final_mapfile_with_one_spare_fd`.
+The single direct writer keeps the [existing protection](compatibility/runtime-audit-v3.md)
+against truncation. At limit 4 with only 0–2 open, `echo foo >x; echo "$?"`
+reports 1 in both shells. Tonari leaves x untouched. Bash creates or
+truncates it before discovering it cannot save stdout.
+
+上記のテストでは、親が記述子3を一時的に変更して子を起動し、復元後に
+もう1行送って閉じる。両版の Bash と旧 Tonari は `timeout`、新 Tonari は
+`done` の後に `before` と `after` を出す。子が復元することのない書き込み端を
+残すと読み手が永久に待つため、破棄する。上限5で後続のコマンドがある場合、
+標準エラーを複製する例は成功し、別ファイルへ向ける例は空ファイル2個を
+作って終了値1になる。Tonari は退避できないパスを1回で報告する。
+復元不要の最終コマンドでは従来通り退避を省くことがある。
+単一ファイルに直接書く経路では既存内容の保護を優先する。上限4で
+上記の echo が終了値1になるとき、Bash は x を作成または空にするが
+Tonari は変更しない。
+
 ## 2026-12-27 · printf assignments / printf の代入
 
 GNU Bash 5.2.37, 5.3.20 and Tonari print `foo:0:3` for

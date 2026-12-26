@@ -118,15 +118,11 @@ impl Scope {
             }
             let actions = std::slice::from_ref(&action);
             protect_fds(actions)?;
-            if !self.permanent
-                && (name.is_none() || close)
-                && !self.restore.iter().any(|(n, _)| *n == r.fd)
-            {
-                let mut original = SavedFd::capture_redirect(session, &action, actions)?;
-                original.suspend_pipe(session, r.fd);
-                self.restore.push((r.fd, original));
-            }
-            match apply_protected(actions, libc::PIPE_BUF, session, status) {
+            let undo = (!self.permanent).then_some(Undo {
+                standard: &mut [],
+                extra: &mut self.restore,
+            });
+            match apply_protected(actions, libc::PIPE_BUF, session, status, undo) {
                 Ok(()) => {}
                 Err(ApplyFailure::At(_)) => return Ok(false),
                 Err(ApplyFailure::Trap(flow)) => {

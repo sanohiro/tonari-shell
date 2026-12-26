@@ -1862,6 +1862,22 @@ done""", 0, b"1\n2\n3\nf4\nf5\n")
             result = self.command(sh, source)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
+    def test_temporary_pipe_redirect_child_releases_duplicate(self):
+        # A child waiting for EOF must not hold a private copy of fd 3.
+        # The parent still needs fd 3 after the temporary redirect returns.
+        source = """exec 9<>gate
+exec 3> >(cat >result; echo done >&9); p=$!
+echo before >&3
+{ { if read -t 1 x <&9; then echo "$x"; else echo timeout; fi; } & q=$!; } REDIRECT
+echo after >&3; exec 3>&-
+wait "$p"; wait "$q"; cat result"""
+        os.mkfifo(self.cwd / "gate")
+        for redirect in ("3>&-", "3>other", "3>&1", "3>&- 4>&-"):
+            with self.subTest(redirect=redirect):
+                result = self.command(TONARI, source.replace("REDIRECT", redirect))
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"done\nbefore\nafter\n", b""))
+
     def test_temporary_pipe_redirect_child_releases_backup(self):
         # The background shell waits for us. A copy of the hidden writer
         # in that child would prevent cat from signaling EOF until timeout.

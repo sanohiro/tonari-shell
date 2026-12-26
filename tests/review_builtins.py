@@ -94,6 +94,48 @@ set -- x; shift '　1' 2>/dev/null; echo "$?/$#"
             for shell in (reference, candidate):
                 checked(shell, argv, expected, extra)
 
+        # Each open precedes its own undo reservation. Two spare descriptors
+        # suffice for an open followed by dup, or for a short here string
+        # whose writer has already closed when the reader replaces stdin.
+        for shell in (reference, candidate):
+            for limit, command, status, files in [
+                (5, "echo foo >x 2>&1", 0, {"x": b"foo\n"}),
+                (5, "echo foo >x 2>y", 1, {"x": b"", "y": b""}),
+                (5, "y=y; echo foo >x 2>$y", 1, {"x": b"", "y": b""}),
+                (4, "{ echo foo; } >x", 1, {"x": b""}),
+                (4, ": >x", 1, {"x": b""}),
+            ]:
+                source = f'ulimit -n {limit}; {command}; echo "$?"'
+                result = checked(shell, ["-c", source], (0, f"{status}\n".encode()))
+                if status:
+                    assert (b"y:" if "y" in files else b"x:") in result.stderr, result
+                else:
+                    assert not result.stderr, result
+                for name, contents in files.items():
+                    assert (root / name).read_bytes() == contents, result
+                    (root / name).unlink()
+            # Tonari's direct writers reserve stdout first, so exhausting
+            # the last spare descriptor leaves existing contents intact.
+            # GNU opens and truncates the file before reporting failure.
+            for writer in ("echo foo", "printf %s foo", "pwd"):
+                (root / "x").write_bytes(b"keep")
+                source = f'ulimit -n 4; {writer} >x; echo "$?"'
+                result = checked(shell, ["-c", source], (0, b"1\n"))
+                assert b"x:" in result.stderr, result
+                expected = b"keep" if shell == candidate else b""
+                assert (root / "x").read_bytes() == expected, result
+                (root / "x").unlink()
+            for command in [
+                "{ read x; } <<<ok",
+                "trap : DEBUG; read x <<<ok",
+                "n=1; { read x; } <<<ok 2>&$n",
+                "{ read -u3 x; } 3<<<ok",
+                "exec 0<<<ok; read x",
+            ]:
+                source = f'ulimit -n 5; {command}; echo "$?:$x"; [[ ! -e /dev/fd/3 ]]'
+                result = checked(shell, ["-c", source], (0, b"0:ok\n"))
+                assert not result.stderr, result
+
         # A bulk declaration observes dynamic variables. Looking one up by name
         # evaluates it. Compare subsequent state in the same shell process.
         listings = r'''RANDOM=23; first=$RANDOM; second=$RANDOM

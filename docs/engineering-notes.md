@@ -1,5 +1,32 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · Redirect backups / リダイレクトの退避
+
+Linux x86-64 WSL2, `/tmp/pr1ship` (release, tree of `c8f1c10`).
+In `test_temporary_pipe_redirect_child_releases_duplicate` a background
+shell given `3>&-` still held the writer saved by its parent. It timed
+out instead of reading `done` after the parent restored and closed 3.
+The timeout repeated with `3>other` and `3>&1`. The old cleanup covered
+tracked endpoints only. Tag ordinary undo copies in the private file
+registry too, so the child drops them while keeping scripts and its tty.
+
+With `ulimit -n 5; echo foo >x 2>&1; echo "$?"` Tonari repeatedly
+reported 1 without creating x instead of writing foo and reporting 0.
+The builtin saved both destinations up front. Open each source before
+saving its own destination. This also lets a here string reuse its
+closed writer's slot. Run `tests/review_builtins.py` with Tonari and
+Bash. See [measurements](benchmarks.md#redirect-backups-1227).
+
+同環境・同版で、親が記述子3を復元して閉じても、上記の子シェルに
+退避した書き込み端が残り、`done` を読めず時間切れになった。閉じる場合も
+ファイルや標準出力へ切り替える場合も再現。追跡中のパイプに加え、通常の
+退避用記述子も子で破棄し、スクリプトと制御端末は維持する。
+
+上記の上限5の例では、両方を先に退避していたため x が作られず終了値1に
+なった。各入力元を開いた後で個別に退避すると x に foo が書かれ終了値0に
+なる。ヒアストリングも書き込み端を閉じた後の番号を再利用できる。
+検証は上記のテストと[計測結果](benchmarks.md#redirect-backups-1227)を参照。
+
 ## 2026-12-27 · printf output state / printf の出力状態
 
 Linux x86-64 WSL2, Tonari 1.0.1 (`/usr/libexec/tonari/bash`, also

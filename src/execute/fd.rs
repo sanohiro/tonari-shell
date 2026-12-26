@@ -84,10 +84,13 @@ pub(super) fn pipe_ends(session: &crate::Session) -> impl Iterator<Item = &Rc<En
 
 // A child may still use live public endpoints. It will never unwind the
 // parent's redirect scope, so its private copies must not delay EOF.
-pub(crate) fn discard_pipe_backups(session: &crate::Session) {
+pub(crate) fn discard_redirect_backups(session: &crate::Session) {
     for end in pipe_ends(session) {
         end.discard_backup();
     }
+    // A user can copy a pipe onto an ordinary descriptor. Its saved
+    // writer has no Endpoint, but it belongs to the same abandoned stack.
+    close_inherited_files(false);
 }
 
 impl Drop for Endpoint {
@@ -132,11 +135,16 @@ mod standard_at_exec {
 
 pub(crate) use standard_at_exec::restore as restore_standard_at_exec;
 
-// Only the abandoned stack of a forked script interpreter holds an empty slot.
+// Only an abandoned parent stack can hold an empty slot.
 type FileSlot = RefCell<Option<File>>;
 
+struct Registration {
+    slot: Weak<FileSlot>,
+    backup: bool,
+}
+
 thread_local! {
-    static PRIVATE: RefCell<Vec<Weak<FileSlot>>> = const { RefCell::new(Vec::new()) };
+    static PRIVATE: RefCell<Vec<Registration>> = const { RefCell::new(Vec::new()) };
 }
 
 // Scripts, the controlling tty and temporary redirection backups can all outlive
@@ -161,7 +169,7 @@ impl PrivateFile {
     pub(crate) fn duplicate(fd: BorrowedFd<'_>) -> io::Result<Self> {
         let raw = fd.as_raw_fd();
         let copy = duplicate_high(raw, |_| false)?;
-        Ok(Self::track(copy))
+        Ok(Self::track(copy, false))
     }
 
     pub(crate) fn new(file: File) -> io::Result<Self> {
@@ -175,15 +183,22 @@ impl PrivateFile {
         } else {
             file
         };
-        Ok(Self::track(file))
+        Ok(Self::track(file, false))
     }
 
-    pub(super) fn track(file: File) -> Self {
+    pub(super) fn backup(file: File) -> Self {
+        Self::track(file, true)
+    }
+
+    fn track(file: File, backup: bool) -> Self {
         let file = Rc::new(RefCell::new(Some(file)));
         PRIVATE.with_borrow_mut(|entries| {
-            entries.retain(|entry| entry.strong_count() != 0);
+            entries.retain(|entry| entry.slot.strong_count() != 0);
             crate::session::trim_vec(entries);
-            entries.push(Rc::downgrade(&file));
+            entries.push(Registration {
+                slot: Rc::downgrade(&file),
+                backup,
+            });
         });
         Self(file)
     }
@@ -192,17 +207,35 @@ impl PrivateFile {
 // A forked child entering a fresh interpreter never returns to its old stack.
 // Release its registered close-on-exec files before checking for foreign fds.
 pub(super) fn close_in_script_child() {
+    close_inherited_files(true);
+}
+
+fn close_inherited_files(all: bool) {
     PRIVATE.with_borrow_mut(|files| {
-        for file in files.drain(..).filter_map(|file| file.upgrade()) {
-            file.borrow_mut().take();
-        }
+        files.retain(|entry| {
+            if !all && !entry.backup {
+                return true;
+            }
+            if let Some(file) = entry.slot.upgrade() {
+                file.borrow_mut().take();
+            }
+            false
+        });
     });
 }
 
 pub(super) fn duplicate_except(
     fd: RawFd,
-    mut minimum: RawFd,
+    minimum: RawFd,
     reserved: impl Fn(RawFd) -> bool,
+) -> io::Result<File> {
+    duplicate_skipping(fd, minimum, |n| reserved(n).then_some(n))
+}
+
+pub(super) fn duplicate_skipping(
+    fd: RawFd,
+    mut minimum: RawFd,
+    reserved_end: impl Fn(RawFd) -> Option<RawFd>,
 ) -> io::Result<File> {
     loop {
         let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, minimum) };
@@ -210,10 +243,10 @@ pub(super) fn duplicate_except(
             return Err(io::Error::last_os_error());
         }
         let file = unsafe { File::from_raw_fd(copy) };
-        if !reserved(copy) {
+        let Some(end) = reserved_end(copy) else {
             return Ok(file);
-        }
-        minimum = copy
+        };
+        minimum = end
             .checked_add(1)
             .ok_or_else(|| io::Error::from_raw_os_error(libc::EMFILE))?;
     }
@@ -232,7 +265,7 @@ fn duplicate_high(fd: RawFd, reserved: impl Fn(RawFd) -> bool) -> io::Result<Fil
 
 pub(super) fn protect(reserved: impl Fn(RawFd) -> bool) -> io::Result<()> {
     PRIVATE.with_borrow(|files| {
-        for file in files.iter().filter_map(Weak::upgrade) {
+        for file in files.iter().filter_map(|entry| entry.slot.upgrade()) {
             let current = file.borrow().as_ref().unwrap().as_raw_fd();
             if reserved(current) {
                 let copy = duplicate_high(current, &reserved)?;
@@ -248,7 +281,7 @@ pub(crate) fn is_private(fd: RawFd) -> bool {
         && PRIVATE.with_borrow(|entries| {
             entries
                 .iter()
-                .filter_map(Weak::upgrade)
+                .filter_map(|entry| entry.slot.upgrade())
                 .any(|f| f.borrow().as_ref().unwrap().as_raw_fd() == fd)
         })
 }
