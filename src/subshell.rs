@@ -992,9 +992,7 @@ fn printf_target_needs_child(mut words: &[String], session: &Session) -> bool {
             Err(_) => return false,
         }
     }
-    if target.is_some_and(|name| {
-        !session.plain_read_target(name) && !session.discarded_printf_target(name)
-    }) {
+    if target.is_some_and(|name| !session.discarded_printf_target(name)) {
         return true;
     }
     // Dynamic widths and repeated formats can move %n to any operand.
@@ -1002,7 +1000,7 @@ fn printf_target_needs_child(mut words: &[String], session: &Session) -> bool {
         crate::session::printf::may_assign_count(format)
             && values
                 .iter()
-                .any(|v| parser::is_identifier(v) && !session.plain_read_target(v))
+                .any(|v| parser::is_identifier(v) && !session.discarded_printf_target(v))
     })
 }
 
@@ -1202,7 +1200,11 @@ fn capture_simple(
         };
         if !args.iter().all(|arg| {
             safe_capture_word(arg, session, external, plain_line, &capture_line)
-                || can_elide_child(session) && nested_output(arg, session, 0)
+                // A potentially assigning printf may still need a child
+                // after field expansion. Do not replay a nested diagnostic.
+                || (program != "printf" || args.first().and_then(Word::as_literal)
+                    .is_some_and(crate::session::printf::read_only_format))
+                    && can_elide_child(session) && nested_output(arg, session, 0)
         }) {
             return None;
         }

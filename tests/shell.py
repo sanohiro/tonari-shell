@@ -4826,6 +4826,13 @@ x=temp printf 'abc%n' r; echo ":$x"
 v=$(x=temp printf 'ok%n' x; echo ":$x"); echo "$v:$x" """
         self.compare(source, 0, b"foo:0:3:outer\nx:0:1\n0:5:abc12\nXY:2 right\nabc:5\nok:2:5\n")
 
+    def test_printf_count_keeps_prefix_visible_to_later_references(self):
+        self.compare("""x=old; declare -n r=x
+x=t printf 'a%nb%n' x r; echo ":$?:$x"
+x=t builtin printf -v r 'ab%nc' x; echo ":$?:$x"
+x=t command printf 'a%nb%n' x x; echo ":$?:$x" """,
+                     0, b"ab:0:1\n:0:2\nab:0:2\n")
+
     def test_printf_count_rejects_unassignable_references(self):
         for decl in ("declare -n r='a[-1]'", "declare -n r"):
             source = decl + r"""
@@ -10297,6 +10304,17 @@ echo "alive:$x" >&9""", 0, b"alive:12345678912\n")
         self.compare("""exec 9>&1
 x=$(printf -v BASH_XTRACEFD '000000002%n' BASH_XTRACEFD)
 echo alive >&9""", 0, b"alive\n")
+
+    def test_captured_printf_integer_target_keeps_trace_fd(self):
+        self.compare("""exec 9>&1; BASH_XTRACEFD=9
+x=$(printf -v RANDOM %s 'BASH_XTRACEFD=2'); echo alive >&9""", 0, b"alive\n")
+
+    def test_captured_printf_expands_nested_warning_once(self):
+        for args in (r"""-v IFS %s "$(echo -e '\0')" """, r"""'%s%n' "$(echo -e '\0')" IFS"""):
+            for shell in (TONARI, BASH):
+                run = self.command(shell, f'v=$(printf {args})')
+                self.assertEqual((run.returncode, run.stdout), (0, b""))
+                self.assertEqual(run.stderr.count(b"null byte"), 1, run.stderr)
 
     def test_captured_printf_uses_child_subscript_and_locale_state(self):
         self.compare("""x=$(printf -v 'a[BASH_SUBSHELL-1]' %s 42); echo "$?/${a-unset}" """,

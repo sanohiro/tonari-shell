@@ -30,7 +30,10 @@ impl Variables<'_, '_> {
         if self.capture && self.read().discarded_printf_target(target) {
             return crate::Flow::Continue(status);
         }
-        let session = self.destination(target);
+        if let Some(bindings) = &mut self.bindings {
+            self.shell.reveal_output_binding(target, bindings);
+        }
+        let session = self.write();
         if let Err(error) = session.assign_builtin_target(target, value) {
             if error == crate::session::SUBSCRIPT_RANGE {
                 diagnostic!("printf: {target}: bad array subscript");
@@ -42,13 +45,24 @@ impl Variables<'_, '_> {
         crate::Flow::Continue(status)
     }
 
-    // Both -v and %n write to the binding outside a command prefix.
-    // Captured invocations have no prefix and write to a private copy.
-    fn destination(&mut self, name: &str) -> &mut Session {
-        if let Some(bindings) = &mut self.bindings {
-            self.shell.reveal_output_binding(name, bindings);
+    fn assign_count(&mut self, name: &str, count: usize) -> Result<(), &'static str> {
+        let mut digits = itoa::Buffer::new();
+        let value = digits.format(count);
+        // Direct writes bypass a command prefix, but later conversions
+        // (including a write through a nameref) still see that prefix.
+        if let Some(outer) = self
+            .bindings
+            .as_mut()
+            .and_then(|b| b.variables.get_mut(name))
+        {
+            let temporary = self.shell.variables.remove(name);
+            self.shell.restore_binding(name, outer.take());
+            let result = self.shell.assign_builtin_target(name, value);
+            *outer = self.shell.variables.remove(name);
+            self.shell.restore_binding(name, temporary);
+            return result;
         }
-        self.write()
+        self.write().assign_builtin_target(name, value)
     }
 
     fn write(&mut self) -> &mut Session {
@@ -1130,10 +1144,7 @@ fn render<'args>(
                                     variables.pending_count = Some((name, out.len() - start));
                                 }
                             } else if let Err(error) =
-                                variables.destination(name).assign_builtin_target(
-                                    name,
-                                    itoa::Buffer::new().format(out.len() - start),
-                                )
+                                variables.assign_count(name, out.len() - start)
                             {
                                 args.flush_lines(out);
                                 diagnostic!("printf: {name}: {error}");
