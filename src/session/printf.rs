@@ -12,7 +12,7 @@ use tonari_time_locales::numeric::{self, Numeric};
 struct Variables<'a, 'args> {
     shell: &'a mut Session,
     bindings: Option<&'a mut super::Bindings>,
-    prefixes: Vec<(String, Option<super::Variable>)>,
+    prefixes: Vec<String>,
     capture: bool,
     has_target: bool,
     private: Option<Box<Session>>,
@@ -52,7 +52,7 @@ impl Variables<'_, '_> {
             && let Some((key, outer)) = bindings.variables.remove_entry(name)
         {
             if self.shell.has_namerefs {
-                self.prefixes.push((key, self.shell.variables.remove(name)));
+                self.prefixes.push(key);
             }
             self.shell.restore_binding(name, outer);
         }
@@ -61,18 +61,21 @@ impl Variables<'_, '_> {
 
     fn assign(&mut self, name: &str, value: &str) -> Result<(), &'static str> {
         if !self.prefixes.is_empty() {
-            let base = super::array::subscript(name).map_or(name, |(base, _)| base);
+            let element = super::array::subscript(name);
+            let base = element.map_or(name, |(base, _)| base);
             if self.shell.is_nameref(base)
                 && let Some(target) = self.shell.scalar_reference_target(base)
-                && let Some((key, temporary)) = self.prefixes.iter_mut().find(|(k, _)| k == target)
+                && self.prefixes.iter().any(|k| k == target)
             {
-                // Keep subscript evaluation and its side effects on this path.
-                let outer = self.shell.variables.remove(key.as_str());
-                self.shell.restore_binding(key, temporary.take());
-                let result = self.shell.assign_builtin_target(name, value);
-                *temporary = self.shell.variables.remove(key.as_str());
-                self.shell.restore_binding(key, outer);
-                return result;
+                // The temporary scalar will be discarded. Its subscript
+                // still evaluates in the outer environment, and assigning
+                // the temporary must not run the outer variable's hooks.
+                if let Some((_, expr)) = element {
+                    let index = crate::arithmetic::data_index(expr, self.shell)?;
+                    super::array::absolute_index(index, || Some(0))
+                        .ok_or(super::SUBSCRIPT_RANGE)?;
+                }
+                return Ok(());
             }
         }
         self.write().assign_builtin_target(name, value)
