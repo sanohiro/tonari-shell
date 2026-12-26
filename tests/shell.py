@@ -1862,6 +1862,28 @@ done""", 0, b"1\n2\n3\nf4\nf5\n")
             result = self.command(sh, source)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
 
+    def test_redirect_reservation_reuses_open_slot(self):
+        for redirects in (">out 4>&-", ">out 4>&1", "4>&- >out", ">out 4>&-" + " 6>&-" * 16):
+            self.compare(f'ulimit -n 5; echo ok {redirects}; echo "$?"', 0, b"0\n")
+            self.assertEqual((self.cwd / "out").read_bytes(), b"ok\n")
+
+    def test_redirect_save_error_keeps_closed_stderr(self):
+        for cmd in ("echo abc", "{ echo abc; }"):
+            (self.cwd / "out").write_bytes(b"old")
+            result = self.command(TONARI, f'ulimit -n 4; {cmd} 2>&- >>out; echo "$?"')
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"1\n", b""))
+            self.assertEqual((self.cwd / "out").read_bytes(), b"old")
+
+    def test_redirect_failed_move_preserves_above_limit_descriptor(self):
+        for move in ("3>&7-", "3>&7 7>&-", "3>&$n 7>&-"):
+            source = f"""n=7; exec 7>&1; limit=$(ulimit -Sn); ulimit -Sn 5
+: {move} 2>&1; echo "$?"; ulimit -Sn "$limit"; echo kept >&7"""
+            result = self.command(TONARI, source)
+            self.assertEqual((result.returncode, result.stdout), (0, b"1\nkept\n"), result.stderr)
+            self.assertTrue(result.stderr)
+        self.compare("""exec 7>&1; limit=$(ulimit -Sn); ulimit -Sn 5
+exec 7>&-; echo "$?"; ulimit -Sn "$limit"; [[ ! -e /dev/fd/7 ]]""", 0, b"0\n")
+
     def test_temporary_pipe_redirect_child_releases_duplicate(self):
         # A child waiting for EOF must not hold a private copy of fd 3.
         # The parent still needs fd 3 after the temporary redirect returns.
@@ -1938,6 +1960,19 @@ wait "$p"; wait "$q"; cat result"""
                 p = self.command(sh, "count=0; trap '((count++))' CHLD; value=" + expr +
                                  '; printf "%s/%s/%s" "$value" "$?" "$count"')
                 self.assertEqual((p.returncode, p.stdout), (0, expected))
+
+    def test_lastpipe_restores_input_after_nested_temporary_redirect(self):
+        source = """shopt -s lastpipe; exec <<<outer
+f() { exec <<<inner; }
+n=1; echo piped | STAGE
+read a; echo "$a" """
+        for stage in ("f <<<temp", "{ f; } <<<temp", "f <&-", "f <<<temp 2>&$n"):
+            self.compare(source.replace("STAGE", stage), 0, b"outer\n")
+        # Without a temporary input redirect, Tonari keeps the permanent
+        # replacement. Bash restores the pre-pipeline input in both cases.
+        for shell, expected in ((TONARI, b"inner\n"), (BASH, b"outer\n")):
+            result = self.command(shell, source.replace("STAGE", "f 2>/dev/null"))
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
 
     def test_lastpipe_terminal_signal_status_and_notification(self):
         for sh in self.shells_for(5):

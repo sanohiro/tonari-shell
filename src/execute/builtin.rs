@@ -1253,6 +1253,7 @@ fn run_redirected_builtin(
     let mut deferred = pending.filter(|_| persistent);
     let exec_pending = pending.filter(|_| exec_release);
     let mut saved = [const { SavedFd::Unchanged }; 3];
+    let mut stdin_replaced = false;
     let mut extra = Vec::new();
     let restore = !stage_owns_redirects(cmd, session, final_command)
         && (!final_command || can_install_trap(builtin, cmd, session) || session.traps.catches(0));
@@ -1262,7 +1263,9 @@ fn run_redirected_builtin(
         session,
         last_status,
         restore.then_some(Undo {
+            commit_last: matches!(builtin, Builtin::Exec) && cmd.words.len() == 1,
             standard: &mut saved,
+            stdin_replaced: &mut stdin_replaced,
             extra: &mut extra,
         }),
     );
@@ -1318,6 +1321,7 @@ fn run_redirected_builtin(
     }
     if let Err(error) = SavedFd::restore_all(
         session,
+        stdin_replaced,
         saved
             .into_iter()
             .enumerate()

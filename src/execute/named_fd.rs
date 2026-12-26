@@ -6,6 +6,8 @@ use std::os::fd::RawFd;
 #[derive(Default)]
 pub(super) struct Scope {
     restore: Vec<(RawFd, SavedFd)>,
+    stdin_replaced: bool,
+    commit_last: bool,
     changed: Vec<(RawFd, bool)>,
     isolated: bool,
     permanent: bool,
@@ -119,7 +121,9 @@ impl Scope {
             let actions = std::slice::from_ref(&action);
             protect_fds(actions)?;
             let undo = (!self.permanent).then_some(Undo {
+                commit_last: self.commit_last,
                 standard: &mut [],
+                stdin_replaced: &mut self.stdin_replaced,
                 extra: &mut self.restore,
             });
             match apply_protected(actions, libc::PIPE_BUF, session, status, undo) {
@@ -143,7 +147,10 @@ impl Scope {
         child_redirects: bool,
         captured: &Cell<Option<u8>>,
     ) -> Option<(Flow, usize)> {
-        for raw in redirects {
+        let commit = self.commit_last;
+        let count = redirects.len();
+        for (index, raw) in redirects.into_iter().enumerate() {
+            self.commit_last = commit && index + 1 == count;
             let line = raw.line;
             let flow = match self.redirect(session, raw, status, captured) {
                 Ok(true) => continue,
@@ -179,7 +186,7 @@ impl Scope {
                 fd_replaced(session, fd, closed);
             }
         } else {
-            SavedFd::restore_all(session, self.restore.into_iter().rev())?;
+            SavedFd::restore_all(session, self.stdin_replaced, self.restore.into_iter().rev())?;
         }
         Ok(())
     }
@@ -269,10 +276,10 @@ fn command(
     let compound = cmd.compound.is_some();
     let isolated_null =
         cmd.words.is_empty() && !compound && isolated_null_redirects(&cmd.deferred_redirects);
-    let selected = builtin(&cmd, status, session).is_some();
-    let persistent = selected && builtin::deferred_trace_release(&cmd, session);
-    let exec_release = selected && builtin::exec_trace_release(&cmd, session);
-    let (preapplied, pending) = if selected {
+    let selected = builtin(&cmd, status, session);
+    let persistent = selected.is_some() && builtin::deferred_trace_release(&cmd, session);
+    let exec_release = selected.is_some() && builtin::exec_trace_release(&cmd, session);
+    let (preapplied, pending) = if selected.is_some() {
         builtin::preapply_trace_fd(&cmd, session, persistent || exec_release)
     } else {
         (None, None)
@@ -285,6 +292,7 @@ fn command(
     let ran = Cell::new(false);
     let result = Scope {
         permanent: stage_owns_redirects(&cmd, session, final_command),
+        commit_last: cmd.words.len() == 1 && matches!(selected, Some(Builtin::Exec)),
         enclosing_depth: cmd.enclosing_redirect_depth,
         preapplied_trace_fd: preapplied.get(),
         exec_trace_release: pending.filter(|_| exec_release),

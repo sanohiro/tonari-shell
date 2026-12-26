@@ -31,6 +31,24 @@ truncates it before discovering it cannot save stdout.
 上記の echo が終了値1になるとき、Bash は x を作成または空にするが
 Tonari は変更しない。
 
+In `test_lastpipe_restores_input_after_nested_temporary_redirect`,
+`echo piped | f <<<temp` runs `f(){ exec <<<inner; }` with lastpipe on.
+Restoring fd 0 also restores whether it had been replaced. The next
+read gets `outer` in both shells. Without the temporary input, Tonari
+keeps the intentional permanent replacement (`inner`), GNU restores
+`outer`. On Linux at limit 4, `echo abc 2>&- >>out` fails to save stdout.
+Tonari closes the temporary file before diagnosing failure. GNU Bash
+5.3.20 can write that diagnostic into out despite stderr being closed.
+Tonari also refuses a temporary close of a live descriptor above a
+lowered limit if an undo copy succeeded but dup2 could never restore
+it. See `test_redirect_failed_move_preserves_above_limit_descriptor`.
+
+上記の lastpipe の例では、標準入力を復元するときに恒久変更の有無も戻し、
+次の read は両方で outer を得る。一時変更がない場合は従来の仕様通り
+Tonari は inner、GNU は outer。上限4で標準エラーを閉じた上記の例では、
+GNU 版で out に混入する診断を Tonari は書かない。上限を下げた後も
+有効な記述子については、退避できても復元できない一時的な close を拒否する。
+
 ## 2026-12-27 · printf assignments / printf の代入
 
 GNU Bash 5.2.37, 5.3.20 and Tonari print `foo:0:3` for

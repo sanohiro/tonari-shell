@@ -27,6 +27,17 @@ Bash. See [measurements](benchmarks.md#redirect-backups-1227).
 なる。ヒアストリングも書き込み端を閉じた後の番号を再利用できる。
 検証は上記のテストと[計測結果](benchmarks.md#redirect-backups-1227)を参照。
 
+Same environment. With `shopt -s lastpipe; exec <<<outer; f(){ exec <<<inner; }; echo piped | f <<<temp; read a; echo "$a"`
+the base repeatedly printed `piped` instead of `outer`. Restore the
+replacement flag alongside fd 0. With a FIFO, a USR1 trap can run
+`exec >out` while an open blocks. Saving after the open preserves the
+trap's output destination. See the [regressions](compatibility.md#2026-12-27--redirect-order-and-eof--リダイレクトの順序と-eof).
+
+同条件で上記の入力は outer の代わりに piped を繰り返し出力した。
+記述子0の復元時に恒久変更の印も戻す。FIFO の open 待ちで USR1 の
+トラップが `exec >out` を実行した場合も、開いた後で退避すれば
+トラップが選んだ出力先が残る。
+
 ## 2026-12-27 · printf output state / printf の出力状態
 
 Linux x86-64 WSL2, Tonari 1.0.1 (`/usr/libexec/tonari/bash`, also
