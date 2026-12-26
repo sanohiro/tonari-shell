@@ -477,9 +477,12 @@ pub(super) fn eval_builtin(
         )),
         Builtin::Umask => Flow::Continue(crate::builtins::umask::run(args, session.posix)),
         Builtin::Mapfile | Builtin::Read => {
-            let here = match cmd.redirects.as_slice() {
-                [r] if r.fd == 0
-                    && matches!(r.target, Target::HereDoc { .. } | Target::HereString) =>
+            // The reader checks the installed descriptor against -u. A
+            // self-dup is a no-op, but an alias could expose the offset.
+            let mut redirects = cmd.redirects.iter().filter(|r| !action(r).same_fd());
+            let here = match (redirects.next(), redirects.next()) {
+                (Some(r), None)
+                    if matches!(r.target, Target::HereDoc { .. } | Target::HereString) =>
                 {
                     Some((r.fd, r.word.as_bytes()))
                 }

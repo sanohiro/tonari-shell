@@ -118,7 +118,8 @@ fn options<'a>(
                             .ok_or_else(|| (1, format!("{value}: invalid number")))?
                             as usize,
                     );
-                    opts.exact = flag == 'N';
+                    // A later -n changes the count but does not undo -N.
+                    opts.exact |= flag == 'N';
                 }
                 'u' => {
                     opts.fd = crate::builtins::integer_in_range::<i32>(value)
@@ -447,6 +448,12 @@ fn memory_record<'a>(
         && opts.names.iter().all(|s| session.plain_read_target(s))
         && (!opts.names.is_empty() || session.plain_read_target("REPLY"))
     {
+        // A short ASCII request cannot observe the rest of a long
+        // here string. In particular a later escape need not force I/O.
+        let bytes = match opts.max_chars {
+            Some(n) if n < bytes.len() && bytes[..n].is_ascii() => &bytes[..n],
+            _ => bytes,
+        };
         let delimiter = (!opts.exact && (opts.raw || opts.delimiter.bytes() != b"\\"))
             .then(|| opts.delimiter.find(bytes))
             .flatten();
@@ -511,12 +518,17 @@ pub(super) fn run(
             && crate::traps::wait_readable(opts.fd, Some(Duration::ZERO), None).unwrap_or(false);
         return Flow::Continue(u8::from(!ready));
     }
+    if opts.max_chars == Some(0) {
+        // A zero-length read tests the actual access mode without taking
+        // input. Even a failed probe assigns the empty record.
+        let mut byte = 0u8;
+        let failed = crate::execute::fd::is_private(opts.fd)
+            || unsafe { libc::read(opts.fd, (&mut byte as *mut u8).cast(), 0) } < 0;
+        return assign_fields(session, &opts, "", &[], u8::from(failed));
+    }
     if !opts.explicit_fd
         && (crate::execute::fd::is_private(opts.fd)
-            || (opts.max_chars == Some(0)
-                || opts.timeout.is_some()
-                || session.interactive
-                || session.traps.active())
+            || (opts.timeout.is_some() || session.interactive || session.traps.active())
                 && unsafe { libc::fcntl(opts.fd, libc::F_GETFD) } < 0)
     {
         diagnostic!("read: {}", bad_descriptor(opts.fd));
@@ -623,8 +635,7 @@ pub(super) fn run(
         ordinary = Input::new(opts.fd);
         &mut ordinary
     };
-    // Even an escaped delimiter can only postpone the end of a record. Read
-    // in chunks through the first possible delimiter and leave the rest
+    // Read through the first unescaped delimiter and leave the rest
     // of the pipe available to subsequent consumers. An indexed destination
     // can run another read while expanding its subscript; only plain names
     // allow us to reuse this caller-supplied byte boundary.
@@ -637,9 +648,23 @@ pub(super) fn run(
                 && opts.names.iter().all(|s| is_identifier(s))
         })
         .map_or(0, |(_, data)| {
-            opts.delimiter
-                .find(data)
-                .map_or(data.len(), |n| n + opts.delimiter.bytes().len())
+            let mut start = 0;
+            while let Some(n) = opts.delimiter.find(&data[start..]) {
+                let end = start + n;
+                let next = end + opts.delimiter.bytes().len();
+                if opts.raw
+                    || data[start..end]
+                        .iter()
+                        .rev()
+                        .take_while(|&&b| b == b'\\')
+                        .count()
+                        .is_multiple_of(2)
+                {
+                    return next;
+                }
+                start = next;
+            }
+            data.len()
         });
     if private {
         known_prefix = usize::MAX;

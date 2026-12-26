@@ -18,10 +18,21 @@ pub(crate) struct Options<'a> {
 }
 
 impl<'a> Options<'a> {
-    fn parse(args: &'a [String]) -> Result<Self, (u8, String)> {
+    // The trap preflight runs before redirections have been installed.
+    // When executing, validate each -u in order, including overridden ones.
+    fn parse(args: &'a [String], check_fds: bool) -> Result<Self, (u8, String)> {
+        let check = |fd| {
+            if check_fds
+                && (crate::execute::fd::is_private(fd)
+                    || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0)
+            {
+                return Err((1, format!("{fd}: invalid file descriptor")));
+            }
+            Ok(())
+        };
         let mut result = Self {
             name: "MAPFILE",
-            fd: 0,
+            fd: -1,
             origin: None,
             skip: 0,
             limit: 0,
@@ -64,7 +75,8 @@ impl<'a> Options<'a> {
                             .filter(|&fd| fd >= 0)
                             .ok_or_else(|| {
                                 (1, format!("{value}: invalid file descriptor specification"))
-                            })?
+                            })?;
+                        check(result.fd)?;
                     }
                     'C' => result.callback = Some(value),
                     'c' => {
@@ -83,6 +95,10 @@ impl<'a> Options<'a> {
         let name = result.name;
         if !is_identifier(name) {
             return Err((1, format!("{name}: not a valid identifier")));
+        }
+        if result.fd < 0 {
+            result.fd = 0;
+            check(0)?;
         }
         Ok(result)
     }
@@ -162,6 +178,9 @@ fn records(
     store: &mut dyn FnMut(&str),
 ) -> io::Result<()> {
     let mut pending = Vec::new();
+    // Only a private byte slice may stop early. A shared pipe must
+    // leave its suffix available to the next consumer.
+    let mut remaining = u64::from(options.skip) + u64::from(options.limit);
     let mut skip = options.skip;
     let delimiter = options.delimiter.bytes();
     let delim = delimiter[0];
@@ -222,6 +241,12 @@ fn records(
                 reader.consume(start);
                 return Err(e);
             }
+            if options.limit != 0 {
+                remaining -= 1;
+                if remaining == 0 {
+                    return Ok(());
+                }
+            }
         }
         pending.extend_from_slice(&buf[start..]);
         reader.consume(n);
@@ -231,7 +256,7 @@ fn records(
 
 pub(crate) fn can_install_trap(session: &Session, args: &[String]) -> bool {
     session.traps.observes_commands()
-        || Options::parse(args)
+        || Options::parse(args, false)
             .is_ok_and(|opts| opts.callback.is_some() || !session.memory_array_target(opts.name))
 }
 
@@ -241,12 +266,9 @@ pub(super) fn prepare_memory<'a>(
     args: &'a [String],
     bytes: &'a [u8],
 ) -> Option<super::MemoryInput<'a>> {
-    let opts = Options::parse(args).ok()?;
-    (opts.fd == 0
-        && opts.limit == 0
-        && opts.callback.is_none()
-        && session.memory_array_target(opts.name))
-    .then_some(super::MemoryInput::Mapfile(opts, bytes))
+    let opts = Options::parse(args, true).ok()?;
+    (opts.fd == 0 && opts.callback.is_none() && session.memory_array_target(opts.name))
+        .then_some(super::MemoryInput::Mapfile(opts, bytes))
 }
 
 pub(crate) fn run(
@@ -256,7 +278,7 @@ pub(crate) fn run(
     last: u8,
     here: Option<(i32, &[u8])>,
 ) -> Flow {
-    let options = match Options::parse(args) {
+    let options = match Options::parse(args, true) {
         Ok(options) => options,
         Err((code, message)) => {
             diagnostic!("{command}: {message}");
@@ -274,16 +296,15 @@ pub(super) fn run_parsed(
     here: Option<(i32, &[u8])>,
 ) -> Flow {
     let fd = options.fd;
-    if crate::execute::fd::is_private(fd) || unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
-        diagnostic!("{command}: {fd}: invalid file descriptor");
+    let receiver = |session: &mut Session| {
+        session
+            .indexed_receiver(options.name, false)
+            .inspect_err(|e| {
+                diagnostic!("{command}: {}: {e}", options.name);
+            })
+    };
+    let Ok(mut target) = receiver(session) else {
         return Flow::Continue(1);
-    }
-    let mut target = match session.indexed_receiver(options.name, false) {
-        Ok(target) => target,
-        Err(e) => {
-            diagnostic!("{command}: {}: {e}", options.name);
-            return Flow::Continue(1);
-        }
     };
     let here = here
         .filter(|&(source, _)| source == fd && target == options.name)
@@ -297,7 +318,10 @@ pub(super) fn run_parsed(
     let integer = session.integer(name);
     let letter_case = session.variables.get(name).and_then(|v| v.letter_case);
     let watch = session.interactive || session.traps.active();
-    if options.limit == 0 && options.callback.is_none() && !integer && !session.traps.read_handler()
+    if (options.limit == 0 || here.is_some())
+        && options.callback.is_none()
+        && !integer
+        && !session.traps.read_handler()
     {
         // Bulk input has no callbacks. Its case mapping stays fixed while the
         // reader reaps children and fills the array.
@@ -408,15 +432,22 @@ pub(super) fn run_parsed(
                 ) {
                     Ok(true) => {}
                     Ok(false) => {
+                        // A trap can retarget a nameref or make the array
+                        // read-only, just like an explicit callback.
+                        let Ok(updated) = receiver(session) else {
+                            return Flow::Continue(1);
+                        };
+                        target = updated;
                         watch = session.interactive || session.traps.active();
                         continue;
                     }
                     Err(flow) => return flow,
                 }
             }
-            // A regular descriptor can return its unused suffix before a
-            // callback runs. Consume only one byte at a time on shared pipes.
-            if input.seekable && !watch && options.delimiter.bytes().len() == 1 {
+            // Wait above checks for traps at each block or record. Seekable
+            // input can return its unused suffix before a trap or callback.
+            // A shared pipe must still advance one byte at a time.
+            if input.seekable && options.delimiter.bytes().len() == 1 {
                 match input.chunk(1, usize::MAX) {
                     Ok([]) => break,
                     Ok(chunk) => {
@@ -500,13 +531,10 @@ pub(super) fn run_parsed(
                 Flow::Continue(code) => last = code,
                 flow => return flow,
             }
-            target = match session.indexed_receiver(options.name, false) {
-                Ok(name) => name,
-                Err(error) => {
-                    diagnostic!("{command}: {}: {error}", options.name);
-                    return Flow::Continue(1);
-                }
+            let Ok(updated) = receiver(session) else {
+                return Flow::Continue(1);
             };
+            target = updated;
             input = Input::new(fd);
             watch = session.interactive || session.traps.active();
         }
