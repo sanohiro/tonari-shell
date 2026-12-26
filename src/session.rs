@@ -2380,9 +2380,13 @@ impl Session {
     }
 
     pub(crate) fn capture_binding(&self, name: &str, integer: bool) -> bool {
-        is_identifier(name)
-            && name.as_bytes()[0].is_ascii_lowercase()
+        name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
             && !name.bytes().any(|b| b.is_ascii_uppercase())
+            && self.plain_capture_binding(name, integer)
+    }
+
+    fn plain_capture_binding(&self, name: &str, integer: bool) -> bool {
+        is_identifier(name)
             && !matches!(name, "histchars" | "auto_resume")
             && Self::ordinary_assignment(name)
             && self.variables.get(name).is_none_or(|v| {
@@ -2397,7 +2401,12 @@ impl Session {
 
     pub(crate) fn discarded_printf_target(&self, target: &str) -> bool {
         let Some((name, index)) = array::subscript(target) else {
-            return self.capture_local(target);
+            // A simple output assignment has no subsequent observer in
+            // this child. Uppercase user variables are equally discardable.
+            return self.plain_capture_binding(target, false)
+                && !Self::builtin_readonly(target)
+                && !dynamic::is_dynamic(target)
+                && !Self::listed_dynamic_text(target);
         };
         // A nonnegative literal index has no expansion or mutation to preserve.
         // Use the ordinary scalar guard so an attributed array still runs normally.

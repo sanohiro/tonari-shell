@@ -1,5 +1,53 @@
 # Startup and execution / 起動と実行性能
 
+<a id="printf-state-1227"></a>
+## 2026-12-27 · printf output and capture / printf の出力とコマンド置換
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8, `cargo build --release --locked`
+(GNU). Base `12f37b2` 4,015,224 B, first count and flush fix 4,014,712 B,
+`62aa82c` 4,015,112 B. Base and final .text 3,428,401 and 3,427,889 B.
+The shipping musl build is measured separately by PR CI. Run
+`python3 tools/bench_printf_state.py "$OLD" "$FIRST" "$NEW" "$BASH53"`
+with absolute paths. Omit FIRST to repeat the base comparison. Rotate
+seven runs after one warmup. Median [min, max] ms including startup.
+No local perf or macOS. No performance baseline update.
+
+同条件の GNU 版3本と Bash 5.3.20 を絶対パスで指定。初回版は %n の
+代入と警告時の出力を直した段階。初回版を省けば新旧を比較できる。
+予熱後に順番を変えて7回、起動込みのミリ秒で中央値 [最小, 最大] を示す。
+配布用 musl 版は CI で別に確認。手元の perf と macOS は未測定。
+
+| Work / 操作 | Base / 旧 | First / 初回 | New / 新 | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| `warnings 256` | 6.23 [5.73, 6.62] | 2.39 [2.35, 2.43] | 2.45 [2.25, 2.49] | 8.24 [8.02, 8.42] |
+| `warnings 512` | 10.60 [10.00, 11.06] | 2.99 [2.91, 3.22] | 2.84 [2.81, 3.26] | 13.75 [13.61, 13.97] |
+| `warnings 1024` | 19.86 [19.21, 21.39] | 4.16 [3.91, 5.01] | 3.90 [3.73, 4.34] | 26.19 [25.20, 28.28] |
+| `time 2048` | 3.36 [3.30, 3.52] | 4.30 [4.20, 4.38] | 2.12 [1.87, 2.23] | 4.35 [4.22, 4.40] |
+| `time 4096` | 8.44 [8.36, 10.39] | 12.04 [11.93, 12.56] | 3.06 [2.94, 13.28] | 9.93 [9.87, 10.11] |
+| `time 8192` | 27.25 [26.92, 28.00] | 41.41 [41.15, 42.35] | 5.39 [5.26, 5.63] | 29.92 [29.72, 30.94] |
+| `%s` | 13.95 [13.48, 20.40] | 14.06 [13.92, 66.42] | 12.89 [12.69, 13.38] | 73.93 [71.25, 203.40] |
+| `%s\n` | 12.87 [12.59, 13.61] | 12.81 [12.63, 12.98] | 12.74 [12.37, 54.29] | 239.01 [236.72, 547.28] |
+| `%s%n` | 25.21 [24.92, 25.76] | 18.09 [17.93, 18.36] | 18.36 [18.13, 18.76] | 72.59 [72.11, 72.84] |
+| `-v DEST %s "$i"` | 15.58 [12.64, 16.55] | 13.40 [12.66, 15.54] | 5.26 [4.91, 5.83] | 33.94 [32.82, 34.52] |
+| `abc%n%q dest z` | 15.83 [14.52, 16.58] | 15.21 [14.79, 15.70] | 5.29 [5.24, 10.13] | 35.33 [34.34, 36.02] |
+
+At 256/512/1024 invalid numbers following 32 KiB lines, median VmHWM
+fell from 12,776/21,008/37,528 to 4,960/4,956/5,120 KiB. Compact written
+lines separately so a pending tail stays behind the next diagnostic.
+For N unmatched `%(` openers the old renderer inspected N(N−1) suffix
+bytes. Index nested matches after a long failed search. Keep the
+plain-string loop for 100 calls with 4,096 operands, including chunked
+stdout. The line variant was comparable. The last two cases each run
+64 captures beside a 4 MiB scalar. Skipping a discarded ordinary
+assignment and delaying a locale read for ASCII avoid copying the scalar.
+
+32 KiB の行に続く数値エラーが256、512、1024件のとき、最大常駐量は
+上記の通り。書いた行だけを捨てて端数と警告の順序を保つ。閉じない
+`%(` が N 個なら従来は残りを合計 N(N−1) バイト調べていた。長い探索の
+失敗後は対応表を使う。4,096引数を100回出力する文字列専用処理も採用し、
+改行付きは同程度。末尾2件は 4 MiB の変数がある状態で64回置換する。
+不要な代入と ASCII のロケール参照を省き、変数の複製を避けた。
+
 <a id="runtime-audit-1222"></a>
 ## 2026-12-22 · Recall, input and expansion / 履歴・入力・展開
 

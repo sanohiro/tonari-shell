@@ -11,6 +11,8 @@ use tonari_time_locales::numeric::{self, Numeric};
 // ordinary count can remain pending until another conversion reads that state.
 struct Variables<'a, 'args> {
     shell: &'a mut Session,
+    bindings: Option<&'a mut super::Bindings>,
+    prefixes: Vec<String>,
     capture: bool,
     has_target: bool,
     private: Option<Box<Session>>,
@@ -25,29 +27,58 @@ impl Variables<'_, '_> {
         self.private.as_deref().unwrap_or(self.shell)
     }
 
-    fn assign_output(
-        &mut self,
-        target: &str,
-        value: &str,
-        prefix: Option<&mut super::Bindings>,
-        status: u8,
-    ) -> crate::Flow {
+    fn assign_output(&mut self, target: &str, value: &str, status: u8) -> crate::Flow {
         if self.capture && self.read().discarded_printf_target(target) {
             return crate::Flow::Continue(status);
         }
-        let session = self.write();
-        if let Some(bindings) = prefix {
-            session.reveal_output_binding(target, bindings);
+        if let Some(bindings) = &mut self.bindings {
+            self.shell.reveal_output_binding(target, bindings);
         }
-        if let Err(error) = session.assign_builtin_target(target, value) {
+        if let Err(error) = self.assign(target, value) {
             if error == crate::session::SUBSCRIPT_RANGE {
                 diagnostic!("printf: {target}: bad array subscript");
                 return crate::Flow::Continue(1);
             }
             diagnostic!("printf: {target}: {error}");
-            return session.assignment_failure(target, error, 1);
+            return self.read().assignment_failure(target, error, 1);
         }
         crate::Flow::Continue(status)
+    }
+
+    fn assign_count(&mut self, name: &str, count: usize) -> Result<(), &'static str> {
+        // A direct write makes the outer value visible to later expressions.
+        // GNU still resolves a scalar nameref write into the temporary slot.
+        if let Some(bindings) = &mut self.bindings
+            && let Some((key, outer)) = bindings.variables.remove_entry(name)
+        {
+            if self.shell.has_namerefs {
+                self.prefixes.push(key);
+            }
+            self.shell.restore_binding(name, outer);
+        }
+        self.assign(name, itoa::Buffer::new().format(count))
+    }
+
+    fn assign(&mut self, name: &str, value: &str) -> Result<(), &'static str> {
+        if !self.prefixes.is_empty() {
+            let element = super::array::subscript(name);
+            let base = element.map_or(name, |(base, _)| base);
+            if self.shell.is_nameref(base)
+                && let Some(target) = self.shell.scalar_reference_target(base)
+                && self.prefixes.iter().any(|k| k == target)
+            {
+                // The temporary scalar will be discarded. Its subscript
+                // still evaluates in the outer environment, and assigning
+                // the temporary must not run the outer variable's hooks.
+                if let Some((_, expr)) = element {
+                    let index = crate::arithmetic::data_index(expr, self.shell)?;
+                    super::array::absolute_index(index, || Some(0))
+                        .ok_or(super::SUBSCRIPT_RANGE)?;
+                }
+                return Ok(());
+            }
+        }
+        self.write().assign_builtin_target(name, value)
     }
 
     fn write(&mut self) -> &mut Session {
@@ -155,6 +186,8 @@ pub(crate) fn execute(
     }
     let mut variables = Variables {
         shell: session,
+        bindings,
+        prefixes: Vec::new(),
         capture: capture.is_some(),
         has_target: target.is_some(),
         private: None,
@@ -166,9 +199,9 @@ pub(crate) fn execute(
     {
         let text = values.first().map_or("", String::as_str);
         // Shell variables stop at the first NUL even on the borrowed path.
-        return variables.assign_output(name, text.split('\0').next().unwrap_or(""), bindings, 0);
+        return variables.assign_output(name, text.split('\0').next().unwrap_or(""), 0);
     }
-    let strings = target.is_some() && format == "%s";
+    let strings = matches!(format.as_str(), "%s" | "%s\\n" | "%s\n");
     let mut args = Arguments {
         stdout: (capture.is_none() && target.is_none()).then(StdoutProgress::default),
         values,
@@ -186,12 +219,19 @@ pub(crate) fn execute(
         Vec::new()
     };
     if strings {
-        // Repeat a plain string field in the reusable output buffer.
+        let lines = format != "%s";
+        if lines && values.is_empty() {
+            output.push(b'\n');
+        }
         for value in values {
             output.extend_from_slice(value.as_bytes());
+            if lines {
+                output.push(b'\n');
+            }
+            if output.len() >= STDOUT_CHUNK && !args.drain_stdout(&mut output) {
+                break;
+            }
         }
-    } else if matches!(format.as_str(), "%s\\n" | "%s\n") {
-        string_lines(&mut output, values);
     } else {
         let mut cached = [None; 4];
         loop {
@@ -204,8 +244,9 @@ pub(crate) fn execute(
                 &mut variables,
             ) {
                 Ok(true) if !args.values.is_empty() && count != args.values.len() => {
-                    args.drain_stdout(&mut output);
-                    continue;
+                    if args.drain_stdout(&mut output) {
+                        continue;
+                    }
                 }
                 Err(message) => {
                     args.flush_lines(&output);
@@ -220,7 +261,7 @@ pub(crate) fn execute(
     if let Some(name) = target {
         let bytes = &output[..memchr::memchr(0, &output).unwrap_or(output.len())];
         let result = if let Ok(value) = std::str::from_utf8(bytes) {
-            variables.assign_output(name, value, bindings, args.status)
+            variables.assign_output(name, value, args.status)
         } else {
             diagnostic!("printf: expected UTF-8 variable value");
             crate::Flow::Continue(1)
@@ -279,20 +320,29 @@ struct Arguments<'a> {
 
 impl<'a> Arguments<'a> {
     // Between repetitions of the format, as Bash's stdio buffer would.
-    fn drain_stdout(&mut self, output: &mut Vec<u8>) {
-        if let Some(state) = &mut self.stdout
-            && output.len() - state.written >= STDOUT_CHUNK
-        {
-            if !state.failed {
-                state.failed =
-                    crate::builtins::write_stdout_for("printf", &output[state.written..]) != 0;
-            }
+    fn drain_stdout(&mut self, output: &mut Vec<u8>) -> bool {
+        let Some(state) = &mut self.stdout else {
+            return true;
+        };
+        // Complete lines flushed before warnings still occupy the buffer.
+        if state.failed {
+            return false;
+        }
+        if output.len() - state.written >= STDOUT_CHUNK {
+            state.failed =
+                crate::builtins::write_stdout_for("printf", &output[state.written..]) != 0;
             output.clear();
             // One very wide field must not keep its buffer for the remaining output.
             output.shrink_to(2 * STDOUT_CHUNK);
             state.written = 0;
             state.scanned = 0;
+        } else if state.written >= STDOUT_CHUNK {
+            // Leave the partial line pending until the next newline or final write.
+            output.drain(..state.written);
+            state.scanned -= state.written;
+            state.written = 0;
         }
+        !state.failed
     }
 
     // Bash flushes completed lines before a diagnostic on merged stdout/stderr.
@@ -304,8 +354,8 @@ impl<'a> Arguments<'a> {
         {
             if let Some(offset) = memchr::memrchr(b'\n', &output[state.scanned..]) {
                 let end = state.scanned + offset + 1;
-                self.status |=
-                    crate::builtins::write_stdout_for("printf", &output[state.written..end]);
+                state.failed =
+                    crate::builtins::write_stdout_for("printf", &output[state.written..end]) != 0;
                 state.written = end;
             }
             state.scanned = output.len();
@@ -475,7 +525,7 @@ pub(crate) fn read_only_format(format: &str) -> bool {
     !format.starts_with('-') && !may_assign_count(format)
 }
 
-fn may_assign_count(format: &str) -> bool {
+pub(crate) fn may_assign_count(format: &str) -> bool {
     format.as_bytes().contains(&b'n')
         && format.split('%').skip(1).any(|after| {
             after.bytes().find(|b| {
@@ -910,6 +960,60 @@ fn amount<'a>(
     Ok(amount)
 }
 
+// An invalid %(...)T leaves its contents in the format. Avoid scanning
+// overlapping suffixes again after a long failed search. Reverse order
+// lets each later opening consume its match from the end of the vector.
+#[cold]
+fn time_matches(input: &[u8]) -> Vec<(usize, usize)> {
+    let mut closes = Vec::new();
+    let mut matches = Vec::new();
+    for (i, &byte) in input.iter().enumerate().rev() {
+        match byte {
+            b')' => closes.push(i),
+            b'(' => {
+                if let Some(end) = closes.pop()
+                    && input.get(end + 1) == Some(&b'T')
+                {
+                    matches.push((input.len() - i - 1, end - i - 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    matches
+}
+
+fn time_end(input: &[u8], index: &mut Option<Vec<(usize, usize)>>) -> Option<usize> {
+    if let Some(matches) = index {
+        while let Some(&(remaining, end)) = matches.last() {
+            if remaining < input.len() {
+                break;
+            }
+            matches.pop();
+            if remaining == input.len() {
+                return Some(end);
+            }
+        }
+        return None;
+    }
+    let mut depth = 1;
+    let close = input.iter().position(|&b| {
+        match b {
+            b'(' => depth += 1,
+            b')' => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    });
+    if close.is_some_and(|i| input.get(i + 1) == Some(&b'T')) {
+        return close;
+    }
+    if close.unwrap_or(input.len()) >= 64 {
+        *index = Some(time_matches(input));
+    }
+    None
+}
+
 fn render<'args>(
     cached: &mut [Option<(usize, Spec, u8)>],
     mut input: &[u8],
@@ -919,6 +1023,7 @@ fn render<'args>(
 ) -> Result<bool, std::borrow::Cow<'static, str>> {
     let start = out.len();
     let mut fields = cached.iter_mut();
+    let mut times = None;
     while let Some((&byte, rest)) = input.split_first() {
         input = rest;
         match byte {
@@ -973,16 +1078,7 @@ fn render<'args>(
                 match conversion {
                     b's' => spec.bytes(args.next().as_bytes(), out)?,
                     b'(' => {
-                        let mut depth = 1;
-                        let close = input.iter().position(|&b| {
-                            match b {
-                                b'(' => depth += 1,
-                                b')' => depth -= 1,
-                                _ => {}
-                            }
-                            depth == 0
-                        });
-                        if let Some(end) = close.filter(|i| input.get(i + 1) == Some(&b'T')) {
+                        if let Some(end) = time_end(input, &mut times) {
                             let format = std::str::from_utf8(&input[..end]).unwrap();
                             input = &input[end + 2..];
                             let timestamp = if args.values.is_empty() {
@@ -1043,7 +1139,7 @@ fn render<'args>(
                             data = &data[..data.len().min(p as usize)];
                         }
                         let before_field = out.len();
-                        push_quote(out, data, variables.read(), spec.has(b'#'));
+                        push_quote(out, data, variables, spec.has(b'#'));
                         spec.finish_field(out, before_field)?;
                     }
                     b'n' => {
@@ -1052,11 +1148,10 @@ fn render<'args>(
                             if !is_identifier(name) {
                                 return Err("invalid identifier for %n".into());
                             }
-                            if variables.read().readonly(name) {
-                                args.flush_lines(out);
-                                diagnostic!("printf: {name}: readonly variable");
-                                args.status = 1;
-                            } else if variables.capture
+                            if args.stdout.as_ref().is_some_and(|s| s.failed) {
+                                return Ok(false);
+                            }
+                            if variables.capture
                                 && !variables.has_target
                                 && variables.read().capture_local(name)
                             {
@@ -1065,10 +1160,12 @@ fn render<'args>(
                                 if !input.is_empty() || !args.values.is_empty() {
                                     variables.pending_count = Some((name, out.len() - start));
                                 }
-                            } else {
-                                variables
-                                    .write()
-                                    .assign(name, itoa::Buffer::new().format(out.len() - start));
+                            } else if let Err(error) =
+                                variables.assign_count(name, out.len() - start)
+                            {
+                                args.flush_lines(out);
+                                diagnostic!("printf: {name}: {error}");
+                                args.status = 1;
                             }
                         }
                     }
@@ -1118,13 +1215,13 @@ fn render<'args>(
     Ok(true)
 }
 
-fn push_quote(out: &mut Vec<u8>, data: &[u8], session: &Session, single: bool) {
+fn push_quote(out: &mut Vec<u8>, data: &[u8], variables: &mut Variables<'_, '_>, single: bool) {
     if data.is_empty() {
         out.extend_from_slice(b"''");
         return;
     }
     // Only high bytes depend on LC_CTYPE. ASCII controls still need ANSI quoting.
-    let ascii_locale = !data.is_ascii() && session.ascii_quoting();
+    let ascii_locale = !data.is_ascii() && variables.read().ascii_quoting();
     if needs_ansi(data, ascii_locale) {
         push_ansi_quote(out, data, ascii_locale);
         return;

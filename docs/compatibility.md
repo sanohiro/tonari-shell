@@ -1,5 +1,27 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-27 · printf assignments / printf の代入
+
+GNU Bash 5.2.37, 5.3.20 and Tonari print `foo:0:3` for
+`x=old; x=new printf foo%n x; echo ":$?:$x"`. In a substitution,
+`x=$(printf -v 'a[BASH_SUBSHELL-1]' %s 42); echo "$?/${a-unset}"`
+prints `0/unset`. Tests under `-k captured_printf` also check that
+switching BASH_XTRACEFD leaves the parent's descriptor open and locale
+namerefs leave the parent's seeded RANDOM sequence intact.
+
+With `declare -n r='a[-1]'; printf 'a%nb' r; echo ":$?"` both GNU versions
+diagnose the invalid index but print `ab:0`. Tonari prints `ab:1`.
+A failed count assignment must report failure just like a readonly
+destination, even if the remaining text can be written. The same
+rule applies to a nameref with no target.
+
+GNU Bash の上記2版と Tonari では、一時代入と同名の %n の結果は
+`foo:0:3`、子シェルの深さを使う例は `0/unset` になる。テストでは親の
+トレース記述子と乱数列も確認する。負の添字の例は両版の Bash とも
+エラーを表示して `ab:0` を出す。Tonari は読み取り専用の変数と同様、
+後続の文字列を出力できても代入失敗を終了値に反映して `ab:1` とする。
+参照先のない名前参照にも適用する。
+
 <a id="runtime-audit-1222"></a>
 ## 2026-12-22 · Search previews and temporary descriptors / 検索表示と一時的な記述子
 

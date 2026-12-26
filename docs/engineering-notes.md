@@ -1,5 +1,34 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · printf output state / printf の出力状態
+
+Linux x86-64 WSL2, Tonari 1.0.1 (`/usr/libexec/tonari/bash`, also
+`/tmp/tonari-base` built at `12f37b2`). Repeated runs of
+`x=old; x=new printf 'foo%n' x; echo ":$?:$x"` printed `foo:0:old`
+instead of `foo:0:3`. With `declare -n r='a[-1]'; printf 'xx%nOK' r`
+a failed write returned 0 instead of 1. With `printf '%d\n' a b c >/dev/full`
+the write error appeared three times instead of once. The prefix restore overwrote %n, the setter discarded errors and the line flush ignored failed writes.
+
+同環境・同版で上記の入力を繰り返すと、期待した `foo:0:3` が
+`foo:0:old` になり、負の添字への代入失敗は終了値 1 のところ 0、
+満杯の出力先では書き込みエラーが1回のところ3回になった。一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+
+On the same binary, `exec 9>&1; BASH_XTRACEFD=9; x=$(printf -v BASH_XTRACEFD 2); echo alive >&9`
+repeatedly failed with a bad descriptor instead of printing `alive`.
+A cloned Session shares the process descriptor table. Use a child for
+effectful destinations and indirect locale lookups. A warning flush
+also retained bytes it had written until the next 64 KiB of *pending*
+output. Drop the written prefix between passes and retain the partial
+line. Run `python3 tests/shell.py target/release/tonari -k printf`.
+See [measurements](benchmarks.md#printf-state-1227).
+
+同じ実行ファイルで上記のコマンドを繰り返すと、`alive` の代わりに
+記述子エラーになった。Session を複製しても記述子は共有されるため、
+副作用を持つ代入やロケールの間接参照は子プロセスで実行する。
+警告前に書いた行も未出力分が 64 KiB に達するまで残っていたため、
+書式の反復の間に書き込み済みの部分だけを捨てる。検証は上記の
+printf テストと[計測記録](benchmarks.md#printf-state-1227)を参照。
+
 ## 2026-12-22 · Failed redirect reservations / リダイレクト退避失敗
 
 Linux x86-64 WSL2, `de13bd8`. With `ulimit -Sn 3`, a close redirect

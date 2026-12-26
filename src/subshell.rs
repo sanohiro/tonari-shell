@@ -980,12 +980,10 @@ fn capture_query(
     Some(captured_output(output, status))
 }
 
-// A literal associative target can expand its key as shell syntax. A private
-// Session cannot isolate changes to the process cwd, descriptors or signal state.
+// A cloned session isolates simple assignments, but cannot undo OS effects.
+// In particular, switching BASH_XTRACEFD can close a descriptor and an
+// array subscript can run commands or arithmetic with further assignments.
 fn printf_target_needs_child(mut words: &[String], session: &Session) -> bool {
-    if session.shopt.array_expand_once || !words.first().is_some_and(|s| s.starts_with("-v")) {
-        return false;
-    }
     let mut target = None;
     loop {
         match crate::session::printf::next_target(&mut words) {
@@ -994,32 +992,16 @@ fn printf_target_needs_child(mut words: &[String], session: &Session) -> bool {
             Err(_) => return false,
         }
     }
-    let Some((base, expr)) = target.and_then(crate::session::array::subscript) else {
-        // An element spelled only through a nameref uses the data subscript reader.
-        return false;
-    };
-    if !expr.contains(['$', '`']) || !session.is_associative(base) {
-        return false;
+    if target.is_some_and(|name| !session.discarded_printf_target(name)) {
+        return true;
     }
-    if crate::arithmetic::single_data_parameter(expr)
-        .is_some_and(|name| session.referenced_scalar(name).is_some())
-    {
-        return false;
-    }
-    // A single arithmetic expansion can write private variables. With no
-    // nested shell syntax, even a stored operand is evaluated only as data.
-    if let Some(arithmetic) = expr.strip_prefix("$((").and_then(|s| s.strip_suffix("))"))
-        && arithmetic
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" _+-*/%&|!^~<>=?:(),[]".contains(&b))
-    {
-        return false;
-    }
-    // Parsing a command can consume a here-document and emit diagnostics.
-    // Leave its only parse to the ordinary child.
-    expr.contains("<<")
-        || !crate::parser::subscript_word(expr, true)
-            .is_ok_and(|word| inert_operand(&word, session, true))
+    // Dynamic widths and repeated formats can move %n to any operand.
+    words.split_first().is_some_and(|(format, values)| {
+        crate::session::printf::may_assign_count(format)
+            && values
+                .iter()
+                .any(|v| parser::is_identifier(v) && !session.discarded_printf_target(v))
+    })
 }
 
 // Borrow values from the parsed list. Dropping this overlay discards all
@@ -1185,6 +1167,15 @@ fn capture_simple(
                 false
             }
             "jobs" => return None,
+            // Locale and timezone lookups through an array nameref can
+            // evaluate subscripts, even when printf only produces output.
+            "printf"
+                if ["LC_ALL", "LC_CTYPE", "LC_NUMERIC", "LANG", "TZ", "TZDIR"]
+                    .iter()
+                    .any(|name| session.is_nameref(name)) =>
+            {
+                return None;
+            }
             "printf" if body.len() > 1 => {
                 // A dynamic format, -v or a %n conversion can assign a variable
                 // used by the next command. Keep such lists in a real subshell.
@@ -1209,7 +1200,11 @@ fn capture_simple(
         };
         if !args.iter().all(|arg| {
             safe_capture_word(arg, session, external, plain_line, &capture_line)
-                || can_elide_child(session) && nested_output(arg, session, 0)
+                // A potentially assigning printf may still need a child
+                // after field expansion. Do not replay a nested diagnostic.
+                || (program != "printf" || args.first().and_then(Word::as_literal)
+                    .is_some_and(crate::session::printf::read_only_format))
+                    && can_elide_child(session) && nested_output(arg, session, 0)
         }) {
             return None;
         }
