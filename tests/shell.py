@@ -1910,7 +1910,7 @@ exec 20>&- {later}; echo "$?"; ulimit -Sn; ulimit -Sn "$limit"
         self.assertEqual((result.returncode, result.stdout), (0, b"0\n"))
         self.assertIn(b"Bad file descriptor", result.stderr)
         reopen = setup + '20>"${ ulimit -Sn 100; echo /dev/null; }"'
-        self.compare(reopen + '; echo "$?"; [[ -e /dev/fd/20 ]]', 0, b"0\n", minimum=53)
+        self.compare(reopen + '; echo "$?"; [[ -e /dev/fd/20 ]]', 0, b"0\n", minimum=(5, 3))
         result = self.command(TONARI, reopen + ' 3<missing; echo "$?"; echo retained >&20')
         self.assertEqual((result.returncode, result.stdout), (0, b"1\nretained\n"), result.stderr)
         self.assertTrue(result.stderr)
