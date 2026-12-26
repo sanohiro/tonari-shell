@@ -1002,7 +1002,7 @@ v0.2.8 はタグ作成後の amd64 検査で止まり、未公開。Rust 用の 
 Pnut が自分のターゲット指定と解釈し、sh 版の生成前に拒否した。make の
 子プロセス環境からだけ除き、PR でも配布時の値を渡して上記の試験を行う。
 macOS の統合試験は Bash のビルド後に一度時間切れになり、同じ版の再試行で
-通過した。一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。再発時に停止箇所が分かるよう試験名を出力する。
+通過した。原因未確認。再発時に停止箇所が分かるよう試験名を出力する。
 
 ## 2026-12-18 · Linux arm64 distribution / Linux arm64 配布
 
@@ -1108,7 +1108,7 @@ escaped NUL or uses this character limit.
 
 上記の環境でエスケープした NUL と文字数指定を組み合わせると、参照した
 Bash の `x`、空文字に対して Tonari は `xA`、`Y` を返し、表示可能な
-後続文字が残る。変更前後で再現し一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。今回の計測入力には含まれない。
+後続文字が残る。変更前後で再現し原因未確認。今回の計測入力には含まれない。
 
 <a id="x64-input"></a>
 ## 2026-12-18 · Repeated work on Linux x86-64 / x64 での反復処理
@@ -1401,7 +1401,7 @@ unconfirmed at discovery.
 
 macOS arm64 の上記実行ファイルで再現。先頭の 1 文字が消えず、Pnut の
 Unicode 読み込みが同じ文字列を処理し続けて時間切れになる。全バイト入力の
-出力にも差があった。発見時点ではいずれも一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+出力にも差があった。発見時点ではいずれも原因未確認。
 
 **Confirmed on 2026-12-18.** The native C-locale matcher can consume a
 single byte, but `trim_boundary` only offers complete UTF-8 slices.
@@ -1430,7 +1430,7 @@ prints `<>` twice. Tonari (`5.2.0(1)-tonari`) prints `<2>` twice.
 The unquoted result must split using the new IFS. Cause initially unconfirmed.
 
 macOS arm64 の変更前と試作版の両方で毎回再現。展開後の IFS で分割され、
-Bash と同じく空の引数が残るはずだが、Tonari は 2 を返す。発見時は一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+Bash と同じく空の引数が残るはずだが、Tonari は 2 を返す。発見時は原因未確認。
 
 ```sh
 f(){ unset IFS; : $((IFS=2)); printf '<%s>\n' "$_"; }; f; f
@@ -1688,12 +1688,12 @@ echo "$?:$v"
 Tonari reports `5.2.0(1)-tonari` and prints `0:` followed by the path.
 The pre-change release at 0b3f3b3 reproduces this. Bash 5.3.20 reports
 an arithmetic syntax error on the old absolute path and prints `1:`.
-The prefix restore overwrote %n, the setter discarded errors and the line flush ignored failed writes. Keep directory assignments in the normal child path.
+Cause unconfirmed. Keep directory assignments in the normal child path.
 
 macOS arm64 の上記実行ファイルでリポジトリ直下から実行した。
 Tonari は成功してパスを表示し、変更前の 0b3f3b3 でも再現する。
 Bash 5.3.20 は元の絶対パスを整数に変換できず、算術エラーと
-`1:` を返す。一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。ディレクトリ変更時の代入は子に任せる。
+`1:` を返す。原因未確認。ディレクトリ変更時の代入は子に任せる。
 
 A second probe with `unset OLDPWD; declare -n OLDPWD="a[1/0]"`
 instead of the integer declaration produced a division diagnostic in
@@ -1748,7 +1748,7 @@ an extra `<x>` on the sixth iteration below. GNU Bash 5.3.20 prints only
 unconfirmed. This also happens without the new argument reuse.
 
 macOS arm64 の上記 2 版とも、下記の 6 回目で余分な `<x>` を出す。
-Bash 5.3.20 は毎回 `<0><e>`。同じ乱数シードで再現。一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+Bash 5.3.20 は毎回 `<0><e>`。同じ乱数シードで再現。原因未確認。
 今回の引数再利用を入れる前からある差。
 
 ```bash
@@ -1921,7 +1921,7 @@ reuse. The cause remains unconfirmed.
 macOS arm64 で下記にパイプから `1:a` ～ `3:c` を渡し、読み取り待ち中に
 USR1 を送ってから `4:d`、`5:e` を渡すと、変更前後とも 4 行目が
 Bash 5.3.20 の `4,d` と異なり `4:d,` になる。5 行目は共に `5,e`。
-再現性のある既存の差で一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+再現性のある既存の差で原因未確認。
 
 ```bash
 IFS=,
@@ -1941,7 +1941,7 @@ before changing nested group handling.
 
 macOS arm64 の変更前の 1e1dbcf でも、上記の例で Bash 5.3.20 の
 `err:0` の前に `err:1` が毎回出る。内側の括弧の前に `:;` を入れると
-両方が 2 行出す。今回の高速化とは別件で一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。入れ子の扱いを
+両方が 2 行出す。今回の高速化とは別件で原因未確認。入れ子の扱いを
 変える前に `explicit_body` と ERR の継承を調べること。
 
 ## 2026-12-18 · Live pipeline status / パイプラインの終了値
@@ -2000,11 +2000,11 @@ echo "$? <$opt> <$OPTIND>"
 
 Bash resumes at `0 <b> <2>`. Tonari repeats `0 <a> <1>`. The reviewer also
 reproduced the difference with declare and typeset. Plain `local OPTIND=1`
-resumes correctly. The prefix restore overwrote %n, the setter discarded errors and the line flush ignored failed writes. This predates the read optimization.
+resumes correctly. Cause unconfirmed. This predates the read optimization.
 
 上記の実機と入力で、独立レビュアーが既存の差を確認した。Bash は次の
 オプション b に進み、Tonari は a を繰り返す。declare と typeset でも
-再現し、通常の `local OPTIND=1` では次へ進む。一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+再現し、通常の `local OPTIND=1` では次へ進む。原因未確認。
 今回の read 高速化の対象外。
 
 ## 2026-12-18 · Named read fields / read の変数への分割
@@ -2861,7 +2861,7 @@ twice. Causes unconfirmed. These predate the startup fix.
 別件。上記両版でパイプ入力により再現。ignorespace で空の履歴から空白付きの
 `fc -s` を実行すると、実行は2回でよいが履歴は Bash の1件に対し2件。保存1件、
 重複設定なしで上記の複数行入力中に `history -d 2` を実行すると、表示は1件でも
-保存済みコマンドが再び書かれる。どちらも修正前からあり一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+保存済みコマンドが再び書かれる。どちらも修正前からあり原因未確認。
 
 ## 2026-12-17 · Event numbers outside HISTSIZE / 保持範囲外の履歴と番号
 
@@ -2975,7 +2975,7 @@ macOS arm64 で上記の変更前実行ファイルを隔離した端末で検�
 history -d 2 の削除対象も echo 2 と echo 1 に分かれた。末尾に不正な行があると直接表示で
 echo 1 が消えた。HISTSIZE=10 で末尾に改行なしの長い行を置き、先に : を実行すると、
 表示されるはずの保存済み3件がすべて消えた。初回の上限適用順と末尾修復後の長さ判定を
-疑っているが一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。読み込み速度の変更とは別の既存課題として記録する。
+疑っているが原因未確認。読み込み速度の変更とは別の既存課題として記録する。
 
 ## 2026-12-16 · Large variable tables / 大量の変数とメモリ
 
@@ -3145,11 +3145,11 @@ spacing. Test with `test_picker_slash_filter_preserves_literal_and_hidden_direct
 `BASH_VERSION=5.2.0(1)-tonari`) once displayed the history suffix `wxyz ` for `echo ne` in
 `test_completion_inline_directory_order_and_mutation` under en_US.UTF-8. The test expected the
 file suffix `wde` after creating `newde`. Ten isolated reruns each on e60e10b and 9e5c8f4 passed.
-The prefix restore overwrote %n, the setter discarded errors and the line flush ignored failed writes.
+Cause unconfirmed.
 
 **端末試験の観測、2026-12-16。** macOS arm64 の上記実行ファイルと試験で、en_US.UTF-8 に切り替え
 `newde` 作成後に `echo ne` と打つと、期待したファイルの続き `wde` に代わり履歴と一致する
-`wxyz ` が一度出た。変更前後とも単独10回では再現せず、一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+`wxyz ` が一度出た。変更前後とも単独10回では再現せず、原因未確認。
 
 ## 2026-12-16 · Planned performance experiments / 高速化の実験予定
 
@@ -3336,7 +3336,7 @@ Additional PTY controls on the same release. With history `save prefix1`, `save 
 
 同じ版で履歴を上記の順で入れ、矢印に前方一致検索を明示して `save pre`、↑↑、Ctrl-R、`save`、Enter を送ると、逆検索前に履歴位置が戻り Tonari は new、GNU Bash 5.3.20 は prefix1 を実行した。別の端末で未検出のコマンドを続けて2種類試すと、先の失敗が再び候補になった。入力中に Apple.txt を外から削除した場合も古い予測が残り得る。採用前の候補の有効性に注意。上記3ファイルの一覧はバイト順、glob は macOS のロケール順で、差は補完に限られた。
 
-While recording this entry through `/opt/homebrew/opt/tonari/libexec/tonari/bash` 0.2.4, `python3 - <<'PY'` with a bilingual note on stdin once reported a non-UTF-8 byte 0xe5 at line 10 rather than updating the file. A shorter Japanese heredoc decoded normally. Cause unconfirmed, including whether the text arrived intact. / 上記インストール版で日英の記録をヒアドキュメントで Python 3.9.6 に渡した際、更新の代わりに10行目で UTF-8 エラーが一度出た。短い日本語の入力では再現せず、入力の伝送を含め一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+While recording this entry through `/opt/homebrew/opt/tonari/libexec/tonari/bash` 0.2.4, `python3 - <<'PY'` with a bilingual note on stdin once reported a non-UTF-8 byte 0xe5 at line 10 rather than updating the file. A shorter Japanese heredoc decoded normally. Cause unconfirmed, including whether the text arrived intact. / 上記インストール版で日英の記録をヒアドキュメントで Python 3.9.6 に渡した際、更新の代わりに10行目で UTF-8 エラーが一度出た。短い日本語の入力では再現せず、入力の伝送を含め原因未確認。
 
 ## 2026-12-15 · Completion keys / 補完キー
 
@@ -3753,7 +3753,7 @@ A freshly trained allocator-only build reproduced a small first-Tab delay. On fi
 
 During validation on 2026-12-06, a single-CPU Ubuntu 24.04 amd64 container ran `/usr/bin/tonari` (0.2.4, runtime `e7dc7bf`). In `python3 tests/shell.py /usr/bin/tonari ShellTests.test_process_substitution_wait_visible_to_inner_and_outer_wait`, a gated background job exited with 3 and a process substitution exited with 42. The CHLD trap printed the inner wait status twice. The test expected `T42W3/isfast0` and received `T42T42W3/isfast0`, with status zero and empty stderr. This occurred in 11/48 baseline and 44/48 allocator-only trials. A second interleaved run on logical CPU 6 saw it in 90/96 freshly trained v0.2.4 trials and 86/96 allocator-only trials. The cause is unconfirmed.
 
-2026-12-06、Ubuntu 24.04 amd64 コンテナで CPU を1個に固定して `/usr/bin/tonari`（0.2.4、実装 `e7dc7bf`）を試験した。上記のテストで、終了値 3 のジョブと終了値 42 のプロセス置換を待つと、CHLD トラップ内の `wait` の結果が2回出た。期待値は `T42W3/isfast0`、実測は `T42T42W3/isfast0` で、終了値は 0、標準エラーは空。変更前で 48 回中 11 回、アロケータだけ変更した版で 44 回再現した。論理 CPU 6 で順番を入れ替えた追試では、PGO を取り直した v0.2.4 が 96 回中 90 回、アロケータ変更版が 86 回だった。一時代入の復元で %n の結果を消し、代入と行出力の失敗を見落としていた。
+2026-12-06、Ubuntu 24.04 amd64 コンテナで CPU を1個に固定して `/usr/bin/tonari`（0.2.4、実装 `e7dc7bf`）を試験した。上記のテストで、終了値 3 のジョブと終了値 42 のプロセス置換を待つと、CHLD トラップ内の `wait` の結果が2回出た。期待値は `T42W3/isfast0`、実測は `T42T42W3/isfast0` で、終了値は 0、標準エラーは空。変更前で 48 回中 11 回、アロケータだけ変更した版で 44 回再現した。論理 CPU 6 で順番を入れ替えた追試では、PGO を取り直した v0.2.4 が 96 回中 90 回、アロケータ変更版が 86 回だった。原因未確認。
 
 ## 2026-12-07 · Reviewing the local main audit / ローカル main の監査修正を再検証
 
