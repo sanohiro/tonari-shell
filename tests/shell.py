@@ -4456,6 +4456,19 @@ read -n3 x y <<<'a,b\' """ + redirect + """; echo "$?:$x:$y" """
                 self.assertEqual((result.returncode, result.stdout), (0, b"1:old keep\n"))
                 self.assertIn(b"bad-name", result.stderr)
 
+    def test_mapfile_pending_history_limit_waits_for_an_actual_record(self):
+        for cmd in ("mapfile -tn1 HISTSIZE <<<invalid",
+                    "exec 3<<<invalid; mapfile -tn1 -u3 HISTSIZE",
+                    "mapfile -tn1 -C : HISTSIZE <<<invalid",
+                    "readarray -tn1 -O0 HISTSIZE <<<invalid",
+                    "mapfile -tn1 HISTSIZE </dev/null"):
+            self.compare(f"HISTSIZE=0; history -c; {cmd}; history -s saved; history", 0)
+        # An empty record, unlike an absent element, sets an unlimited history.
+        for cmd in ("mapfile -tn1 HISTSIZE <<<''", "exec 3<<<''; readarray -tn1 -u3 HISTSIZE"):
+            result = self.command(TONARI, f"HISTSIZE=0; history -c; {cmd}; history -s saved; history")
+            self.assertEqual((result.returncode, result.stdout.split(), result.stderr),
+                             (0, [b"1", b"saved"], b""))
+
     def test_input_array_setting_effects_follow_element_zero(self):
         for cmd, redirect in (("mapfile -tn1", "<<<"), ("readarray -u3 -tn1 -O0", "3<<<"),
                               ("mapfile -t", "<<<"), ("read -ra", "<<<")):

@@ -1314,8 +1314,13 @@ impl Session {
     }
 
     pub(super) fn replace_input_elements(&mut self, name: &str, values: Elements) {
+        // An empty receiver is also used while mapfile waits for its
+        // first record. Only an actual empty string means unlimited.
+        let pending_limit = matches!(name, "HISTSIZE" | "HISTFILESIZE") && values.get(&0).is_none();
         self.store_elements(name, values, false);
-        self.input_array_effects(name);
+        if !pending_limit {
+            self.input_array_effects(name);
+        }
     }
 
     // Bulk readers bypass store_element. Replacing element zero still

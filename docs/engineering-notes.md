@@ -46,6 +46,15 @@ bulk arrays. Run `tests/shell.py` with `-k here_input -k zero_count -k input_arr
 先行処理でも直前の終了値を使い、0文字の代入前に変数名を検証する。
 配列の一括読み込みにも要素0の設定変更を反映する。上記試験で確認できる。
 
+In `81a67e5`, `HISTSIZE=0; history -c; exec 3<<<invalid; mapfile -tn1 -u3 HISTSIZE; history -s saved; history`
+repeatedly printed saved instead of nothing. Initializing the receiver
+reset the limit before the invalid value arrived. Only apply history
+limits when index zero is present. See `-k pending_history_limit`.
+
+同環境の `81a67e5` では、上記の例で出力なしのはずが saved が表示された。
+無効な値を読む前に配列の初期化で上限が解除されていた。要素0が存在する
+場合だけ履歴上限を反映する。上記の試験で空レコードとも区別する。
+
 ## 2026-12-27 · Redirect backups / リダイレクトの退避
 
 Linux x86-64 WSL2, `/tmp/pr1ship` (release, tree of `c8f1c10`).

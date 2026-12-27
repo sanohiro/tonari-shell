@@ -58,6 +58,15 @@ Tonari は検索結果を破棄して127を返す。履歴上限に1を読み込
 Bash は2件を残し、Tonari はスカラー代入と同様、履歴と明示した通常の
 履歴ファイルに即時反映する。要素0以外への代入では PATH を変更しない。
 
+With HISTSIZE set to 0, mapfile with no input or an invalid first value
+keeps that limit. After `mapfile -tn1 HISTSIZE <<<''`, GNU still keeps
+zero. Tonari applies the documented empty-string value (unlimited).
+See `test_mapfile_pending_history_limit_waits_for_an_actual_record`.
+
+HISTSIZE が0のとき、入力がない場合も最初の値が無効な場合も上限を維持する。
+空行を読み込む上記の例では GNU は0を維持し、Tonari は空文字列の仕様に
+従って無制限にする。
+
 上記の IFS の添字は直前の false の終了値で決まる。Bash では区切りに
 コロンを使い1フィールドになるが、Tonari はどちらの入力経路でも
 添字1のコンマを使い2フィールドに分ける。整数変数への読み込みでは
