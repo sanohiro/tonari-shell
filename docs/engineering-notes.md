@@ -727,6 +727,32 @@ prefix at each boundary. See [pipe measurements](benchmarks.md#input-128).
 字句解析器で確認する。これにより毎回先頭から解析せずに済む。
 [パイプ入力の計測](benchmarks.md#input-128)を参照。
 
+## 2026-12-21 · GitHub branch maintenance / GitHub のブランチ管理
+
+Tonari needs only one permanent branch, `main`. The tag workflow in
+[packages.yml](../.github/workflows/packages.yml) deploys the APT and RPM
+artifact to the `github-pages` environment. Its push to `main` updates the
+separate Homebrew tap. Protecting Tonari's `main` therefore leaves both
+publication paths intact. Only the eight regular PR checks are required
+because the package workflow filters PRs by path. After changing a ready
+PR, return it to draft and mark it ready again to run checks on the new head.
+
+Tonari の常設ブランチは `main` だけでよい。タグから起動する
+[packages.yml](../.github/workflows/packages.yml) は APT・RPM の成果物を
+`github-pages` 環境にデプロイする。`main` への push 先は別リポジトリの
+Homebrew tap なので、Tonari の `main` を保護しても両方の公開手順を維持できる。
+パッケージ検査は変更パスで対象を絞るため、必須にしたのは通常の PR 検査 8 件。
+Ready 後に修正する場合は Draft に戻し、修正後に再び Ready にして最新の先端を検査する。
+
+Verify Pages mode (`workflow`), protection and automatic deletion (`true`) /
+Pages の公開方式（`workflow`）、保護設定、自動削除（`true`）の確認
+
+```sh
+gh api repos/sanohiro/tonari-shell/pages --jq .build_type
+gh api repos/sanohiro/tonari-shell/branches/main/protection
+gh api repos/sanohiro/tonari-shell --jq .delete_branch_on_merge
+```
+
 ## 2026-12-21 · Linux preview memory and PTY boundaries / Linux のメモリ測定と端末出力の境界
 
 On WSL2, `tools/bench_shell_memory.py --picker 20000` could time out
