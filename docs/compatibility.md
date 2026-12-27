@@ -1,5 +1,42 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="here-readers-1227"></a>
+## 2026-12-27 · read and mapfile input / read と mapfile の入力
+
+Linux x86-64, GNU Bash 5.2.37 and 5.3.20. The following checks in
+`tests/shell.py` now agree with both versions. GNU `builtins/read.def`
+keeps ignore_delim set once -N appears and probes read access for a
+zero count. `builtins/mapfile.def` validates each -u as it is parsed.
+
+Linux x86-64 で GNU Bash 5.2.37、5.3.20 の両方と一致する例。
+GNU の read は -N の指定を維持し、0文字でも読み取り可否を確認する。
+mapfile は各 -u を受け取った時点で検証する。
+
+| Input / 入力 | Result / 結果 |
+|---|---|
+| `read -N1 -n3 x <<<x` | Status 1, x contains x and LF / 終了値1、x と改行を格納 |
+| `x=old; read -n0 -u3 x 3>/dev/null` | Status 1, x empty / 終了値1、x は空 |
+| `x=old; read -N0 -u0 x <&-` | Status 1, x stays old / 終了値1、x は old のまま |
+| `x=old; mapfile -tu7 -u0 x <<<fresh` with 7 closed / 7は閉鎖 | Status 1, x stays old / 終了値1、x は old のまま |
+| `a=(l old r); mapfile -tn1 -s1 -O1 a <<<$'skip\nnew\nextra'` | `l new r` |
+| `exec 3<<<outer; read -ru3 x 3<<<inner; read -ru3 y` | `x=inner`, `y=outer` |
+
+In `test_mapfile_rechecks_target_after_signal_during_input`, send USR1
+between lines one and two. GNU 5.3.20 with `trap 'readonly a' USR1` and
+`mapfile -tn2 a` writes both records despite readonly, then reads three.
+The old Tonari silently discarded two. Tonari now reports status 1,
+keeps only one, and leaves two for the next read. If a trap changes
+a nameref, the next record follows its new binding. If the array
+becomes associative, preserve its keys and fail. This extends the
+[callback guarantee](#mapfile-callback-types) to signal traps.
+
+上記の試験では1行目と2行目の間に USR1 を送る。GNU 5.3.20 は
+読み取り専用になった配列にも2行目を書き、次の read は3行目を読む。
+旧 Tonari は2行目を捨てていた。現在は終了値1を返して1行目を保持し、
+次の read で2行目を読める。名前参照の変更は次の行から反映し、
+連想配列に変わった場合はキーを保護して失敗する。
+[コールバックの仕様](#mapfile-callback-types)をトラップにも適用した。
+
 ## 2026-12-27 · Redirect order and EOF / リダイレクトの順序と EOF
 
 Run `test_temporary_pipe_redirect_child_releases_duplicate` in
