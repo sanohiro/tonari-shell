@@ -1321,7 +1321,7 @@ impl MemoryInput<'_> {
                 read::assign_fields(session, &opts, line, &[], status)
             }
             Self::Mapfile(opts, bytes) => {
-                mapfile::run_parsed(session, name, opts, last, Some((0, bytes)))
+                mapfile::run_parsed(session, name, opts, last, Some((0, bytes)), None)
             }
         }
     }

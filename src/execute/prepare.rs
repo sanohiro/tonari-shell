@@ -215,11 +215,12 @@ impl PreparedCommand {
         };
         // Literal target spellings never change. Only cache their syntax and
         // predicted byte counts. Values, attributes and IFS remain live.
-        let line_sizes = (name == "read"
-            && redirects.is_empty()
-            && matches!(&words[1..], [flag, targets @ ..] if flag == "-r"
-                && !targets.is_empty() && targets.iter().all(|s| crate::word::is_identifier(s))))
-        .then(|| Box::new(crate::session::LineSizes::for_names(&words[2..])));
+        let line_sizes = if redirects.is_empty() && matches!(name, "read" | "mapfile" | "readarray")
+        {
+            Some(Box::new(crate::session::LineSizes::for_command(&words)))
+        } else {
+            None
+        };
         Some(Box::new(Self {
             line_sizes,
             read_redirect_word: expands_read_redirect(raw_redirects),
@@ -355,6 +356,7 @@ impl PreparedCommand {
         // The raw reader can elide a temporary empty IFS for one plain target.
         if matches!(selected, Builtin::Read)
             && let Some(sizes) = &mut self.line_sizes
+            && sizes.literal_names
             && matches!(self.assignments.as_slice(), [(key, value)] if key == "IFS" && value.is_empty())
             && self.words.len() == 3
             && !session.interactive
@@ -382,6 +384,7 @@ impl PreparedCommand {
             && self.assignments.is_empty()
             && session.function_depth == 0
             && let Some(sizes) = self.line_sizes.as_deref_mut()
+            && sizes.literal_names
         {
             let _status = crate::ScopedCell::enter(&crate::arithmetic::DATA_STATUS, status);
             session.read(&self.words[1..], None, status, false, Some(sizes))

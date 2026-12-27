@@ -194,13 +194,27 @@ pub(crate) struct LineSizes {
     pipe: Option<Box<Input>>,
     offset: libc::off_t,
     lengths: [u16; 32],
+    pub(crate) literal_names: bool,
     ordinary_names: bool,
     left: usize,
 }
 
 impl LineSizes {
-    pub(crate) fn for_names(names: &[String]) -> Self {
+    pub(crate) fn for_command(words: &[String]) -> Self {
+        // Only these two spellings put plain targets immediately after
+        // the flag. Leave descriptor parsing and validation to options().
+        let [name, flag, names @ ..] = words else {
+            return Self::default();
+        };
+        if name != "read"
+            || !(flag == "-r" || flag.starts_with("-ru") && flag.len() > 3)
+            || names.is_empty()
+            || !names.iter().all(|s| is_identifier(s))
+        {
+            return Self::default();
+        }
         Self {
+            literal_names: true,
             ordinary_names: names
                 .iter()
                 .all(|n| Session::ordinary_assignment(n) && !Session::builtin_readonly(n)),
@@ -329,6 +343,31 @@ impl Input {
 
     pub(super) fn chunk(&mut self, read_ahead: usize, take: usize) -> io::Result<&[u8]> {
         self.fill(read_ahead, take, self.data.len())
+    }
+
+    // Only the first chunk starts at the offset observed when opening the
+    // reader. A hint changes the read size, never the delimiter or the data.
+    pub(super) fn record_chunk(
+        &mut self,
+        read_ahead: usize,
+        take: usize,
+        delimiter: Delimiter<'_>,
+        sizes: Option<&mut LineSizes>,
+    ) -> io::Result<(&[u8], Option<usize>)> {
+        let offset = self.offset;
+        let mut predicted = sizes.filter(|_| self.seekable && delimiter.bytes() == b"\n");
+        let size = predicted
+            .as_mut()
+            .map_or(self.data.len(), |s| s.take(offset));
+        let bytes = self.fill(read_ahead, take, size)?;
+        let end = delimiter.find(bytes);
+        if let (Some(sizes), Some(i)) = (predicted, end)
+            && i + 1 < bytes.len()
+        {
+            let consumed = i + 1;
+            sizes.remember(offset.saturating_add(consumed as _), &bytes[consumed..]);
+        }
+        Ok((bytes, end))
     }
 
     fn fill(&mut self, read_ahead: usize, take: usize, capacity: usize) -> io::Result<&[u8]> {
@@ -520,7 +559,7 @@ pub(super) fn run(
     }
     // An invalid first name leaves the record available to the next reader.
     // Later names are checked as each field is assigned.
-    opts.literal_names = sizes.is_some();
+    opts.literal_names = sizes.as_ref().is_some_and(|s| s.literal_names);
     opts.ordinary_names = sizes.as_ref().is_some_and(|s| s.ordinary_names);
     if !opts.literal_names
         && let Some(name) = opts.names.first()
@@ -622,7 +661,8 @@ pub(super) fn run(
     let mut chars = 0;
     let mut validated = 0;
     let started = opts.timeout.map(|timeout| (Instant::now(), timeout));
-    let private = session.private_line_input && whole_line && opts.timeout.is_none();
+    let private =
+        session.private_line_input && whole_line && !opts.explicit_fd && opts.timeout.is_none();
     let mut ordinary;
     let input = if private {
         sizes
@@ -775,14 +815,11 @@ pub(super) fn run(
             let take = opts
                 .max_chars
                 .map_or(usize::MAX, |limit| limit.saturating_sub(chars).max(1));
-            let offset = input.offset;
-            let mut predicted = sizes.take().filter(|_| input.seekable);
-            let size = predicted.as_mut().map_or(4096, |s| s.take(offset));
-            match input.fill(known_prefix.max(1), take, size) {
-                Ok([]) => Ok(None),
-                Ok(bytes) => {
+            let predicted = sizes.take().filter(|_| opts.max_chars.is_none());
+            match input.record_chunk(known_prefix.max(1), take, opts.delimiter, predicted) {
+                Ok(([], _)) => Ok(None),
+                Ok((bytes, end)) => {
                     known_prefix = known_prefix.saturating_sub(bytes.len());
-                    let end = opts.delimiter.find(bytes);
                     let data = &bytes[..end.unwrap_or(bytes.len())];
                     let unused = bytes.len() - data.len();
                     if opts.max_chars.is_some() {
@@ -796,12 +833,6 @@ pub(super) fn run(
                         line.extend_from_slice(data);
                     } else {
                         line.extend(data.iter().copied().filter(|&b| b != 0));
-                    }
-                    if unused > 1
-                        && let Some(sizes) = predicted
-                    {
-                        let consumed = data.len() + 1;
-                        sizes.remember(offset.saturating_add(consumed as _), &bytes[consumed..]);
                     }
                     if end.is_some() {
                         input.position -= unused - 1;

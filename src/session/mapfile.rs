@@ -1,5 +1,5 @@
 use super::array::{Elements, Records};
-use super::read::Input;
+use super::read::{Input, LineSizes};
 use super::{Session, is_identifier};
 use crate::Flow;
 use std::io::{self, BufRead, Read};
@@ -277,6 +277,7 @@ pub(crate) fn run(
     args: &[String],
     last: u8,
     here: Option<(i32, &[u8])>,
+    sizes: Option<&mut LineSizes>,
 ) -> Flow {
     let options = match Options::parse(args, true) {
         Ok(options) => options,
@@ -285,7 +286,7 @@ pub(crate) fn run(
             return Flow::Continue(code);
         }
     };
-    run_parsed(session, command, options, last, here)
+    run_parsed(session, command, options, last, here, sizes)
 }
 
 pub(super) fn run_parsed(
@@ -294,6 +295,7 @@ pub(super) fn run_parsed(
     options: Options<'_>,
     mut last: u8,
     here: Option<(i32, &[u8])>,
+    sizes: Option<&mut LineSizes>,
 ) -> Flow {
     let fd = options.fd;
     let receiver = |session: &mut Session| {
@@ -413,6 +415,8 @@ pub(super) fn run_parsed(
             }
         }
     }
+    let mut sizes =
+        sizes.filter(|_| options.limit == 1 && options.skip == 0 && options.callback.is_none());
     let mut skip = options.skip;
     let mut count = 0u64;
     let mut callback_command = String::new();
@@ -450,12 +454,11 @@ pub(super) fn run_parsed(
             // input can return its unused suffix before a trap or callback.
             // A shared pipe must still advance one byte at a time.
             if input.seekable && options.delimiter.bytes().len() == 1 {
-                match input.chunk(1, usize::MAX) {
-                    Ok([]) => break,
-                    Ok(chunk) => {
+                match input.record_chunk(1, usize::MAX, options.delimiter, sizes.take()) {
+                    Ok(([], _)) => break,
+                    Ok((chunk, end)) => {
                         any = true;
                         let delim = options.delimiter.bytes()[0];
-                        let end = memchr::memchr(delim, chunk);
                         let consumed = end.map_or(chunk.len(), |i| i + 1);
                         let retained =
                             consumed - usize::from(end.is_some() && (options.trim || delim == 0));

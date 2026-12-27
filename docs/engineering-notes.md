@@ -1,5 +1,37 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · Repeated one-line file reads / ファイルを1行ずつ繰り返し読む場合
+
+Linux x86-64 WSL2, Tonari 1.0.1. With 4,096 eight-byte lines,
+`while IFS= read -ru7 v; do last=$v; done` and repeated
+`mapfile -tn1 -u7 v` each fetched 15,730,688 bytes from a 32 KiB file
+on both `b7272ca` and GNU Bash 5.3.20. Each call read up to 4 KiB and
+rewound the surplus. Repeating the pass in the same shell gave the
+same counts. This is bounded work per call but expensive for short lines.
+
+Linux x86-64 WSL2 の Tonari 1.0.1 と GNU Bash 5.3.20 で、8バイト
+4,096行を上記の2通りで読むと、毎回最大4 KiBを読んで余りを
+巻き戻すため、32 KiBの入力から計15,730,688バイトを読んだ。
+同じシェルで2巡しても各回の量は同じ。1回の仕事量には上限が
+あるが、短い行ほど無駄が大きい。
+
+`Input::record_chunk` shares the literal loop's existing prediction
+of up to 32 newline lengths. Each call reads fresh bytes, checks for
+a delimiter and returns the unused suffix. Only the first block at
+the observed offset can use predictions. A second reader can move the
+offset, the file can change in place, and a new pipe has no offset.
+Record lengths give no permission to bypass target validation, hold
+pipe bytes or skip checking a live descriptor. Verify with
+`python3 tests/shell.py target/release/tonari -k record_predictions`
+and the [native measurements](benchmarks.md#record-reads-1227).
+
+`Input::record_chunk` で既存の最大32行の長さ予測を共有する。
+観測した位置の最初のブロックだけに予測を使い、実データは毎回
+読み直して区切りを探し、余りを戻す。別の読み手による位置の変更、
+同じ位置での内容の書き換え、パイプへの切り替えに対応する。
+長さの予測と、代入先の検証、パイプの先読み、記述子の有効性確認は
+独立に扱う。上記テストと[実測](benchmarks.md#record-reads-1227)で確認できる。
+
 ## 2026-12-27 · Child processes inside a capture / 取り込み中に起動する子プロセス
 
 Linux x86-64 WSL2, Tonari 1.0.1 `/tmp/pr6new` at `f5d9018`,

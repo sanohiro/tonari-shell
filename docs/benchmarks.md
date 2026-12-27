@@ -1,5 +1,84 @@
 # Startup and execution / 起動と実行性能
 
+<a id="record-reads-1227"></a>
+## 2026-12-27 · One record per call / 1回1行の入力
+
+Linux x86-64 WSL2, Ryzen 9 5950X, CPU 6, ext4, C locale,
+`cargo build --release --locked`. GNU executable / .text bytes,
+base `b7272ca` 4,041,048 / 3,452,273, first trial 4,041,704 / 3,452,913,
+final 4,041,616 / 3,452,849. No macOS, perf or strace run.
+Use `taskset -c 6 python3 tools/bench_record_reads.py BASE FIRST FINAL BASH53`.
+Each shell traverses the same file of distinct records twice. Check
+the final value, stderr and exit status. Rotate executables and omit the
+first round. First pass in a running shell, median [min,max] of seven
+times in ms. Width includes the newline.
+
+同じ実機で、内容の異なる行を並べたファイルを各シェルで2回読む。
+最終値、標準エラー出力、終了値を確認。実行順を交替し、初回を除く
+7回の1巡目の中央値 [最小,最大] を ms で示す。行長は改行を含む。
+実行ファイルと機械語のサイズは上記 GNU 版のバイト数。
+
+| Reader | Rows × width | Base | First | Final | GNU Bash 5.3.20 |
+|---|---|---:|---:|---:|---:|
+| read -u | 1024 x 8 B | 2.06 [2.02,2.26] | 1.75 [1.72,1.84] | 1.59 [1.54,1.73] | 4.41 [4.36,4.50] |
+| read -u | 2048 x 8 B | 4.18 [4.01,5.09] | 3.64 [3.48,4.19] | 3.19 [3.10,3.66] | 9.78 [8.84,11.06] |
+| read -u | 4096 x 8 B | 8.23 [7.99,9.25] | 6.91 [6.85,7.17] | 6.28 [6.04,6.87] | 17.85 [17.59,20.49] |
+| read -u | 512 x 256 B | 1.16 [1.05,1.21] | 0.98 [0.91,1.07] | 0.91 [0.84,0.94] | 3.82 [3.51,4.14] |
+| read -u | 64 x 8192 B | 0.25 [0.24,0.35] | 0.25 [0.24,0.29] | 0.24 [0.23,0.27] | 5.72 [5.48,7.63] |
+| mapfile | 1024 x 8 B | 2.81 [2.74,2.83] | 2.54 [2.46,2.67] | 2.44 [2.36,2.53] | 4.03 [3.91,4.12] |
+| mapfile | 2048 x 8 B | 5.62 [5.51,6.16] | 5.05 [4.86,6.21] | 4.89 [4.80,5.79] | 7.99 [7.84,9.23] |
+| mapfile | 4096 x 8 B | 11.34 [10.99,13.25] | 9.90 [9.75,10.87] | 9.89 [9.59,11.40] | 15.76 [15.61,18.24] |
+| mapfile | 512 x 256 B | 1.49 [1.41,1.83] | 1.37 [1.27,1.56] | 1.33 [1.27,1.54] | 2.77 [2.67,2.85] |
+| mapfile | 64 x 8192 B | 0.34 [0.32,1.57] | 0.33 [0.31,0.53] | 0.32 [0.31,0.40] | 3.02 [2.53,3.08] |
+| stdin | 1024 x 8 B | 1.27 [1.26,1.35] | 1.28 [1.24,1.41] | 1.27 [1.24,1.52] | 4.21 [4.00,4.87] |
+| stdin | 2048 x 8 B | 2.51 [2.47,2.81] | 2.63 [2.50,2.91] | 2.52 [2.43,2.91] | 9.05 [8.07,9.52] |
+| stdin | 4096 x 8 B | 4.85 [4.79,5.01] | 4.91 [4.84,4.96] | 4.85 [4.77,4.92] | 16.07 [15.67,16.71] |
+| stdin | 512 x 256 B | 0.67 [0.66,0.70] | 0.68 [0.64,0.76] | 0.72 [0.63,0.76] | 3.49 [3.25,4.04] |
+| stdin | 64 x 8192 B | 0.24 [0.22,0.35] | 0.23 [0.22,0.27] | 0.23 [0.21,0.25] | 5.51 [5.31,5.76] |
+
+For 4,096 × 8 B, second pass / whole invocation / child CPU ms
+(medians, base → final, GNU). CPU includes both passes and startup.
+The stdin control already predicted lengths.
+
+4,096行 × 8バイトでの2巡目 / 起動込みの全実時間 / 子の CPU 時間の
+中央値（ms）。CPU は起動と2巡分を含む。標準入力は従来から長さを
+予測していた。
+
+| Reader | Base | Final | GNU |
+|---|---:|---:|---:|
+| read -u | 8.03 / 18.80 / 17.31 | 6.12 / 14.81 / 13.53 | 17.69 / 38.06 / 36.76 |
+| mapfile | 11.12 / 24.76 / 23.62 | 9.54 / 21.04 / 20.63 | 15.88 / 34.28 / 32.96 |
+| stdin | 4.85 / 12.06 / 10.72 | 4.83 / 11.89 / 10.51 | 16.15 / 34.80 / 33.45 |
+
+First, share the 32 newline length hints in `Input::record_chunk` across
+literal loop readers. This removes most reads past the delimiter and
+associated seeks. Measure `rchar` in `/proc/$pid/io` before and after
+each pass with a ready marker and a three-byte input handshake
+(subtract the handshake). For 1,024 / 2,048 / 4,096 short rows, both
+`read -u` and `mapfile -n1` fell from 3,147,776 / 7,342,080 / 15,730,688
+bytes to 113,216 / 248,256 / 518,344 on each pass. Bash matched the
+base. The respective file sizes were 8,192 / 16,384 / 32,768 bytes.
+
+初回案は `Input::record_chunk` で改行までの長さの予測を最大32行分
+共有し、余分な読み込みと巻き戻しを削減した。各巡の前後で合図を
+送り、上記の `rchar` の差から同期用入力3バイトを引いた。上記2種類の
+コマンドで両巡とも同じ結果になった。Bash の量は変更前と同じ。
+
+Then extend the plain raw target check to `-ruFD` so that
+`PreparedCommand::run_literal` can also omit temporary empty IFS bindings.
+Keep both changes. On CPU 10 the 4,096-line read medians were also
+8.01 → 6.82 → 6.17 ms. Mapfile reached 0.63 of Bash time on CPU 6,
+within the upper goal. There was no consistent gain on long lines.
+Earlier wall samples on CPUs 6 and 10 were noisy, including a 131.38 ms
+Bash read and a 63.88 ms base mapfile pass. The final run above also
+collected CPU times to check the direction of the change.
+
+次に `-ruFD` でも単純な代入先を判定し、空の IFS の一時設定を省いた。
+両変更を採用。CPU 10 の4,096行の read も 8.01 → 6.82 → 6.17 ms。
+CPU 6 の mapfile は Bash の0.63倍で上限目標内。長い行で一貫した
+改善はない。先行測定では CPU 6 と10で上記のような実時間のばらつきが
+あり、最終測定では CPU 時間でも方向を確認した。
+
 <a id="capture-child-1227"></a>
 ## 2026-12-27 · Background groups during capture / 出力取り込み中のバックグラウンド処理
 
