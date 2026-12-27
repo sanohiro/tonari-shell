@@ -813,7 +813,7 @@ pub(super) fn apply_protected(
     Ok(())
 }
 
-fn capture_file(directory: &std::path::Path) -> io::Result<fd::PrivateFile> {
+fn capture_file(directory: &Path) -> io::Result<std::fs::File> {
     #[cfg(target_os = "linux")]
     if let Ok(path) = CString::new(directory.as_os_str().as_bytes()) {
         let raw = unsafe {
@@ -824,32 +824,48 @@ fn capture_file(directory: &std::path::Path) -> io::Result<fd::PrivateFile> {
             )
         };
         if raw >= 0 {
-            return fd::PrivateFile::new(unsafe { std::fs::File::from_raw_fd(raw) });
+            return Ok(unsafe { std::fs::File::from_raw_fd(raw) });
         }
     }
-    let (file, path) = crate::temp::named(&directory.join("tonari-capture-XXXXXX"))?;
-    if unsafe { libc::unlink(path.as_ptr()) } < 0 {
-        return Err(io::Error::last_os_error());
+    crate::temp::anonymous(&directory.join("tonari-capture-XXXXXX"))
+}
+
+fn capture_storage(session: &Session) -> io::Result<fd::PrivateFile> {
+    use std::os::unix::fs::PermissionsExt;
+
+    // An exec inside the body can retain a copy of stdout. Each capture
+    // needs its own seekable file, even after the substitution returns.
+    let directory = session.scalar_setting("TMPDIR").filter(|s| !s.is_empty());
+    #[cfg(target_os = "linux")]
+    if directory.is_none()
+        && let Some(file) = crate::temp::memory_file(c"tonari-capture", 0o600)
+    {
+        return fd::PrivateFile::new(file);
     }
+    let fallback = Path::new("/tmp");
+    let file = match directory.as_deref() {
+        Some(dir) if dir != "/tmp" => {
+            capture_file(Path::new(dir)).or_else(|_| capture_file(fallback))?
+        }
+        _ => capture_file(fallback)?,
+    };
+    // The body can reopen its own stdout even under a restrictive umask.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     fd::PrivateFile::new(file)
 }
 
 // The temporary output and the saved stdout are both private descriptors. A
 // redirect inside the body can reuse their numbers without breaking restoration.
 pub(crate) fn capture_stdout(
-    directory: Option<&str>,
-    run: impl FnOnce() -> Flow,
+    session: &mut Session,
+    run: impl FnOnce(&mut Session) -> Flow,
 ) -> io::Result<(Flow, Vec<u8>)> {
     use std::io::{Read, Seek, Write};
     io::stdout().flush()?;
     let saved = SavedFd::capture(&Action::Dup(1, 1, None), &[])?;
-    let fallback = std::path::Path::new("/tmp");
-    let mut file = match directory {
-        Some(dir) => capture_file(std::path::Path::new(dir)).or_else(|_| capture_file(fallback))?,
-        None => capture_file(fallback)?,
-    };
+    let mut file = capture_storage(session)?;
     duplicate(file.as_raw_fd(), 1)?;
-    let flow = run();
+    let flow = run(session);
     let flushed = io::stdout().flush();
     if let Err(error) = saved.restore(1) {
         unsafe {

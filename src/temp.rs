@@ -62,6 +62,24 @@ pub(crate) fn fits_file_limit(size: u64) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn memory_file(name: &std::ffi::CStr, mode: libc::mode_t) -> Option<File> {
+    let create = |flags| unsafe { libc::memfd_create(name.as_ptr(), flags) };
+    let mut fd = create(libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL);
+    // Linux before 6.3 does not recognize MFD_NOEXEC_SEAL.
+    if fd < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+        fd = create(libc::MFD_CLOEXEC);
+    }
+    if fd < 0 {
+        return None;
+    }
+    let writer = unsafe { File::from_raw_fd(fd) };
+    if unsafe { libc::fchmod(fd, mode) } < 0 {
+        return None;
+    }
+    Some(writer)
+}
+
 pub(crate) fn anonymous(template: &Path) -> io::Result<File> {
     let (file, name) = named(template)?;
     if unsafe { libc::unlink(name.as_ptr()) } < 0 {

@@ -22,12 +22,19 @@ pub(super) fn open(
         writer.write_all(data)?;
         return Ok(reader.into());
     }
-    if data.len() <= pipe_limit
+    // Retrying a short write at RLIMIT_FSIZE sends SIGXFSZ to the shell.
+    // If a seekable input would exceed the limit, try an empty pipe even
+    // for a shared reader. Never wait for a reader that has yet to start.
+    let fits_file = crate::temp::fits_file_limit(data.len() as u64);
+    if (data.len() <= pipe_limit || !fits_file && data.len() <= PIPE_LIMIT)
         && let Ok((reader, mut writer)) = io::pipe()
         && unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == 0
         && writer.write_all(data).is_ok()
     {
         return Ok(reader.into());
+    }
+    if !fits_file {
+        return Err(io::Error::from_raw_os_error(libc::EFBIG));
     }
     #[cfg(target_os = "linux")]
     if let Some((mut writer, reader)) = anonymous_file() {
@@ -42,20 +49,9 @@ pub(super) fn open(
 // offset zero. A kernel or mount without memfd or procfs uses the named file.
 #[cfg(target_os = "linux")]
 fn anonymous_file() -> Option<(File, File)> {
-    let create = |flags| unsafe { libc::memfd_create(c"tonari-here".as_ptr(), flags) };
-    let mut fd = create(libc::MFD_CLOEXEC | libc::MFD_NOEXEC_SEAL);
-    // Linux before 6.3 does not recognize MFD_NOEXEC_SEAL.
-    if fd < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
-        fd = create(libc::MFD_CLOEXEC);
-    }
-    if fd < 0 {
-        return None;
-    }
-    let writer = unsafe { File::from_raw_fd(fd) };
-    // Match the permissions of the named-file fallback, including under umask 0777.
-    if unsafe { libc::fchmod(fd, 0o600) } < 0 {
-        return None;
-    }
+    // Reopen for reading even under umask 0777, as for the named fallback.
+    let writer = crate::temp::memory_file(c"tonari-here", 0o400)?;
+    let fd = writer.as_raw_fd();
     let reader = File::open(format!("/proc/self/fd/{fd}")).ok()?;
     Some((writer, reader))
 }
@@ -63,9 +59,9 @@ fn anonymous_file() -> Option<(File, File)> {
 fn temporary(data: &[u8], directory: &std::path::Path) -> io::Result<OwnedFd> {
     let (mut writer, path) = crate::temp::named(&directory.join("tonari-here-XXXXXX"))?;
     let fd = writer.as_raw_fd();
-    // mkostemp honors the caller's umask. The shell still needs to reopen the
-    // file for reading when even owner-read permission was masked off.
-    if unsafe { libc::fchmod(fd, 0o600) } < 0 {
+    // The open writer can still fill the document. Reopening through
+    // /dev/fd should permit reading without allowing truncation.
+    if unsafe { libc::fchmod(fd, 0o400) } < 0 {
         let error = io::Error::last_os_error();
         unsafe { libc::unlink(path.as_ptr().cast()) };
         return Err(error);
@@ -108,6 +104,19 @@ fn temporary(data: &[u8], directory: &std::path::Path) -> io::Result<OwnedFd> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn named_fallback_is_unlinked_and_read_only() {
+        let data = b"first\nsecond\n";
+        let mut reader = File::from(temporary(data, &std::env::temp_dir()).unwrap());
+        let meta = reader.metadata().unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o400);
+        assert_eq!(meta.nlink(), 0);
+        assert!(reader.write(b"!").is_err());
+        let mut contents = Vec::new();
+        reader.read_to_end(&mut contents).unwrap();
+        assert_eq!(contents, data);
+    }
 
     #[test]
     fn short_and_large_documents_are_read_only_and_preserve_all_bytes() {

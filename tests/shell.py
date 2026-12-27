@@ -12507,6 +12507,101 @@ printf '%s:%s:%s:%s\n' "$?" "${#value}" "${value:0:1}" "${value: -2}" >&8"""
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, b"7:131074:<:x>\n", b""))
 
+    def test_here_input_file_limit_is_a_redirection_failure(self):
+        setup = """ulimit -c 0; ulimit -f 1; printf -v x '%70000s' X; """
+        for shell in self.shells_for(5):
+            for cmd in (': <<< "$x"', 'exec 7<<< "$x"', 'exec {fd}<<< "$x"',
+                        'cat <<< "$x"', 'v=$(cat <<< "$x")',
+                        'IFS= read -r y <<< "$x"', 'mapfile -t a <<< "$x"', ': <<EOF\n$x\nEOF'):
+                with self.subTest(shell=shell, cmd=cmd):
+                    script = setup + "trap 'echo trapped' XFSZ; " + cmd + '\necho "$?/alive"'
+                    proc = self.command(shell, script)
+                    self.assertEqual((proc.returncode, proc.stdout), (0, b"1/alive\n"))
+                    self.assertTrue(proc.stderr)
+            proc = self.command(shell, setup + ': <<< "$x"; echo "$?/alive"')
+            self.assertEqual((proc.returncode, proc.stdout), (0, b"1/alive\n"))
+        # Even the first write at a zero limit could signal the interpreter.
+        proc = self.command(TONARI, setup + 'ulimit -f 0; : <<< "$x"; echo "$?/alive"')
+        self.assertEqual((proc.returncode, proc.stdout), (0, b"1/alive\n"))
+        self.assertIn(b"File too large", proc.stderr)
+
+    @unittest.skipUnless(hasattr(fcntl, "F_GETPIPE_SZ"), "requires pipe capacity")
+    def test_here_input_above_file_limit_can_still_use_a_pipe(self):
+        reader, writer = os.pipe()
+        try:
+            if fcntl.fcntl(writer, fcntl.F_GETPIPE_SZ) < 5001:
+                self.skipTest("fresh pipe cannot hold the test input")
+        finally:
+            os.close(reader)
+            os.close(writer)
+        proc = self.command(TONARI, """ulimit -c 0; ulimit -f 0
+printf -v x '%5000s' X
+exec {fd}<<< "$x" || exit 8
+IFS= read -r -u "$fd" y
+echo "$?:${#y}:${y: -1}"
+exec {fd}<&-""")
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"0:5000:X\n", b""))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux procfs")
+    def test_current_shell_capture_keeps_escaped_files_independent(self):
+        self.compare(r"""x=${ printf first; exec 9>&1; }
+y=${ printf second; printf tail >&9; }
+printf '<%s><%s>' "$x" "$y"
+cat /proc/self/fd/9
+exec 9>&-""", 0, b"<first><second>firsttail", minimum=(5, 3))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux procfs")
+    def test_current_shell_capture_directory_and_mode(self):
+        for name in ("a", "b"):
+            (self.cwd / name).mkdir()
+        proc = self.command(TONARI, """TMPDIR=a
+x=${ TMPDIR=b; readlink /proc/self/fd/1; }
+y=${ :; readlink /proc/self/fd/1; }
+TMPDIR=/tmp
+z=${ :; readlink /proc/self/fd/1; }
+TMPDIR=missing
+w=${ :; readlink /proc/self/fd/1; }
+printf '%s\\n' "$x" "$y" "$z" "$w"
+unset TMPDIR
+for mode in 000 0777 0200; do
+    umask "$mode"
+    x=${ :; stat -Lc %a /proc/self/fd/1; }
+    echo "$x"
+done""")
+        self.assertEqual((proc.returncode, proc.stderr), (0, b""))
+        rows = proc.stdout.decode().splitlines()
+        self.assertEqual([Path(row).parent for row in rows[:4]],
+                         [self.cwd / "a", self.cwd / "b", Path("/tmp"), Path("/tmp")])
+        self.assertEqual(rows[4:], ["600"] * 3)
+        for setup in ("unset TMPDIR", "TMPDIR=a"):
+            proc = self.command(TONARI, setup + '; umask 777; x=${ printf ok >/dev/stdout; }; echo "$?:$x"; umask')
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"0:ok\n0777\n", b""))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/fd")
+    def test_here_input_cannot_be_truncated_by_reopening_it(self):
+        proc = self.command(TONARI, """umask 777; printf -v x '%70000s' X
+exec 7<<< "$x"
+stat -Lc %a /dev/fd/7
+IFS= read -r y <&7; echo "$?:${#y}" """)
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"400\n0:70000\n", b""))
+        if os.geteuid() != 0:
+            for shell in self.shells_for(5):
+                proc = self.command(shell, """printf -v x '%70000s' X; exec 7<<< "$x"
+printf changed >/dev/fd/7; echo "$?"
+IFS= read -r y <&7; echo "$?:${#y}" """)
+                self.assertEqual((proc.returncode, proc.stdout), (0, b"1\n0:70000\n"))
+                self.assertIn(b"Permission denied", proc.stderr)
+
+    def test_current_shell_capture_respects_file_limits(self):
+        prefix = """ulimit -c 0; ulimit -f 0; trap '' XFSZ; """
+        for shell in self.shells_for((5, 3)):
+            proc = self.command(shell, prefix + 'x=${ :; printf a; }; echo "$?:<$x>"')
+            self.assertEqual((proc.returncode, proc.stdout), (0, b"1:<>\n"))
+            self.assertIn(b"write error", proc.stderr)
+        # Direct scalar output creates no file and consumes no file quota.
+        proc = self.command(TONARI, prefix + 'x=${ printf a; }; echo "$?:<$x>"')
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"0:<a>\n", b""))
+
     def test_command_substitution_capture_boundaries(self):
         self.compare("""x=outside; v=$(printf 'a'; echo -ne 'b\\nc'; printf ':'); echo "$v"
 v=$(printf '%s' "$x"; false); echo "$?:$v"
