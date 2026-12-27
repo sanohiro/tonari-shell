@@ -58,7 +58,7 @@ Substitute each operand below and check `a b` or `ok` with empty stderr.
 含まない場合は子を省く。上記の入力で echo の引数を各行に差し替え、
 同じ条件で計測した。出力は a b または ok、標準エラーは空。
 
-| Operand / 引数 | Base / 旧 | First / 修正初版 | Final / 採用 | GNU 5.3.20 |
+| Operand / 引数 | Base / 旧 | First / 修正初版 | 6ad42c4 | GNU 5.3.20 |
 |---|---:|---:|---:|---:|
 | `$x` | 2.11 [2.05, 2.24] | 12.16 [11.43, 13.07] | 2.05 [2.03, 2.16] | 17.01 [16.39, 19.08] |
 | `"$x"` | 2.06 [1.15, 2.11] | 1.97 [1.10, 2.32] | 2.05 [1.94, 2.18] | 16.71 [16.37, 17.02] |
@@ -74,6 +74,26 @@ Compound capture still took 23.37 ms, GNU 14.26.
 条件付き printf の追試初回は3本ともばらつきが大きかった。上記の再測定
 では同じ CPU で600回実行し、printf と echo の改善を確認した。
 複数コマンドの取り込みには引き続き時間がかかった。
+
+A further check found the same excess forks for parameter fragments,
+defaults and slices. Use the same 50 iterations with `x=ok` and check
+`aok` for the prefix or `ok` otherwise. Checking the stored value per
+part retains the shortcut when the result cannot introduce a glob.
+On `09a2315` (4,040,856 B), the original tested printf run of 600 took
+2.39 [2.29, 2.44] ms, base 23.71 [22.75, 24.15], Bash 13.80 [13.50, 15.74].
+
+接頭辞、既定値、部分文字列にも余分な fork が残っていた。同じ50回の
+入力で x を ok として、接頭辞の場合は aok、それ以外は ok を確認した。
+展開部分ごとに値を調べ、パターンが生じない場合は直接取得する。
+最終版でも上記のとおり条件付き printf 600回の改善を確認した。
+
+| Operand / 引数 | Base / 旧 | 6ad42c4 | 09a2315 | GNU 5.3.20 |
+|---|---:|---:|---:|---:|
+| `a$x` | 1.26 [1.17, 1.51] | 24.04 [22.06, 27.98] | 1.52 [1.05, 3.40] | 31.75 [28.30, 33.50] |
+| `${x:-ok}` | 2.21 [0.93, 2.44] | 11.91 [11.61, 25.42] | 2.15 [1.04, 2.68] | 17.52 [17.18, 35.63] |
+| `${x:0}` | 2.06 [1.97, 2.33] | 11.45 [11.09, 11.77] | 2.04 [1.98, 2.21] | 16.94 [16.55, 17.93] |
+| `${x/o/o}` | 2.04 [1.99, 2.20] | 11.98 [11.39, 12.62] | 2.05 [2.01, 2.20] | 17.08 [16.61, 17.58] |
+| `${missing:-ok}` | 2.06 [1.97, 2.16] | 11.62 [11.32, 12.14] | 2.01 [1.98, 2.10] | 16.98 [16.72, 19.18] |
 
 <a id="environment-1227"></a>
 ## 2026-12-27 · Environment snapshots and history limits / 環境の再利用と履歴上限
