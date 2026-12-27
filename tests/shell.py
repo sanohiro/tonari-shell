@@ -12507,8 +12507,21 @@ printf '%s:%s:%s:%s\n' "$?" "${#value}" "${value:0:1}" "${value: -2}" >&8"""
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (0, b"7:131074:<:x>\n", b""))
 
+    @staticmethod
+    def fresh_pipe_capacity():
+        if not hasattr(fcntl, "F_GETPIPE_SZ"):
+            return 0
+        reader, writer = os.pipe()
+        try:
+            return fcntl.fcntl(writer, fcntl.F_GETPIPE_SZ)
+        finally:
+            os.close(reader)
+            os.close(writer)
+
     def test_here_input_file_limit_is_a_redirection_failure(self):
-        setup = """ulimit -c 0; ulimit -f 1; printf -v x '%70000s' X; """
+        # The appended newline takes even a large-page Linux pipe past capacity.
+        width = max(70000, self.fresh_pipe_capacity())
+        setup = f"ulimit -c 0; ulimit -f 1; printf -v x '%{width}s' X; "
         for shell in self.shells_for(5):
             for cmd in (': <<< "$x"', 'exec 7<<< "$x"', 'exec {fd}<<< "$x"',
                         'cat <<< "$x"', 'v=$(cat <<< "$x")',
@@ -12527,13 +12540,8 @@ printf '%s:%s:%s:%s\n' "$?" "${#value}" "${value:0:1}" "${value: -2}" >&8"""
 
     @unittest.skipUnless(hasattr(fcntl, "F_GETPIPE_SZ"), "requires pipe capacity")
     def test_here_input_above_file_limit_can_still_use_a_pipe(self):
-        reader, writer = os.pipe()
-        try:
-            if fcntl.fcntl(writer, fcntl.F_GETPIPE_SZ) < 5001:
-                self.skipTest("fresh pipe cannot hold the test input")
-        finally:
-            os.close(reader)
-            os.close(writer)
+        if self.fresh_pipe_capacity() < 5001:
+            self.skipTest("fresh pipe cannot hold the test input")
         proc = self.command(TONARI, """ulimit -c 0; ulimit -f 0
 printf -v x '%5000s' X
 exec {fd}<<< "$x" || exit 8
@@ -12570,8 +12578,8 @@ for mode in 000 0777 0200; do
 done""")
         self.assertEqual((proc.returncode, proc.stderr), (0, b""))
         rows = proc.stdout.decode().splitlines()
-        self.assertEqual([Path(row).parent for row in rows[:4]],
-                         [self.cwd / "a", self.cwd / "b", Path("/tmp"), Path("/tmp")])
+        expected = [self.cwd / "a", self.cwd / "b", Path("/tmp"), Path("/tmp")]
+        self.assertEqual([Path(row).parent for row in rows[:4]], [p.resolve() for p in expected])
         self.assertEqual(rows[4:], ["600"] * 3)
         for setup in ("unset TMPDIR", "TMPDIR=a"):
             proc = self.command(TONARI, setup + '; umask 777; x=${ printf ok >/dev/stdout; }; echo "$?:$x"; umask')
@@ -12579,17 +12587,16 @@ done""")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/fd")
     def test_here_input_cannot_be_truncated_by_reopening_it(self):
-        proc = self.command(TONARI, """umask 777; printf -v x '%70000s' X
-exec 7<<< "$x"
-stat -Lc %a /dev/fd/7
-IFS= read -r y <&7; echo "$?:${#y}" """)
-        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"400\n0:70000\n", b""))
+        width = max(70000, self.fresh_pipe_capacity())
+        setup = f"""printf -v x '%{width}s' X; exec 7<<< "$x"; """
+        read = 'IFS= read -r y <&7; echo "$?:${#y}"'
+        result = f"0:{width}\n".encode()
+        proc = self.command(TONARI, "umask 777; " + setup + "stat -Lc %a /dev/fd/7; " + read)
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"400\n" + result, b""))
         if os.geteuid() != 0:
             for shell in self.shells_for(5):
-                proc = self.command(shell, """printf -v x '%70000s' X; exec 7<<< "$x"
-printf changed >/dev/fd/7; echo "$?"
-IFS= read -r y <&7; echo "$?:${#y}" """)
-                self.assertEqual((proc.returncode, proc.stdout), (0, b"1\n0:70000\n"))
+                proc = self.command(shell, setup + 'printf changed >/dev/fd/7; echo "$?"; ' + read)
+                self.assertEqual((proc.returncode, proc.stdout), (0, b"1\n" + result))
                 self.assertIn(b"Permission denied", proc.stderr)
 
     def test_current_shell_capture_respects_file_limits(self):
