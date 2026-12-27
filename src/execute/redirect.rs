@@ -840,7 +840,7 @@ fn capture_storage(session: &Session) -> io::Result<fd::PrivateFile> {
     if directory.is_none()
         && let Some(file) = crate::temp::memory_file(c"tonari-capture", 0o600)
     {
-        return fd::PrivateFile::new(file);
+        return fd::PrivateFile::capture(file);
     }
     let fallback = Path::new("/tmp");
     let file = match directory.as_deref() {
@@ -851,7 +851,7 @@ fn capture_storage(session: &Session) -> io::Result<fd::PrivateFile> {
     };
     // The body can reopen its own stdout even under a restrictive umask.
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    fd::PrivateFile::new(file)
+    fd::PrivateFile::capture(file)
 }
 
 // The temporary output and the saved stdout are both private descriptors. A

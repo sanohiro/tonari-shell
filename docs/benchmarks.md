@@ -1,5 +1,47 @@
 # Startup and execution / 起動と実行性能
 
+<a id="capture-child-1227"></a>
+## 2026-12-27 · Background groups during capture / 出力取り込み中のバックグラウンド処理
+
+Linux x86-64 WSL2, Ryzen 9 5950X, CPU 10, C locale, TMPDIR unset,
+`cargo build --release --locked`. GNU target executable / .text,
+4,040,984 / 3,452,209 B on `f5d9018`, 4,041,048 / 3,452,273 B after.
+Time the command below with each executable as SHELL_PATH. Use N of
+32, 64 and 128, rotate the three shells, omit the first round, check
+status 0, empty stderr and `v` followed by N−1. Median [min, max] of
+nine wall times in ms, including startup.
+
+同一実機で3つの実行ファイルの順序を交替し、初回を除く9回の
+起動込みの実時間を ms の中央値 [最小, 最大] で示す。各回で終了値0、
+標準エラー出力が空、最終出力が v と N−1 であることを確認した。
+
+```bash
+env -i PATH=/bin:/usr/bin LC_ALL=C taskset -c 10 "$SHELL_PATH" -c '
+for ((i=0;i<$1;i++)); do
+  x=${ { printf "v%s" "$i"; } & wait; }
+  [[ "$x" == "v$i" ]] || exit 1
+done; echo "$x"' bench "$N"
+```
+
+| N | Base | Fixed | GNU Bash 5.3.20 |
+|---:|---:|---:|---:|
+| 32 | 9.27 [8.74,10.21] | 9.23 [8.59,9.83] | 17.76 [17.32,18.26] |
+| 64 | 17.85 [16.81,18.64] | 17.78 [16.23,18.90] | 35.35 [33.94,37.23] |
+| 128 | 34.99 [32.95,39.82] | 35.40 [34.24,41.59] | 68.22 [65.89,77.71] |
+
+Timing ranges overlap. To check lifetime, wrap
+`{ exec >/dev/null; echo "$BASHPID" >&8; read -ru7 msg; } & pid=$!;`
+in 0, 1, 2, 4 or 8 nested `x=${ ...; };` assignments after
+`exec 7<&0 8>&1`. Count entries in `/proc/$pid/fd` other than
+0,1,2,7,8 before sending a line. With TMPDIR unset or set to the
+working directory, the base retained one descriptor per level and
+GNU two. Fixed Tonari retained zero at every depth.
+
+時間の範囲は重なり、明確な速度差はない。上記の入力待ちの子で
+0、1、2、4、8 段の置換を試し、明示した記述子以外を数えた。
+TMPDIR 未設定と作業ディレクトリ指定の両方で、1段あたり修正前は
+1本、GNU は2本残った。修正後は全段数で0本だった。
+
 <a id="compound-storage-1227"></a>
 ## 2026-12-27 · Compound capture storage / 複数コマンドの出力の保存
 
