@@ -1121,18 +1121,20 @@ fn run_redirected_builtin(
         && !session.traps.observes_commands()
         && (cmd.assignments.is_empty()
             || matches!(cmd.assignments.as_slice(), [(key, _)] if key == "IFS" && !session.is_nameref(key) && !session.integer(key)))
-        && let Some(input) = session.memory_input(
+    {
+        let _status = crate::ScopedCell::enter(&crate::arithmetic::DATA_STATUS, last_status);
+        if let Some(input) = session.memory_input(
             matches!(builtin, Builtin::Read),
             &cmd.words[1..],
             bytes,
             cmd.read_redirect_word,
-        )
-        && pipe_available()
-    {
-        let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays, None);
-        let result = input.run(session, &cmd.words[0], last_status);
-        session.restore(bindings);
-        return Ok(result);
+        ) && pipe_available()
+        {
+            let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays, None);
+            let result = input.run(session, &cmd.words[0], last_status);
+            session.restore(bindings);
+            return Ok(result);
+        }
     }
     if !final_command
         && let [Action::Dup(src, 1, _)] = actions

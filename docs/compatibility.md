@@ -37,6 +37,32 @@ becomes associative, preserve its keys and fail. This extends the
 連想配列に変わった場合はキーを保護して失敗する。
 [コールバックの仕様](#mapfile-callback-types)をトラップにも適用した。
 
+`test_input_array_setting_effects_follow_element_zero` loads PATH,
+HISTSIZE and HISTFILESIZE using mapfile, readarray and read -a. After
+`hash cat; mapfile -tn1 PATH <<</missing; cat </dev/null`, GNU Bash 5.2.37
+and 5.3.20 run the stale entry and return 0. Tonari clears the hash
+and returns 127. Both GNU versions keep two history entries or file
+lines after loading 1. Tonari applies the new limit immediately to
+history and explicit plain history files, as for a scalar assignment.
+Writing above index zero leaves PATH alone.
+
+In `test_here_input_ifs_subscript_uses_previous_status`, following false,
+`declare -n IFS='a[$?]'` already points into a two-element array of colon
+and comma. GNU splits `a,b` with the first separator, leaving one field.
+Tonari uses the preceding command's status, giving two fields on both
+input paths. The arithmetic target in `test_here_input_implicit_integer_keeps_caller_stdin`
+uses the previous status in both shells.
+
+上記の PATH 変更後も両版の Bash は記憶した cat を実行して終了値0を返す。
+Tonari は検索結果を破棄して127を返す。履歴上限に1を読み込む例では、
+Bash は2件を残し、Tonari はスカラー代入と同様、履歴と明示した通常の
+履歴ファイルに即時反映する。要素0以外への代入では PATH を変更しない。
+
+上記の IFS の添字は直前の false の終了値で決まる。Bash では区切りに
+コロンを使い1フィールドになるが、Tonari はどちらの入力経路でも
+添字1のコンマを使い2フィールドに分ける。整数変数への読み込みでは
+両シェルとも直前の終了値を使う。
+
 ## 2026-12-27 · Redirect order and EOF / リダイレクトの順序と EOF
 
 Run `test_temporary_pipe_redirect_child_releases_duplicate` in

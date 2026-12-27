@@ -32,6 +32,20 @@ and [witnesses](compatibility.md#here-readers-1227).
 確認する。共有パイプでは次の読み手の分を残す。[計測](benchmarks.md#here-readers-1227)
 と[動作例](compatibility.md#here-readers-1227)を参照。
 
+Same host, `/tmp/pr3ready` at `deb1d78`. With `exec 0<<<$'42\n43'; mapfile -tn1 SECONDS <<<99; read -r x; echo "$x"`
+the result was repeatedly 43 instead of 42. The shortcut checked only
+stored attributes. An implicit integer then took the normal reader
+without installing its input. Check the implicit attribute too. Scope
+the previous status around early reads, validate the first name before
+a zero-count assignment, and apply element-zero setting changes to
+bulk arrays. Run `tests/shell.py` with `-k here_input -k zero_count -k input_array_setting`.
+
+同環境の `deb1d78` で上記の例は 42 ではなく 43 と繰り返し表示した。
+保存済みの属性だけを見て入力の設定を省いたため、暗黙の整数属性を持つ
+変数で通常の読み手が呼び出し元の標準入力を消費した。暗黙の属性も確認し、
+先行処理でも直前の終了値を使い、0文字の代入前に変数名を検証する。
+配列の一括読み込みにも要素0の設定変更を反映する。上記試験で確認できる。
+
 ## 2026-12-27 · Redirect backups / リダイレクトの退避
 
 Linux x86-64 WSL2, `/tmp/pr1ship` (release, tree of `c8f1c10`).

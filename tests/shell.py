@@ -4433,6 +4433,48 @@ readarray -tu3 a <<<ignored; echo "$?:${a[*]}"
 read -r x <<<'a\b' 2>&2; printf '%s:%s\n' "$?" "$x"
 """, 0, b"0:first\n0:outer\n0:inner more\n0:next\n0:a\\b\n")
 
+    def test_here_input_implicit_integer_keeps_caller_stdin(self):
+        for cmd in ("mapfile -tn1 SECONDS", "readarray -u0 -tn1 -O0 RANDOM",
+                    "mapfile -t HISTCMD", "mapfile -tn1 SRANDOM"):
+            self.compare(r"exec 0<<<$'42\n43'; " + cmd + ' <<<99; read -r x; echo "$x"', 0, b"42\n")
+        for option in ("-n7", "-N7", "-n7 -a"):
+            self.compare(r"""a=(40 50); false; read """ + option + r""" RANDOM <<<'b=a[$?]\'
+echo "$?:$b" """, 0, b"0:50\n")
+
+    def test_here_input_ifs_subscript_uses_previous_status(self):
+        for redirect in ("", "2>&2"):
+            source = r"""a=(':' ,); declare -n IFS='a[$?]'; false
+read -n3 x y <<<'a,b\' """ + redirect + """; echo "$?:$x:$y" """
+            result = self.command(TONARI, source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"0:a:b\n", b""))
+
+    def test_zero_count_read_validates_name_before_clearing_array(self):
+        for shell in self.shells_for():
+            for flag in ("-n0", "-N0"):
+                source = f'a=(old keep); read {flag} -a a bad-name <<<x; echo "$?:${{a[*]}}"'
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout), (0, b"1:old keep\n"))
+                self.assertIn(b"bad-name", result.stderr)
+
+    def test_input_array_setting_effects_follow_element_zero(self):
+        for cmd, redirect in (("mapfile -tn1", "<<<"), ("readarray -u3 -tn1 -O0", "3<<<"),
+                              ("mapfile -t", "<<<"), ("read -ra", "<<<")):
+            with self.subTest(cmd=cmd):
+                source = f"""hash cat; {cmd} PATH {redirect}/missing; cat </dev/null; echo $?"""
+                result = self.command(TONARI, source)
+                self.assertEqual((result.returncode, result.stdout), (0, b"127\n"))
+                self.assertIn(b"cat", result.stderr)
+                source = f"""history -c; history -s one; history -s two
+{cmd} HISTSIZE {redirect}1; history
+HISTFILE=entries; printf 'first\\nlast\\n' >entries
+{cmd} HISTFILESIZE {redirect}1; cat entries"""
+                result = self.command(TONARI, source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.split(), [b"2", b"two", b"last"])
+                self.assertEqual(result.stderr, b"")
+        # A write above element zero must leave the search path unchanged.
+        self.compare('hash cat; mapfile -t -O1 PATH <<</missing; cat <<<ok', 0, b"ok\n")
+
     def test_here_input_continuation_through_long_record(self):
         self.compare(r"""printf -v tail '%08192d' 7
 data=$'head\\\n'"$tail"$'end\nextra'

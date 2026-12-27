@@ -1315,7 +1315,17 @@ impl Session {
 
     pub(super) fn replace_input_elements(&mut self, name: &str, values: Elements) {
         self.store_elements(name, values, false);
-        self.refresh_binding_setting(name);
+        self.input_array_effects(name);
+    }
+
+    // Bulk readers bypass store_element. Replacing element zero still
+    // changes the shell setting, including command lookup and history.
+    pub(super) fn input_array_effects(&mut self, name: &str) {
+        if Self::time_locale_variable(name) {
+            self.refresh_binding_setting(name);
+        } else {
+            self.array_assignment_effects(name);
+        }
     }
 
     pub(crate) fn assign_expanded_array(

@@ -365,7 +365,9 @@ pub(super) fn run_parsed(
                 index += 1;
             });
             session.variables.insert(name.into(), var);
-            if promoted || index != origin {
+            if origin == 0 && index != origin {
+                session.input_array_effects(name);
+            } else if promoted || index != origin {
                 session.refresh_binding_setting(name);
             }
             result

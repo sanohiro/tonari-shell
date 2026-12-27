@@ -518,6 +518,17 @@ pub(super) fn run(
             && crate::traps::wait_readable(opts.fd, Some(Duration::ZERO), None).unwrap_or(false);
         return Flow::Continue(u8::from(!ready));
     }
+    // An invalid first name leaves the record available to the next reader.
+    // Later names are checked as each field is assigned.
+    opts.literal_names = sizes.is_some();
+    opts.ordinary_names = sizes.as_ref().is_some_and(|s| s.ordinary_names);
+    if !opts.literal_names
+        && let Some(name) = opts.names.first()
+        && !session.valid_output_target(name)
+    {
+        diagnostic!("read: {name}: invalid identifier");
+        return Flow::Continue(1);
+    }
     if opts.max_chars == Some(0) {
         // A zero-length read tests the actual access mode without taking
         // input. Even a failed probe assigns the empty record.
@@ -532,17 +543,6 @@ pub(super) fn run(
                 && unsafe { libc::fcntl(opts.fd, libc::F_GETFD) } < 0)
     {
         diagnostic!("read: {}", bad_descriptor(opts.fd));
-        return Flow::Continue(1);
-    }
-    // An invalid first name leaves the record available to the next reader.
-    // Later names are checked as each field is assigned.
-    opts.literal_names = sizes.is_some();
-    opts.ordinary_names = sizes.as_ref().is_some_and(|s| s.ordinary_names);
-    if !opts.literal_names
-        && let Some(name) = opts.names.first()
-        && !session.valid_output_target(name)
-    {
-        diagnostic!("read: {name}: invalid identifier");
         return Flow::Continue(1);
     }
     // The normal redirect installed a fresh descriptor. A plain assignment
