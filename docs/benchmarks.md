@@ -1,5 +1,50 @@
 # Startup and execution / 起動と実行性能
 
+<a id="tested-capture-1227"></a>
+## 2026-12-27 · Current-shell output in tested eval / 条件付き eval 内の出力
+
+Linux x86-64 WSL2 Ryzen 9 5950X, CPU 12, C locale, GNU release builds
+(`cargo build --release --locked`). Base `66b8b3c` 4,037,144 B,
+`73e6878` 4,036,440 B, GNU Bash 5.3.20. No macOS, perf or strace.
+Use absolute paths with
+`taskset -c 12 python3 tools/bench_tested_capture.py "$OLD" "$NEW" "$BASH53"`.
+Seven rotated samples after warmup. Median [min, max] ms including
+startup and N assignments in one shell. Check status, stderr and
+the final `0 ok`. Plain omits the trailing `|| exit 88`.
+
+同じマシンで上記3本の絶対パスを指定し、予熱後に順序を変えて7回測定。
+起動と同じシェル内での N 回の代入を含む ms の中央値 [最小, 最大]。
+終了値、標準エラーと最後の出力を確認した。plain は末尾の条件を省いた場合。
+macOS、perf、strace は未計測。
+
+| Command / コマンド | Base / 旧 | Direct / 直接 | Bash 5.3.20 |
+|---|---:|---:|---:|
+| printf 150 | 6.40 [6.25, 7.43] | 1.99 [1.96, 1.99] | 4.20 [3.98, 5.68] |
+| printf 300 | 12.70 [11.51, 13.24] | 2.08 [2.05, 2.18] | 7.47 [7.08, 8.47] |
+| printf 600 | 22.90 [22.52, 23.40] | 2.32 [2.28, 2.35] | 13.57 [13.41, 14.21] |
+| printf 600 plain | 2.30 [2.25, 2.35] | 2.27 [2.26, 2.37] | 13.69 [13.44, 14.46] |
+| echo 600 | 22.82 [22.25, 23.58] | 2.30 [2.26, 2.44] | 13.60 [13.11, 14.53] |
+| echo 600 plain | 2.28 [2.21, 2.40] | 2.27 [2.24, 2.30] | 13.33 [12.97, 14.24] |
+| :; printf 600 | 23.72 [22.88, 108.72] | 23.86 [23.04, 120.49] | 16.28 [14.06, 108.87] |
+
+Between two `read -r w` barriers, sample /proc/PID/io around the
+tested eval. Subtract the fixed synchronization and final echo.
+For N=100, 200 and 400 either single builtin saves 2N reads and N
+writes, including 409,600 bytes charged at N=100. Keep direct capture.
+Compound commands retain seekable stdout and descriptor restoration.
+That control misses the timing goal. For the separate restoration
+change, `tools/bench_redirect_backups.py` with the same arguments
+gave 17.23 [10.82, 18.53], 15.71 [8.61, 18.16] and 22.95 [20.02,
+28.48] ms at 128 × 8 with slots reserved from 10. High variation
+precludes a speed claim for that fix.
+
+上記の条件付き eval を2回の read で挟み、/proc/PID/io の差から同期と
+最後の出力の固定分を引いた。N=100、200、400 で、単独の組み込みは
+読み取り 2N 回と書き込み N 回を省けた。100回では書き込みの計上が
+409,600 B 減ったため直接取得を採用。複数コマンドの場合はシーク可能な
+出力と記述子復元を維持し、目標未達。記述子の試験は上記の順で同じ
+引数を使った。ばらつきが大きく、復元修正による速度差の判定は保留した。
+
 <a id="environment-1227"></a>
 ## 2026-12-27 · Environment snapshots and history limits / 環境の再利用と履歴上限
 

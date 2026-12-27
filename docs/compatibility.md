@@ -1,5 +1,27 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-27 · Current-shell substitutions under a condition / 現在のシェルで実行するコマンド置換と条件判定
+
+With `set -e; shopt -s inherit_errexit`, GNU Bash 5.3.20 and Tonari
+on Linux x86-64 give the results below. Each reports one invalid
+number. GNU's `subst.c` handles inherited errexit and `execute_cmd.c`
+propagates the ignore-return flag. In Tonari, `current_substitution`
+applies the same exit decision to direct output and the evaluator.
+Check `tests/shell.py -k current_shell_substitution`, including the
+last argument seen by a subsequent expansion in the same command.
+
+上記の設定で GNU Bash 5.3.20 と Tonari の結果は下表のとおり。
+各例で数値の診断は1回だけ出る。単一コマンドの直接出力でも複数の
+コマンドの評価でも同じ終了条件を使う。上記の試験では同じコマンドの
+後続の展開から見える `$_` も確認する。
+
+| Input / 入力 | stdout | Status / 終了値 |
+|---|---|---:|
+| `x=${ printf %d bad; } \|\| echo alt; echo end` | empty / なし | 1 |
+| `eval 'x=${ printf %d bad; }; echo "$?:$x"' \|\| echo alt` | `1:0` | 0 |
+| `eval 'x=${ :; printf %d bad; }; echo "$?:$x"' \|\| echo alt` | `1:0` | 0 |
+| `x=$(echo ${ printf %d bad; }) \|\| echo alt; echo "$?:$x"` | `0:0` | 0 |
+
 <a id="environment-1227"></a>
 ## 2026-12-27 · Environment, history and launch / 環境と履歴、起動
 

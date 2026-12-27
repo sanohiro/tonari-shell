@@ -27,6 +27,8 @@ def bench(shells, body, n, tested):
 
 
 if __name__ == "__main__":
+    if not sys.argv[1:]:
+        sys.exit("usage: python3 tools/bench_tested_capture.py OLD NEW BASH53")
     for statement in ("printf %s ok", "echo ok"):
         for count in (150, 300, 600):
             bench(sys.argv[1:], statement, count, True)
