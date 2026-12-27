@@ -263,16 +263,19 @@ fn duplicate_high(fd: RawFd, reserved: impl Fn(RawFd) -> bool) -> io::Result<Fil
     Err(last_err.unwrap())
 }
 
-pub(super) fn protect(reserved: impl Fn(RawFd) -> bool) -> io::Result<()> {
+// Report whether relocation already closed a reserved descriptor.
+pub(super) fn protect(reserved: impl Fn(RawFd) -> bool) -> io::Result<bool> {
     PRIVATE.with_borrow(|files| {
+        let mut moved = false;
         for file in files.iter().filter_map(|entry| entry.slot.upgrade()) {
             let current = file.borrow().as_ref().unwrap().as_raw_fd();
             if reserved(current) {
                 let copy = duplicate_high(current, &reserved)?;
                 *file.borrow_mut() = Some(copy);
+                moved = true;
             }
         }
-        Ok(())
+        Ok(moved)
     })
 }
 

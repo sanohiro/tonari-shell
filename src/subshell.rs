@@ -129,9 +129,10 @@ pub(crate) fn current_substitution(
     // Tested eval/source also suppress inherited errexit and ERR.
     let inherit_test =
         session.substitution_shell || session.tested_eval && session.shopt.inherit_errexit;
+    // The inherited condition controls failure propagation, not how
+    // a single read-only command writes its output.
+    let ignore_failure = inherit_test && session.tested_depth > 0;
     if !reply
-        && !session.tested_eval
-        && !(inherit_test && session.tested_depth > 0)
         && !session.noexec
         && !session.xtrace
         && !session.traps.observes_commands()
@@ -147,7 +148,8 @@ pub(crate) fn current_substitution(
             crate::session::printf::run(session, &words[1..], Some(&mut output))
         };
         session.remember_argument(arg.unwrap_or_else(|| words.last().unwrap()));
-        if code != 0 && session.shopt.inherit_errexit && session.exit_on_error() {
+        if code != 0 && !ignore_failure && session.shopt.inherit_errexit && session.exit_on_error()
+        {
             return Err(crate::expansion::Error::control(Flow::Exit(code)));
         }
         return Ok(captured_output(output, code)?);

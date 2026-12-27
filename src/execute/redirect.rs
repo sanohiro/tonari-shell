@@ -1013,13 +1013,17 @@ impl SavedFd {
     }
 
     pub(super) fn restore(self, fd: RawFd) -> io::Result<()> {
-        if fd >= fd::FIRST_NONSTANDARD && !matches!(self, Self::Unchanged) {
-            fd::protect(|current| current == fd)?;
-        }
+        // Relocation drops the old File. Closing that number again could
+        // close an unrelated file opened in the meantime.
+        let vacated = fd >= fd::FIRST_NONSTANDARD
+            && !matches!(self, Self::Unchanged)
+            && fd::protect(|current| current == fd)?;
         match self {
             Self::Unchanged => {}
             Self::Closed => {
-                unsafe { libc::close(fd) };
+                if !vacated {
+                    unsafe { libc::close(fd) };
+                }
             }
             Self::Open(file) => restore_duplicate(file.as_raw_fd(), fd)?,
             Self::Pipe(saved) => {
@@ -1037,7 +1041,7 @@ impl SavedFd {
                         end.close();
                         return Err(error);
                     }
-                } else {
+                } else if !vacated {
                     unsafe { libc::close(fd) };
                 }
             }
@@ -1080,10 +1084,13 @@ mod tests {
 
     #[test]
     fn restore_relocates_a_tracked_file_before_reusing_its_number() {
-        let tracked = fd::PrivateFile::new(std::fs::File::open("/dev/null").unwrap()).unwrap();
-        let original = tracked.as_raw_fd();
-        SavedFd::Closed.restore(original).unwrap();
-        assert_ne!(tracked.as_raw_fd(), original);
-        assert!(unsafe { libc::fcntl(tracked.as_raw_fd(), libc::F_GETFD) } >= 0);
+        for saved in [SavedFd::Closed, SavedFd::Pipe(std::rc::Weak::new())] {
+            let tracked = fd::PrivateFile::new(std::fs::File::open("/dev/null").unwrap()).unwrap();
+            let original = tracked.as_raw_fd();
+            saved.restore(original).unwrap();
+            assert_ne!(tracked.as_raw_fd(), original);
+            // Another test can already own the original number here.
+            assert!(unsafe { libc::fcntl(tracked.as_raw_fd(), libc::F_GETFD) } >= 0);
+        }
     }
 }
