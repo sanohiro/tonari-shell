@@ -1039,8 +1039,8 @@ impl Session {
     }
     pub(crate) fn apply_history_limit(&mut self, name: &str, value: &str) {
         let Some(limit) = history_size(value) else {
-            if name == "HISTSIZE" && self.history_capacity.is_none() {
-                self.history_capacity = Some(self.history_limit());
+            if name == "HISTSIZE" {
+                self.history_capacity.get_or_insert(usize::MAX);
             }
             return;
         };
@@ -1085,11 +1085,7 @@ impl Session {
     }
 
     fn history_limit(&self) -> usize {
-        self.history_capacity.unwrap_or_else(|| {
-            self.scalar_setting("HISTSIZE")
-                .and_then(|s| history_size(&s))
-                .unwrap_or(usize::MAX)
-        })
+        self.history_capacity.unwrap_or(usize::MAX)
     }
     pub(crate) fn begin_history_line(&mut self, text: &str) -> bool {
         if !self.history_enabled {

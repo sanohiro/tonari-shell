@@ -1364,7 +1364,7 @@ impl Session {
         self.assign_array(name, append, items, false)
     }
 
-    fn array_assignment_effects(&mut self, name: &str) {
+    pub(super) fn array_assignment_effects(&mut self, name: &str) {
         if let Some(setting) = super::BindingSetting::named(name) {
             setting.refresh(self, name);
         } else if !Self::ordinary_assignment(name) {
@@ -2043,8 +2043,17 @@ impl Session {
         }
         if !self.store_expanding_prefix(name, Some(index), &value) {
             self.store_element(name, index, value);
+            self.check_missing_history_size(name);
         }
         true
+    }
+
+    // Unlike filling a reader's pending array, an ordinary assignment or
+    // unset also rechecks the setting when element zero is absent.
+    pub(crate) fn check_missing_history_size(&mut self, name: &str) {
+        if name == "HISTSIZE" && self.stored_indexed_element(name, 0) == Some(None) {
+            self.unset_history_size(name);
+        }
     }
 
     pub fn assign_element(&mut self, name: &str, index: i64, value: String) {

@@ -1,5 +1,98 @@
 # Startup and execution / 起動と実行性能
 
+<a id="environment-1227"></a>
+## 2026-12-27 · Environment snapshots and history limits / 環境の再利用と履歴上限
+
+Linux x86-64 WSL2 Ryzen 9 5950X, C locale, CPU 10, GNU release builds
+(`cargo build --release --locked`). Base `bde7888` (4,029,944 B), first
+version with path, export and inherited limit fixes (4,031,888 B),
+then `106f51f` (4,032,960 B) with shared export preparation and array
+limit follow-ups. GNU Bash 5.3.20. No macOS run or perf.
+
+`taskset -c 10 python3 tools/bench_environment.py "$OLD" "$FIRST" "$NEW" "$BASH53"`
+uses absolute paths. Omit FIRST for two Tonari versions. Five rotated
+samples after warmup. Median [min, max] µs per operation inside the shell.
+Run 24 prefixed /bin/true launches with changing X, identical X, or a bare
+warmup and changing X. Verify printenv and the caller's X afterwards.
+The history rows add 500 distinct items under inherited HISTSIZE=2
+with N leading zeros. Verify only the last two remain.
+
+上記の GNU 版3本と Bash を絶対パスで指定する。初回は長いパス、export、
+継承した上限を修正した版。次に環境の再利用と配列上限の処理を追加した。
+予熱後、順序を変えて5回測ったシェル内の1操作あたりの µs を中央値
+[最小, 最大] で示す。起動は24回で、一時代入 X が変化する場合、同じ場合、
+先に一時代入なしのコマンドを実行する場合を測った。最後に子の環境と
+親の X を確認した。履歴は先頭に N 個の0がある上限2で異なる500件を
+追加し、最後の2件のみが残ることを確認した。macOS と perf は未計測。
+
+| Case / 条件 | Base / 旧 | First / 初回 | Shared / 再利用 | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| vary exports=0 | 511.13 [410.96, 557.62] | 456.58 [399.54, 496.59] | 467.80 [415.75, 474.54] | 643.50 [590.67, 759.96] |
+| same exports=0 | 393.71 [383.74, 420.37] | 403.21 [393.29, 577.67] | 414.00 [393.71, 616.50] | 583.04 [573.74, 618.29] |
+| warm exports=0 | 417.84 [409.46, 426.71] | 409.96 [399.13, 417.58] | 421.05 [391.17, 428.04] | 577.91 [556.96, 611.26] |
+| vary exports=256 | 517.76 [466.00, 521.92] | 516.34 [472.17, 536.62] | 491.75 [441.08, 514.59] | 949.05 [896.37, 1006.04] |
+| vary exports=512 | 535.59 [532.63, 550.80] | 543.87 [535.38, 553.21] | 494.62 [491.00, 515.29] | 1707.13 [1647.45, 1738.46] |
+| vary exports=1024 | 671.55 [667.75, 2950.46] | 673.87 [665.29, 700.50] | 588.34 [580.50, 786.17] | 4903.54 [4883.04, 13354.97] |
+| same exports=1024 | 649.88 [646.41, 655.46] | 652.46 [647.70, 660.00] | 582.34 [576.08, 624.84] | 4895.17 [4824.33, 22701.58] |
+| warm exports=1024 | 604.71 [593.70, 613.00] | 604.12 [588.17, 644.33] | 602.96 [587.54, 605.92] | 5188.95 [5111.09, 6162.21] |
+| history zeros=0 | 0.74 [0.69, 0.79] | 0.68 [0.67, 0.71] | 0.70 [0.69, 0.74] | 1.85 [1.80, 5.16] |
+| history zeros=1024 | 1.84 [1.80, 1.93] | 0.70 [0.68, 0.76] | 0.71 [0.68, 0.75] | 1.82 [1.79, 2.88] |
+| history zeros=4096 | 5.33 [5.14, 5.75] | 0.69 [0.68, 0.70] | 0.69 [0.67, 1.43] | 1.80 [1.76, 1.87] |
+
+Keep the shared base for repeated prefixes. With 1,024 exports the old
+path sorted all 1,025 changes each time, even on a hit. After a flat
+cache entry and a reusable base, only the prefix needs sorting. Flat
+requests can borrow the sorted spans instead of cloning them. Startup
+already scans the environment and can parse the history bound there.
+With 4,096 leading zeros this removes 500 repeated parses. The median
+history run including launch took 4.40 → 2.37 ms (Bash 3.09). Small
+external launches are dominated by the OS. No consistent gain claimed
+there.
+
+For command path retention set MALLOC_MMAP_THRESHOLD_=65536 and
+redirect stderr to /dev/null. Use the shell input in
+[engineering notes](engineering-notes.md#2026-12-27--inherited-settings--引き継いだ設定),
+pause with read and inspect RssAnon in /proc/PID/status after the
+following /bin/true. A 1 MiB failed path left 1,232 → 200 KiB in a
+bare launch and 1,232 → 204 KiB with P=1. Making it an argument to
+/bin/true took 204 KiB in both builds. Both failures returned 126.
+
+1,024件の export に対し、従来は同一の一時代入でも毎回1,025件を並べ替えた。
+初回の結果に続き共通部分が再利用できれば、一時代入分だけで済む。
+統合済みの一覧では複製も省く。起動時の走査で上限を読むと、上記の履歴で
+4,096個の0を500回読み直す処理がなくなり、起動込み中央値は
+4.40 → 2.37 ms（Bash 3.09）になった。小さい環境では起動の OS 処理が
+大部分で、一貫した差は認められない。
+
+上記の設定で標準エラーを /dev/null に向け、次の /bin/true の後で
+read を待たせて RssAnon を測った。1 MiB のパスで通常は1,232 → 200 KiB、
+P=1 付きは1,232 → 204 KiB。引数にした対照は両版とも204 KiB、
+失敗時の終了値はいずれも126だった。
+
+A second pass used the same runner with the masked cases enabled and
+an intermediate check of the borrowed value lengths (4,033,920 B).
+Export BIG with N spaces, then repeat `BIG=x /bin/true` 24 times and
+verify x with printenv. Median µs per launch, five rotated samples.
+
+同じランナーに、N 個の空白を export してから起動時だけ x で上書きする
+試験を追加。上記と同じ CPU で5回の中央値を µs で示す。24回の起動後に
+printenv で x を確認した。
+
+| Bytes / バイト | Base / 旧 | Shared / 再利用 | Size check / 事前判定 | GNU 5.3.20 |
+|---|---:|---:|---:|---:|
+| 262,144 | 386.25 | 413.42 | 384.80 | 682.63 |
+| 1,048,576 | 393.79 | 499.59 | 400.26 | 1,164.09 |
+| 4,194,304 | 389.33 | 803.34 | 381.63 | 3,029.83 |
+
+The shared version built and discarded an oversized parent on every
+launch. Reject the attempt before copying. At 4 MiB, ranges were
+783.37–885.38 → 379.46–413.75 µs. The 1,024-export changing-prefix
+case still improved from 699.33 to 595.37 µs.
+
+再利用版は上限を超える環境まで毎回作成しては破棄していた。コピーの前に
+サイズを確認すると4 MiB で上記の範囲まで改善した。1,024件の export と
+変化する一時代入も 699.33 → 595.37 µs に短縮された。
+
 <a id="here-readers-1227"></a>
 ## 2026-12-27 · read and mapfile / 入力の再利用
 

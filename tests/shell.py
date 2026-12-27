@@ -4456,6 +4456,154 @@ read -n3 x y <<<'a,b\' """ + redirect + """; echo "$?:$x:$y" """
                 self.assertEqual((result.returncode, result.stdout), (0, b"1:old keep\n"))
                 self.assertIn(b"bad-name", result.stderr)
 
+    def test_inherited_history_limit_follows_local_declarations(self):
+        self.env["HISTSIZE"] = "0"
+        for decl in ("local", "local -a", "local -A", "declare", "declare -a", "declare -A", "local -I"):
+            self.compare(f"""set -o history; set +o history; history -c
+f(){{ {decl} HISTSIZE; history -s A; history; }}; f; history -s B; history""",
+                         0, b"" if decl == "local -I" else b"    1  A\n", (5, 1))
+
+    def test_pending_history_limit_rechecked_by_ordinary_array_operations(self):
+        self.env["HISTSIZE"] = "0"
+        setup = "set -o history; set +o history; history -c"
+        for action in ("HISTSIZE[1]=1", "unset 'HISTSIZE[1]'", "declare -a HISTSIZE"):
+            for source in ("mapfile HISTSIZE </dev/null", "HISTSIZE=(0)"):
+                self.compare(f"{setup}; {source}; {action}; history -s A; history",
+                             0, b"    1  A\n" if source.startswith("mapfile") else b"")
+        for action in (":", "mapfile -t -O1 HISTSIZE <<<1", "read 'HISTSIZE[1]' <<<1"):
+            self.compare(f"{setup}; mapfile HISTSIZE </dev/null; {action}; history -s A; history", 0)
+
+    def test_history_limit_restore_skips_nameref_subscripts(self):
+        for ref in ("x", "x[0]", "x[i++]"):
+            self.compare(f"""i=0; x=(0); declare -n HISTSIZE='{ref}'
+f(){{ local HISTSIZE=2; }}; f; echo "$i"; history -s A; history""",
+                         0, b"0\n" if ref == "x" else b"0\n    1  A\n")
+
+    def test_inherited_history_limit_survives_pending_or_invalid_elements(self):
+        self.env["HISTSIZE"] = "0"
+        setup = "set -o history; set +o history; history -c"
+        for cmd in ("mapfile -tn1 HISTSIZE </dev/null", "mapfile -tn1 HISTSIZE <<<invalid",
+                    "exec 3<<<invalid; readarray -tn1 -u3 HISTSIZE",
+                    "read -ra HISTSIZE </dev/null", "read -ra HISTSIZE <<<''",
+                    "read -ra HISTSIZE <<<invalid", "HISTSIZE=invalid", "HISTSIZE[0]=invalid",
+                    "HISTSIZE=(invalid)", "declare -a HISTSIZE=(invalid)"):
+            self.compare(f"{setup}; {cmd}; history -s saved; history", 0)
+        # A blank record is an assigned empty string, whereas read -a above has no fields.
+        result = self.command(TONARI, f"{setup}; mapfile -tn1 HISTSIZE <<<''; history -s saved; history")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"    1  saved\n", b""))
+
+    def test_history_limit_after_array_declaration_and_unset(self):
+        all_rows = b"    1  first\n    2  second\n    3  last\n"
+        for inherited, setup in (("2", "set -o history; set +o history"), ("9", "HISTSIZE=2")):
+            self.env["HISTSIZE"] = inherited
+            for cmd, expected in (("declare -a HISTSIZE=(1)", b"    3  last\n"),
+                                  ("HISTSIZE=(2 3); declare 'HISTSIZE[0]=1'", b"    3  last\n"),
+                                  ("declare -A HISTSIZE; HISTSIZE[0]=1", b"    3  last\n"),
+                                  ("declare -A HISTSIZE; unset 'HISTSIZE[0]'", all_rows),
+                                  ("declare -a HISTSIZE; HISTSIZE=1 true", b"    2  second\n    3  last\n"),
+                                  ("declare -a HISTSIZE=()", all_rows), ("unset HISTSIZE", all_rows),
+                                  ("declare -a HISTSIZE; unset 'HISTSIZE[0]'", all_rows),
+                                  ("HISTSIZE=(2 3); unset 'HISTSIZE[@]'", all_rows),
+                                  ("HISTSIZE=(2 3); unset 'HISTSIZE[1]'", b"    2  second\n    3  last\n")):
+                self.compare(f"{setup}; history -c; {cmd}; history -s first; history -s second; "
+                             "history -s last; history", 0, expected)
+
+    def test_input_array_limit_increase_keeps_only_startup_suffix(self):
+        journal = self.cwd / ".local/state/tonari/history"
+        journal.parent.mkdir(parents=True)
+        self.env.update(HISTSIZE="2", HISTFILESIZE="500", HISTCONTROL="ignorespace")
+        rows = [f"echo {i}\n" for i in range(1, 6)]
+        for shell in self.shells_for(5):
+            for change in ("mapfile -tn1 HISTSIZE <<<5", "declare -a HISTSIZE=(5)", "HISTSIZE[0]=5"):
+                with self.subTest(shell=shell, change=change):
+                    (self.cwd / ".bash_history").write_text("".join(rows))
+                    journal.write_text("".join("1\t15\t0\t/\t" + row for row in rows))
+                    fd = self.terminal_session(shell=shell)
+                    cmd = f" {change}; history >result; echo DON''E"
+                    os.write(fd, cmd.encode() + b"\r")
+                    self.read_until(fd, b"DONE\r\n")
+                    self.assertEqual((self.cwd / "result").read_bytes(), b"    4  echo 4\n    5  echo 5\n")
+
+    def test_prefix_only_exports_reuse_and_refresh_visible_state(self):
+        self.compare(r"""export value=old
+for flag in a b b; do tag=$flag /usr/bin/printenv value tag; done
+value=new; tag=c /usr/bin/printenv value tag
+f() { local -x value=local; tag=d /usr/bin/printenv value tag; }
+f; tag=e /usr/bin/printenv value tag
+export -n value
+tag=f /usr/bin/printenv value; echo "$?"
+value=masked tag=g /usr/bin/printenv value tag
+echo "${tag-unset}:$value"
+""", 0, b"old\na\nold\nb\nold\nb\nnew\nc\nlocal\nd\nnew\ne\n1\nmasked\ng\nunset:new\n")
+
+    def test_prefix_only_exports_do_not_freeze_lineno(self):
+        source = """export LINENO
+P=a /usr/bin/printenv LINENO
+P=b /usr/bin/printenv LINENO
+P=c /usr/bin/printenv LINENO
+"""
+        result = self.command(TONARI, source)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2\n3\n4\n", b""))
+
+    def test_local_array_shadows_inherited_scalar_only_after_assignment(self):
+        for value in (b"raw\xff", b"plain"):
+            self.env["X"] = value
+            for flag in ("-a", "-A"):
+                with self.subTest(value=value, flag=flag):
+                    self.compare(f"""f() {{ local {flag} X; printenv X; P=1 printenv X; }}
+f
+export X
+g() {{ local {flag} X=(); printenv X || echo hidden; }}
+g; printenv X
+""", 0, value + b"\n" + value + b"\nhidden\n" + value + b"\n")
+                    self.compare(f"""export X
+f() {{ local {flag} -I X; printenv X || echo hidden; }}
+f; printenv X
+""", 0, b"hidden\n" + value + b"\n", minimum=(5, 1))
+
+    def test_failed_integer_assignment_preserves_inherited_non_utf8_bytes(self):
+        self.env["X"] = b"raw\xff"
+        for shell in self.shells_for():
+            with self.subTest(shell=shell):
+                p = self.command(shell, "declare -i X; printenv X; trap 'printenv X' EXIT; X=1/0")
+                self.assertEqual((p.returncode, p.stdout), (1, b"raw\xff\nraw\xff\n"))
+                self.assertIn(b"division by 0", p.stderr)
+
+    def test_nested_inherited_non_utf8_locals_restore_outer_exports(self):
+        self.env["X"] = b"raw\xff"
+        self.compare("""f() { local -I X; export X; g; printenv X; }
+g() { local -I X; declare -gx X=changed; printenv X; }
+export -n X; f; printenv X
+""", 0, b"raw\xff\nraw\xff\nchanged\n", minimum=(5, 1))
+
+    def test_export_attributes_preserve_inherited_non_utf8_bytes(self):
+        self.env["X"] = b"bad\xff"
+        self.compare("""/bin/true
+export -n X
+printenv X; echo $?
+P=1 printenv X; echo $?
+X=prefix printenv X
+export X; printenv X
+declare +x X; printenv X; echo $?
+declare -x X; P=1 printenv X
+export -n X; X=changed; printenv X; echo $?
+export X; printenv X
+""", 0, b"1\n1\nprefix\nbad\xff\n1\nbad\xff\n1\nchanged\n")
+        self.compare("""declare -x X; printenv X; compgen -e X
+unset X; export X; printenv X; echo $?
+X=; printenv X
+""", 0, b"bad\xff\nX\n1\n\n")
+        self.compare("""unset 'X[0]'; printenv X; echo $?""", 0, b"1\n")
+
+    def test_local_export_of_inherited_non_utf8_bytes(self):
+        self.env["X"] = b"bad\xff"
+        self.compare("""f() { local X=local; printenv X; export -n X; printenv X; }
+f; printenv X
+export -n X
+g() { local -I X; export X; printenv X; X=prefix printenv X; }
+g; printenv X; echo $?
+""", 0, b"local\nbad\xff\nbad\xff\nbad\xff\nprefix\n1\n", minimum=(5, 1))
+
     def test_mapfile_pending_history_limit_waits_for_an_actual_record(self):
         for cmd in ("mapfile -tn1 HISTSIZE <<<invalid",
                     "exec 3<<<invalid; mapfile -tn1 -u3 HISTSIZE",

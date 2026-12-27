@@ -202,6 +202,12 @@ impl Options {
         if let Some(integer) = self.integer {
             var.integer = integer;
         }
+        // Converting an inherited scalar (including local -I) assigns
+        // element zero even if the script cannot read its bytes as text.
+        if var.inherited_bytes && may_create_array && (self.array || self.associative || subscript)
+        {
+            var.array_assigned = true;
+        }
         if self.associative && may_create_array && var.associative().is_none() {
             var.make_associative()?;
         }
@@ -981,6 +987,12 @@ impl Session {
                 continue;
             }
             if fresh_local {
+                if var.inherited_bytes {
+                    self.inherited_bytes_locals
+                        .get_or_insert_with(Default::default)
+                        .entry(name.into())
+                        .or_insert(scope_index.unwrap());
+                }
                 let (previous, from_prefix) = match bindings.variables.remove(name) {
                     Some(original) => (original, true),
                     None => (self.variables.remove(name), false),
@@ -1102,7 +1114,7 @@ impl Session {
                     .any(|scope| scope.variables.contains_key(name));
             if visible
                 && value.is_some()
-                && matches!(name, "HISTSIZE" | "HISTFILESIZE")
+                && name == "HISTFILESIZE"
                 && let Some(value) = var.value.as_deref()
             {
                 self.apply_history_limit(name, value);
@@ -1242,7 +1254,11 @@ impl Session {
     // A failed initializer can still commit a partially populated declaration.
     fn store_declaration(&mut self, name: &str, var: Variable, global: bool) {
         if self.store_variable(name, var, global) {
-            self.refresh_binding_setting(name);
+            if name == "HISTSIZE" {
+                self.refresh_history_size();
+            } else {
+                self.refresh_binding_setting(name);
+            }
         }
     }
 
@@ -1372,12 +1388,16 @@ impl Session {
             } else {
                 self.inherited_value(name)
             };
-            if entry.is_none()
-                && value.is_none()
-                && name != "OLDPWD"
-                && !(listing.is_some() && (var.dynamic || Self::listed_dynamic_text(name)))
-            {
-                return None;
+            if entry.is_none() && value.is_none() {
+                if var.exported && Self::inherited_non_utf8(name) {
+                    var.to_mut().inherited_bytes = true;
+                    return Some(var);
+                }
+                if name != "OLDPWD"
+                    && !(listing.is_some() && (var.dynamic || Self::listed_dynamic_text(name)))
+                {
+                    return None;
+                }
             }
             *var.to_mut().scalar_mut() = value;
         }

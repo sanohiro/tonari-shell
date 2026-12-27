@@ -224,6 +224,9 @@ struct Variable {
     // A binding keeps its name in saved scopes. The process environment is
     // immutable until exec or entry into a new shell session.
     inherited: std::cell::OnceCell<bool>,
+    // The scalar is still the process's non-UTF-8 value. Attribute changes
+    // must preserve those bytes without importing them into script text.
+    inherited_bytes: bool,
     dynamic: bool,
     // Bash keeps an inherited assignment callback on an unset local.
     revive_dynamic: bool,
@@ -260,6 +263,7 @@ impl Variable {
             && !matches!(list, NameList::Parameter(depth) if self.name_depth > depth)
             && (list == NameList::Declared
                 || self.value.is_some()
+                || self.inherited_bytes
                 || self.array_assigned
                 || self.dynamic)
     }
@@ -275,9 +279,22 @@ impl Variable {
         self.unwritten_redirect_ifs = false;
     }
 
+    fn exports_inherited_bytes(&self) -> bool {
+        self.inherited_bytes && self.exported && self.value.is_none() && self.elements.is_none()
+    }
+
     fn scalar_mut(&mut self) -> &mut Option<String> {
+        self.inherited_bytes = false;
         self.char_count.set(0);
         &mut self.value
+    }
+
+    // Probing an in-place update must leave an inherited byte value intact
+    // if the full assignment path still has to evaluate the RHS.
+    fn existing_scalar_mut(&mut self) -> Option<&mut String> {
+        let value = self.value.as_mut()?;
+        self.char_count.set(0);
+        Some(value)
     }
 
     fn append_scalar(&mut self, suffix: &str, allexport: bool) -> bool {
@@ -305,7 +322,7 @@ impl Variable {
         if append && !integer {
             return self.append_scalar(&value, allexport);
         }
-        let Some(current) = self.scalar_mut().as_mut() else {
+        let Some(current) = self.existing_scalar_mut() else {
             return false;
         };
         if integer {
@@ -1017,6 +1034,8 @@ pub struct Session {
     word_breaks_unset: bool,
     word_breaks: Option<String>,
     has_namerefs: bool,
+    // First live local scope that copied an inherited byte value per name.
+    inherited_bytes_locals: Option<Box<HashMap<String, usize>>>,
     referenced_globignore: Option<Box<ReferencedGlobIgnore>>,
     reference_depth: std::cell::Cell<u8>,
     opt_offset: usize,
@@ -2172,6 +2191,10 @@ impl Session {
         self.inherited_value(name)
     }
 
+    fn inherited_non_utf8(name: &str) -> bool {
+        matches!(std::env::var(name), Err(std::env::VarError::NotUnicode(_)))
+    }
+
     fn inherited_value(&self, name: &str) -> Option<String> {
         if Self::listed_dynamic_text(name) && self.dynamic.withhold_implicit_read() {
             return None;
@@ -2562,6 +2585,18 @@ impl Session {
         }
     }
 
+    fn refresh_history_size(&mut self) {
+        // A name reference can supply a variable, but restoring a scope must
+        // never evaluate a subscript embedded in the reference.
+        let target = if self.is_nameref("HISTSIZE") {
+            self.scalar_reference_target("HISTSIZE")
+        } else {
+            Some("HISTSIZE")
+        };
+        let value = target.and_then(|name| self.element(name, 0));
+        self.apply_history_limit("HISTSIZE", value.as_deref().unwrap_or(""));
+    }
+
     fn refresh_binding_setting(&mut self, name: &str) {
         if Self::time_locale_variable(name) {
             self.refresh_time_locale(Some(name));
@@ -2747,7 +2782,7 @@ impl Session {
         if var.readonly {
             return Some(Err(crate::session::READONLY));
         }
-        let text = var.scalar_mut().as_mut()?;
+        let text = var.existing_scalar_mut()?;
         let (value, result) = update(text)?;
         copy_text(text, itoa::Buffer::new().format(value));
         var.mark_assigned();
@@ -3654,7 +3689,9 @@ impl Session {
                 }
                 continue;
             }
-            if matches!(name.as_str(), "HISTSIZE" | "HISTFILESIZE") {
+            if name == "HISTSIZE" {
+                self.refresh_history_size();
+            } else if name == "HISTFILESIZE" {
                 let value = self
                     .variables
                     .get(name.as_str())
@@ -3730,7 +3767,9 @@ impl Session {
                     _ => var.value.as_deref().map(Cow::Borrowed),
                 };
                 Some((name, value))
-            } else if var.exported && var.elements.is_some()
+            } else if var.exports_inherited_bytes() {
+                None
+            } else if var.exported && var.elements.is_some() && var.array_assigned
                 || var.inherited(name) && !outer.iter().any(|s| s.variables.contains_key(name))
             {
                 Some((name, None))
@@ -3742,10 +3781,24 @@ impl Session {
             .iter()
             .enumerate()
             .flat_map(move |(i, scope)| {
-                scope
-                    .variables
-                    .iter()
-                    .filter_map(move |(name, var)| change(name, var.as_ref()?, &self.locals[..i]))
+                scope.variables.iter().filter_map(move |(name, var)| {
+                    let entry = change(name, var.as_ref()?, &self.locals[..i])?;
+                    // An exported local -I can restore the process value
+                    // even when an outer binding masks it.
+                    if self
+                        .inherited_bytes_locals
+                        .as_ref()
+                        .is_some_and(|names| names.contains_key(name))
+                        && self.locals[i + 1..]
+                            .iter()
+                            .filter_map(|s| s.variables.get(name)?.as_ref())
+                            .chain(self.variables.get(name.as_str()))
+                            .any(Variable::exports_inherited_bytes)
+                    {
+                        return None;
+                    }
+                    Some(entry)
+                })
             })
             .chain(
                 self.variables
@@ -3842,6 +3895,12 @@ impl Session {
 
     pub fn leave_scope(&mut self) {
         let scope = self.locals.pop().expect("variable scope");
+        if let Some(names) = &mut self.inherited_bytes_locals {
+            names.retain(|_, index| *index < self.locals.len());
+            if names.is_empty() {
+                self.inherited_bytes_locals = None;
+            }
+        }
         self.bump_env_scope();
         if self.locals.is_empty() && self.locals.capacity() > 512 {
             self.locals.shrink_to(8);
