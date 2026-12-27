@@ -52,7 +52,7 @@ fn call(
         return None;
     }
     *budget = budget.checked_sub(1)?;
-    let function = session.functions.get(name)?;
+    let function = super::capture_function(session, name)?;
     let mut body = function.definition.body.statements();
     let mut frame = Frame {
         session,

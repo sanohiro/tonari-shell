@@ -70,6 +70,15 @@ fn capture_arguments(
     Some(args)
 }
 
+// The shell resolves a leading % as a job specification before invoking
+// a function, even if a function with exactly that name exists.
+fn capture_function<'a>(session: &'a Session, name: &str) -> Option<&'a crate::session::Function> {
+    if name.starts_with('%') {
+        return None;
+    }
+    session.functions.get(name)
+}
+
 // A literal output helper cannot observe a missing function frame. Its call
 // still determines $_, even if the helper takes no arguments.
 fn current_output<'a>(
@@ -78,7 +87,7 @@ fn current_output<'a>(
     last: u8,
 ) -> Option<(Vec<String>, Option<&'a str>)> {
     let name = call.words().first()?.as_literal()?;
-    let Some(function) = session.functions.get(name) else {
+    let Some(function) = capture_function(session, name) else {
         if !session.disabled_builtins.contains(name)
             && (name == "echo"
                 || name == "printf"
@@ -133,6 +142,9 @@ pub(crate) fn current_substitution(
     // a single read-only command writes its output.
     let ignore_failure = inherit_test && session.tested_depth > 0;
     if !reply
+        // Failed argument expansion falls back to the evaluator. A second
+        // lookup of indirect IFS could observe or change different state.
+        && !session.is_nameref("IFS")
         && !session.noexec
         && !session.xtrace
         && !session.traps.observes_commands()
@@ -652,7 +664,7 @@ fn wrapped_capture(
 ) -> Option<Result<(String, u8), &'static str>> {
     let (name, arguments) = call.words().split_first()?;
     let name = name.as_literal()?;
-    let function = session.functions.get(name)?;
+    let function = capture_function(session, name)?;
     if session.function_nesting_full()
         || session.shopt.extdebug
         || session.traced_functions.contains(name)
@@ -782,6 +794,12 @@ fn stored_path<'a>(
     Some(path)
 }
 
+// Field splitting and trimming may remove characters. Neither can add a
+// wildcard to plain text. Backslashes can also introduce escapes in echo.
+fn plain_capture_value(text: &str) -> bool {
+    !text.contains(['*', '?', '[', '(', '\\'])
+}
+
 // Only a single output/status builtin with inert operands can be evaluated
 // inside another substitution without observing the missing subshell scope.
 fn nested_output(word: &parser::Word, session: &Session, depth: usize) -> bool {
@@ -790,16 +808,20 @@ fn nested_output(word: &parser::Word, session: &Session, depth: usize) -> bool {
         Word::Literal(_) => true,
         Word::Expanded(parts) => parts.iter().all(|part| match part {
             Part::Text(_) => true,
-            Part::Substitution { body, .. } if depth < 8 && body.current(session) => {
+            Part::Substitution { body, quoted } if depth < 8 && body.current(session) => {
                 sole_plain_command(&body.parsed).is_some_and(|cmd| {
                     cmd.words().split_first().is_some_and(|(program, args)| {
                         program.as_literal().is_some_and(|name| {
                             matches!(name, "echo" | ":" | "true" | "false")
                                 && !session.functions.contains_key(name)
                                 && !session.disabled_builtins.contains(name)
-                        }) && args
-                            .iter()
-                            .all(|arg| nested_output(arg, session, depth + 1))
+                        }) && args.iter().all(|arg| {
+                            if *quoted || session.noglob {
+                                nested_output(arg, session, depth + 1)
+                            } else {
+                                arg.as_literal().is_some_and(plain_capture_value)
+                            }
+                        })
                     })
                 })
             }
@@ -839,34 +861,55 @@ fn inert_operand(word: &parser::Word, session: &Session, operand: bool) -> bool 
     let Word::Expanded(parts) = word else {
         return matches!(word, Word::Literal(_));
     };
+    // Pathname expansion can inspect the caller's stdout (even through a
+    // symlink). It must run with the capture descriptor installed.
+    let no_glob = operand || session.noglob;
     let inner = |w| inert_operand(w, session, true);
     parts.iter().all(|part| match part {
         Part::Text(_) => true,
         Part::Pattern(_) | Part::Unquoted(_) => operand,
-        Part::Parameter { name, .. } => inert_parameter(name, session),
-        Part::Trim(t) => inert_parameter(&t.name, session) && inner(&t.pattern),
+        Part::Parameter { name, quoted } => {
+            inert_parameter(name, session)
+                && (*quoted
+                    || no_glob
+                    || word
+                        .stored_parameter(session)
+                        .is_some_and(plain_capture_value))
+        }
+        Part::Trim(t) => {
+            inert_parameter(&t.name, session)
+                && (t.quoted
+                    || no_glob
+                    || session
+                        .stored_scalar(&t.name)
+                        .is_some_and(plain_capture_value))
+                && inner(&t.pattern)
+        }
         Part::Alternative(alt)
-            if matches!(alt.op, Alternative::Default | Alternative::Alternate) =>
+            if (alt.quoted || no_glob)
+                && matches!(alt.op, Alternative::Default | Alternative::Alternate) =>
         {
             inert_parameter(&alt.name, session) && inner(&alt.word)
         }
-        Part::Modify(m) if inert_parameter(&m.name, session) => match &m.operation {
-            Modification::Replace {
-                pattern,
-                replacement,
-                ..
-            } => inner(pattern) && inner(replacement),
-            Modification::Case { pattern, .. } => inner(pattern),
-            Modification::Slice { offset, length } => {
-                let numeric = |w: &Word| {
-                    w.as_literal()
-                        .is_some_and(|s| crate::arithmetic::inert(s, session))
-                };
-                numeric(offset) && length.as_ref().is_none_or(numeric)
+        Part::Modify(m) if (m.quoted || no_glob) && inert_parameter(&m.name, session) => {
+            match &m.operation {
+                Modification::Replace {
+                    pattern,
+                    replacement,
+                    ..
+                } => inner(pattern) && inner(replacement),
+                Modification::Case { pattern, .. } => inner(pattern),
+                Modification::Slice { offset, length } => {
+                    let numeric = |w: &Word| {
+                        w.as_literal()
+                            .is_some_and(|s| crate::arithmetic::inert(s, session))
+                    };
+                    numeric(offset) && length.as_ref().is_none_or(numeric)
+                }
+                Modification::Quote | Modification::Attributes | Modification::Escapes => true,
+                _ => false,
             }
-            Modification::Quote | Modification::Attributes | Modification::Escapes => true,
-            _ => false,
-        },
+        }
         Part::Arithmetic { expression, .. } => crate::arithmetic::inert(expression, session),
         _ => false,
     })
@@ -901,7 +944,7 @@ fn safe_capture_word(
                 capture_line.set(Some(line));
                 return true;
             }
-            inert_parameter(name, session)
+            (*quoted || session.noglob) && inert_parameter(name, session)
                 || name.strip_suffix("[@]").is_some_and(|base| {
                     external && *quoted && is_identifier(base) && session.stored_array(base)
                 })
