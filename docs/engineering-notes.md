@@ -1,5 +1,44 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · Temporary files for shell I/O / シェル内部の一時ファイル
+
+Linux x86-64 WSL2, Tonari 1.0.1 `/tmp/pr5final` at `9ebfc9d`,
+`BASH_VERSION=5.2.0(1)-tonari`. Running
+`ulimit -c 0; ulimit -f 1; printf -v x '%70000s' X; : <<< "$x"; echo "$?/alive"`
+repeatedly terminated the shell with SIGXFSZ. A trap caught that signal
+during redirection setup. GNU Bash 5.3.20 reported the redirection
+error and printed `1/alive` without running the trap. Tonari retried
+a short write at the limit while preparing an internal file. The
+GNU `redir.c` function `heredoc_write` stops at the first short write.
+The same symptom occurs with `exec 7<<< "$x"` and `IFS= read -r y <<< "$x"`.
+
+同環境・同版の上記の入力で、内部ファイルへの書き込みが途中まで
+成功した後、制限位置で再試行して SIGXFSZ によりシェルが終了した。
+トラップを指定すると準備中に発火した。複数回再現し、記述子7への
+リダイレクトと read でも同じ結果になった。GNU Bash 5.3.20 は短い
+書き込みの時点でエラーにし、トラップを呼ばずに `1/alive` と表示した。
+
+The same release gave status 153 for `cat <<< "$x"` under that
+limit. Check the file limit before writing the internal file. A fresh
+nonblocking pipe can still deliver a complete medium input. Verify
+with `tests/shell.py -k here_input_file_limit -k here_input_above`.
+
+On the same host as a normal user, reopening the backing file with
+`printf changed >/dev/fd/7` truncated the 70,000-byte input. Conversely
+`umask 777; x=${ printf ok >/dev/stdout; }; echo "$?/$x"` repeatedly
+gave `1/` with Permission denied. Use 0400 for stored input and 0600
+for captured output. Each substitution needs its own file because
+`exec 9>&1` can keep the old one alive. Run `tests/shell.py -k current_shell_capture -k here_input_cannot`.
+The [measurements](benchmarks.md#compound-storage-1227) cover both
+memory-backed and selected directories.
+
+同条件の cat の終了値は153だった。内部ファイルへ書く前に上限を確認し、
+中程度の入力なら空の非ブロッキングパイプで全体を渡せるか試す。
+同環境の一般ユーザーで、上記の記述子7を開き直すと7万文字の入力が
+失われ、umask 777 で標準出力を開き直すと権限エラーで `1/` になることも
+再現した。入力ファイルは0400、出力は0600にする。exec で出力を残せるので
+置換ごとに新しいファイルを使う。上記試験と[計測](benchmarks.md#compound-storage-1227)を参照。
+
 ## 2026-12-27 · Closing relocated files and capturing output / 移動後の解放と出力の取得
 
 Linux x86-64 WSL2, Tonari 1.0.1. Follow-up to the parallel abort
