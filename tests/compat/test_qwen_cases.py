@@ -54,16 +54,41 @@ class QaOracleTests(unittest.TestCase):
             self.assertEqual(counts["qwen missing"], 6)
             self.assertEqual(counts["seeded pass"], 6)
 
+    def test_proposals_use_explicit_sampling_on_the_standard_model(self):
+        model_id = "qwen4-35b-a3b-openuncensored"
+
+        def opencode(argv, *, cwd, **kwargs):
+            project = json.loads(Path(cwd, "opencode.json").read_text())
+            model = project["providers"]["alignllm"]["models"][model_id]
+            self.assertEqual(model["body"], {
+                "enable_thinking": False, "preserve_thinking": False,
+                "temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5,
+            })
+            self.assertIs(model["capabilities"]["temperature"], False)
+            if argv[1] == "debug":
+                previous = {"models": {model_id: {"body": {"temperature": 0}}}}
+                sources = [{"info": {"providers": {"alignllm": previous}}}, {"info": project}]
+                return SimpleNamespace(stdout=json.dumps(sources))
+            self.assertEqual(argv[argv.index("--model") + 1], "alignllm/" + model_id)
+            event = {"type": "text", "part": {"text": "1. LOOK"}}
+            return SimpleNamespace(stdout=json.dumps(event), returncode=0)
+
+        with patch("subprocess.run", side_effect=opencode):
+            self.assertEqual(qa["query"]("opencode", "lookup", [], 1), ["1. LOOK"])
+
     def test_model_override_is_rejected_before_request(self):
-        provider = {"settings": {"baseURL": qa["GATEWAY"]}}
+        provider = {"settings": {"baseURL": qa["GATEWAY"]},
+                    "models": {qa["MODEL_ID"]: {"body": qa["PROPOSAL_BODY"]}}}
         for override in ({"settings": {"baseURL": "http://127.0.0.1:1/v1"}},
-                         {"modelID": "old-model"}):
+                         {"modelID": "old-model"}, {"body": {"temperature": 0}},
+                         {"body": {"enable_thinking": True}}, {"body": {"preserve_thinking": 0}}):
             inline = {"models": {qa["MODEL_ID"]: override}}
             sources = [{"info": {"providers": {"alignllm": p}}} for p in (provider, inline)]
             with self.subTest(override=override), patch("subprocess.run") as run:
                 run.side_effect = [SimpleNamespace(stdout=json.dumps(sources[:1])),
                                    SimpleNamespace(stdout=json.dumps(sources))]
-                with self.assertRaisesRegex(RuntimeError, "LLM gateway"):
+                expected = "proposal settings" if "body" in override else "LLM gateway"
+                with self.assertRaisesRegex(RuntimeError, expected):
                     qa["query"]("opencode", "lookup", [], 1)
                 self.assertEqual([call.args[0][1:] for call in run.call_args_list],
                                  [["debug", "config"], ["debug", "config", "--standalone"]])
