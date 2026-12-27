@@ -1,5 +1,69 @@
 # Startup and execution / 起動と実行性能
 
+<a id="compound-storage-1227"></a>
+## 2026-12-27 · Compound capture storage / 複数コマンドの出力の保存
+
+Linux x86-64 WSL2, Ryzen 9 5950X, CPU 12, C locale, ext4,
+`cargo build --release --locked`. Base `3d114a4` (4,040,856 B),
+first memfd trial (4,040,792 B), then `3476ffd` with permissions and
+input limit fixes (4,040,984 B). GNU Bash 5.3.20. No macOS, perf or
+strace. Run
+`taskset -c 12 python3 tools/bench_compound_output.py "$OLD" "$FIRST" "$NEW" "$BASH53"`
+with absolute paths. Seven rotated samples after warmup. Median
+[min, max] ms for one launch plus N substitutions. Verify the
+assignment inside the body, status, output length and both ends.
+W is printf width. TMPDIR unset except for the last row, which
+selects the working directory.
+
+Linux の同一実機で上記の絶対パスを使用。旧版、memfd 試作版、権限と
+入力上限の修正版、Bash を予熱後に順序を変えて7回実行。起動と N 回の
+置換を含む ms の中央値 [最小, 最大]。本体での代入、終了値、出力の長さと
+両端を確認。W は printf の幅。最後の行だけ TMPDIR に作業ディレクトリを
+指定した。macOS、perf、strace は未計測。
+
+| W × N | Base / 旧 | First / 試作 | 3476ffd | GNU 5.3.20 |
+|---|---:|---:|---:|---:|
+| 1 × 150 | 7.79 [7.46, 8.10] | 3.99 [2.86, 4.15] | 3.96 [3.11, 4.01] | 4.73 [4.46, 4.99] |
+| 1 × 300 | 12.41 [12.02, 12.78] | 5.19 [4.84, 6.22] | 6.02 [4.82, 6.12] | 8.53 [7.88, 9.34] |
+| 1 × 600 | 24.23 [23.45, 25.05] | 9.45 [9.29, 10.70] | 10.28 [9.35, 10.50] | 15.65 [15.21, 16.54] |
+| 65536 × 12 | 3.15 [3.06, 3.28] | 2.97 [2.83, 3.09] | 3.01 [2.84, 3.59] | 4.91 [4.62, 5.95] |
+| 131072 × 12 | 3.72 [3.62, 3.89] | 3.69 [3.62, 3.72] | 3.78 [3.57, 4.35] | 8.57 [8.13, 9.29] |
+| 262144 × 12 | 3.67 [3.55, 4.69] | 4.04 [3.87, 5.17] | 3.97 [3.80, 4.04] | 16.15 [15.18, 16.68] |
+| 1 × 600 TMPDIR | 24.58 [23.93, 25.98] | 24.82 [24.17, 25.76] | 26.34 [25.64, 27.87] | 15.83 [15.46, 18.82] |
+
+Keep the memory file for the repeated small case. The first trial
+had scheduling outliers up to 143 ms on the base. With 20 captures of
+65,536 bytes, /proc/PID/io write_bytes fell from 1,310,720 to zero.
+Only fds 0–2 remained after 2,048 nested captures followed by 2,048
+early returns. An extra metadata query and bounded preallocation
+(4,041,560 B) cut reads per 64 KiB result from 13 to 5. It slowed
+600 short captures from 13.32 to 14.34 ms and, in a repeat with input
+limit checks, from 8.87 to 10.74 ms. Larger timings overlapped.
+Drop that query. Keep explicit TMPDIR and owner permissions even
+though the directory case misses the goal. The short 150 and 300
+runs also miss two thirds with startup.
+
+For seven started samples run `tools/bench_scripts.py` on the same CPU
+with `--timing started --runs 7 --previous "$OLD" --bash "$BASH53"`
+and `--case` for each control. Median ms in base, new, GNU order.
+`runtime-current-echo` 0.434, 0.443, 4.596. `here-string-builtin-read`
+1.135, 1.108, 211.599. `r8-read-here-65536` 14.053, 14.717, 222.437.
+`here-string-capture` 77.903, 77.916, 122.846.
+`heredoc-external-file` 76.732, 76.840, 89.676. The last still
+misses two thirds. It launches cat and truncates a file 120 times
+with 4,096-byte pipe inputs, below the new limit check.
+
+短い置換を繰り返す場合に改善したため memfd を採用。初回は旧版で最大
+143 ms の外れ値があった。64 KiB を20回取り込んだ際の書き込み計上は
+1,310,720 B から0に減り、入れ子と途中 return を各2,048回繰り返した後も
+記述子は0〜2だけだった。ファイルの長さを調べて事前確保する案では
+64 KiB の読み取りが13回から5回に減ったが、短い600回は上記の2回とも
+遅くなり、大きな入力の差はばらつきに収まったため不採用。明示した
+TMPDIR と所有者の権限を優先した。ディレクトリ指定時と起動込みの
+150回、300回は目標未達。起動後の比較は上記の旧、新、GNU 順。
+最後のケースは4,096 B のパイプ入力で cat の起動とファイルの切り詰めを
+120回繰り返し、上限確認には入らない。このケースも目標未達。
+
 <a id="tested-capture-1227"></a>
 ## 2026-12-27 · Current-shell output in tested eval / 条件付き eval 内の出力
 

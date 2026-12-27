@@ -177,15 +177,11 @@ pub(crate) fn current_substitution(
     if reply {
         session.local_reply(last);
     }
-    let directory = (!reply)
-        .then(|| crate::temp::preferred(session).map(|s| s.into_owned()))
-        .flatten();
-    let mut run = || crate::eval::borrowed_program(session, body, last, false);
+    let run = |session: &mut Session| crate::eval::borrowed_program(session, body, last, false);
     let captured = if reply {
-        let flow = run();
-        Ok((flow, Vec::new()))
+        Ok((run(session), Vec::new()))
     } else {
-        crate::execute::capture_stdout(directory.as_deref(), run)
+        crate::execute::capture_stdout(session, run)
     };
     let value = reply.then(|| session.get("REPLY").unwrap_or_default());
     session.substitution_scopes -= 1;

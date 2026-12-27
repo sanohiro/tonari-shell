@@ -1,5 +1,59 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-27 · Temporary input and captured output / 一時入力と出力の取り込み
+
+Linux x86-64 WSL2. GNU Bash 5.2.37 and 5.3.20 agree with Tonari
+on status 1 followed by `alive` in the following example.
+
+Linux x86-64 WSL2 で次の例の出力は GNU Bash 5.2.37、5.3.20 と
+Tonari のいずれも `1/alive`。
+
+```bash
+ulimit -c 0
+ulimit -f 1
+printf -v x '%70000s' X
+: <<< "$x"
+echo "$?/alive"
+```
+
+GNU `redir.c` reports ENOSPC for a short write. Tonari reports
+EFBIG for the file limit. With `ulimit -f 0` GNU can die from SIGXFSZ
+on the first write. Tonari still returns 1. An internal redirection
+must not kill the shell or deliver an unrelated trap. A 5,001-byte
+input can still succeed on a pipe of at least that size. A file-backed
+input opened with `exec 7<<< "$x"` retains mode 0400. As an ordinary
+user, `printf changed >/dev/fd/7` fails and the next read gets all
+70,000 characters. See `tests/shell.py -k here_input`.
+
+GNU Bash 5.3.20 and Tonari both print `0/ok` for
+`umask 777; x=${ printf ok >/dev/stdout; }; echo "$?/$x"`.
+Tonari keeps internal output owner-only (0600). GNU's memfd showed
+0666. Tonari honors explicit TMPDIR, including /tmp. An unset or
+empty TMPDIR permits a fresh Linux memfd, with a disk fallback when
+unavailable. GNU uses a memfd even with TMPDIR set on this host.
+
+With `ulimit -f 0; trap '' XFSZ`, `x=${ :; printf a; }` gives status 1
+and empty x in both shells. For `x=${ printf a; }`, GNU gives the same
+failure. Tonari directly builds a string and returns 0 with x=a.
+Only an actual file write consumes the file limit. Check
+`tests/shell.py -k current_shell_capture`, including escaped descriptors.
+
+GNU は短い書き込みを ENOSPC、Tonari はファイルの上限超過を EFBIG として
+報告する。上限0で GNU は最初の書き込みで SIGXFSZ を受けて終了することが
+ある。内部の準備だけでシェルを終了したりトラップを発火したりしないよう、
+Tonari は終了値1を返す。5,001 B を収容できるパイプがあれば同じ長さの
+入力は渡せる。ファイル経由の入力は0400とし、一般ユーザーで上記の
+記述子7を開き直しても入力は失われない。
+
+umask 777 の上記の例では Bash 5.3.20 と同じく `0/ok` になる。出力は
+所有者だけが読み書きできる0600を維持する。GNU の memfd は0666だった。
+Tonari は明示した TMPDIR を尊重し、未設定か空の場合に Linux の memfd を
+試す。失敗時はファイルに戻す。GNU は同環境で TMPDIR 指定時も memfd を使う。
+
+ファイル上限0で XFSZ を無視すると、複数コマンドの例では両シェルとも
+終了値1で x は空。単独の printf も GNU では同じ結果だが、Tonari は
+文字列を直接作るためファイルの上限を消費せず、終了値0で x は a となる。
+
 ## 2026-12-27 · Current-shell substitutions under a condition / 現在のシェルで実行するコマンド置換と条件判定
 
 With `set -e; shopt -s inherit_errexit`, GNU Bash 5.3.20 and Tonari
