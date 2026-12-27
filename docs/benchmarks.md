@@ -27,13 +27,13 @@ times in ms. Width includes the newline.
 | read -u | 64 x 8192 B | 0.22 [0.21,0.29] | 0.23 [0.21,0.29] | 0.22 [0.21,0.28] | 5.22 [5.11,5.48] |
 | mapfile | 1024 x 8 B | 2.73 [2.63,2.80] | 2.39 [2.34,2.49] | 2.37 [2.33,2.52] | 3.81 [3.75,3.84] |
 | mapfile | 2048 x 8 B | 5.28 [5.24,5.49] | 4.69 [4.65,4.87] | 4.63 [4.56,4.71] | 7.55 [7.44,7.62] |
-| mapfile | 4096 x 8 B | 10.48 [10.27,10.61] | 9.27 [9.07,9.40] | 9.26 [9.20,9.43] | 15.15 [14.89,15.26] |
+| mapfile | 4096 x 8 B | 10.48 [10.27,10.63] | 9.27 [9.07,9.40] | 9.26 [9.20,9.43] | 15.15 [14.89,15.26] |
 | mapfile | 512 x 256 B | 1.44 [1.37,1.59] | 1.30 [1.22,1.43] | 1.22 [1.18,1.35] | 2.56 [2.51,2.62] |
 | mapfile | 64 x 8192 B | 0.30 [0.29,0.32] | 0.32 [0.29,0.43] | 0.31 [0.30,0.40] | 2.46 [2.37,2.55] |
 | stdin | 1024 x 8 B | 1.19 [1.16,1.38] | 1.18 [1.17,1.26] | 1.20 [1.15,1.55] | 3.84 [3.82,4.11] |
 | stdin | 2048 x 8 B | 2.37 [2.29,2.42] | 2.38 [2.32,2.66] | 2.36 [2.30,2.48] | 7.94 [7.62,8.00] |
 | stdin | 4096 x 8 B | 4.69 [4.63,4.79] | 4.74 [4.58,4.78] | 4.72 [4.66,4.80] | 15.50 [15.32,15.96] |
-| stdin | 512 x 256 B | 0.61 [0.61,0.75] | 0.64 [0.62,0.67] | 0.64 [0.63,0.72] | 3.18 [3.14,3.29] |
+| stdin | 512 x 256 B | 0.63 [0.61,0.75] | 0.64 [0.62,0.67] | 0.64 [0.63,0.72] | 3.18 [3.14,3.29] |
 | stdin | 64 x 8192 B | 0.18 [0.18,0.23] | 0.20 [0.18,0.26] | 0.19 [0.18,0.29] | 5.24 [5.20,5.32] |
 
 For 4,096 × 8 B, second pass / whole invocation / child CPU ms
@@ -67,7 +67,7 @@ base. The respective file sizes were 8,192 / 16,384 / 32,768 bytes.
 Then extend the plain raw target check to `-ruFD` so that
 `PreparedCommand::run_literal` can also omit temporary empty IFS bindings.
 Keep both changes. Before the locale guard, CPU 10 read medians were
-8.01 → 6.82 → 6.17 ms. Mapfile reached 0.63 of Bash time on CPU 6,
+8.01 → 6.82 → 6.17 ms. Mapfile reached 0.61 of Bash time on CPU 6,
 within the upper goal. There was no consistent gain on long lines.
 Earlier wall samples on CPUs 6 and 10 were noisy, including a 131.38 ms
 Bash read and a 63.88 ms base mapfile pass. The final run above also
@@ -75,7 +75,7 @@ collected CPU times to check the direction of the change.
 
 次に `-ruFD` でも単純な代入先を判定し、空の IFS の一時設定を省いた。
 両変更を採用。ロケール判定追加前の CPU 10 の4,096行の read は 8.01 → 6.82 → 6.17 ms。
-CPU 6 の mapfile は Bash の0.63倍で上限目標内。長い行で一貫した
+CPU 6 の mapfile は Bash の0.61倍で上限目標内。長い行で一貫した
 改善はない。先行測定では CPU 6 と10で上記のような実時間のばらつきが
 あり、最終測定では CPU 時間でも方向を確認した。
 
