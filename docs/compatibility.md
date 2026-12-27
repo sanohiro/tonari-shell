@@ -1,5 +1,27 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-27 · Child descriptors during substitution / 置換中の子の記述子
+
+```bash
+ulimit -Sn 5
+x=${ { read -ru3 v 3<<<ok; echo "$?/${#v}"; } & wait; }
+echo "$x"
+```
+
+Linux x86-64 WSL2. GNU Bash 5.3.20 prints `1/0` with descriptor errors.
+In `subst.c`, `function_substitute` keeps both the anonymous file and
+saved stdout across execution. Only the parent needs those handles.
+Tonari deliberately makes both slots available for the child's pipe,
+so the group prints `0/2`, as it does outside the capture. Both shells
+can route child output to an outer capture with `exec 9>&1` and
+`printf child >&9`. See `tests/shell.py -k capture_child`.
+
+Linux x86-64 WSL2 の GNU Bash 5.3.20 は記述子不足で `1/0` と出力。
+`subst.c` の `function_substitute` は匿名ファイルと退避した標準出力を
+実行中も保持する。両方とも親だけが使うため、Tonari は子のパイプに
+2本を使えるようにし、置換の外と同じく `0/2` を返す。明示的に
+複製した記述子9から外側の出力に書き込む操作は両者で成功する。
+
 ## 2026-12-27 · Temporary input and captured output / 一時入力と出力の取り込み
 
 Linux x86-64 WSL2. GNU Bash 5.2.37 and 5.3.20 agree with Tonari

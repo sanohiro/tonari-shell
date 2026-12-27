@@ -1361,7 +1361,7 @@ impl Session {
                     command.inherit_trap_aliases();
                 }
                 self.traps.after_fork(self.errtrace, self.functrace);
-                crate::execute::fd::discard_redirect_backups(self);
+                crate::execute::fd::discard_parent_redirects(self);
                 self.substitutions.after_fork();
                 child(self);
                 Ok(0)

@@ -1,5 +1,33 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · Child processes inside a capture / 取り込み中に起動する子プロセス
+
+Linux x86-64 WSL2, Tonari 1.0.1 `/tmp/pr6new` at `f5d9018`,
+`BASH_VERSION=5.2.0(1)-tonari`. Running
+`ulimit -Sn 5; x=${ { read -ru3 v 3<<<ok; echo "$?/${#v}"; } & wait; }; echo "$x"`
+repeatedly gave `Too many open files` and `1/0`. The same background
+group outside the capture printed the expected `0/2`. GNU Bash 5.3.20
+also failed inside the capture. The child retained a copy of the
+private file used by the parent to read back the output.
+
+上記環境と入力で、バックグラウンドの処理を単独で実行すると
+期待どおり `0/2` を返すが、出力を取り込むと繰り返し記述子不足で
+`1/0` になった。GNU Bash 5.3.20 でも再現した。親が後から出力を
+読むための内部ファイルを、子も開いたままにしていた。
+
+A close-on-exec flag cannot release a file while the child is running
+builtins. Register the capture handle with the parent's redirection
+backups. `Session::fork_shell_then` drops these before the child runs
+commands. Public copies of stdout survive. Verify with
+`python3 tests/shell.py target/release/tonari -k capture_child` and
+the [child descriptor counts](benchmarks.md#capture-child-1227).
+
+子が組み込みコマンドを実行中は close-on-exec が効かない。
+取り込み用の記述子を親のリダイレクト復元用と同じ扱いで登録し、
+`Session::fork_shell_then` で子のコマンド実行前に解放する。
+標準出力とその明示的な複製は残す。上記のテストと
+[子の記述子数](benchmarks.md#capture-child-1227)で確認できる。
+
 ## 2026-12-27 · Temporary files for shell I/O / シェル内部の一時ファイル
 
 Linux x86-64 WSL2, Tonari 1.0.1 `/tmp/pr5final` at `9ebfc9d`,

@@ -12599,6 +12599,28 @@ done""")
                 self.assertEqual((proc.returncode, proc.stdout), (0, b"1\n" + result))
                 self.assertIn(b"Permission denied", proc.stderr)
 
+    def test_capture_child_releases_parent_files_and_keeps_public_aliases(self):
+        self.compare("""x=${ exec 9>&1
+    y=${ { printf child >&9; printf inner; } & wait; }
+    exec 9>&-
+    printf '/%s' "$y"
+}
+echo "$?:$x"; echo after""", 0, b"0:child/inner\nafter\n", minimum=(5, 3))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux here-input descriptor count")
+    def test_capture_child_has_room_for_here_input(self):
+        # With only 3 and 4 available the child needs both slots for a pipe.
+        # GNU Bash 5.3.20 also retains the parent's private files here.
+        for setup in ("unset TMPDIR", "TMPDIR=."):
+            for read in ("read -ru3 v", "mapfile -tu3 v"):
+                with self.subTest(setup=setup, read=read):
+                    cmd = setup + "; ulimit -Sn 5; x=${ { " + read + """ 3<<<ok
+    echo "$?/${#v}"
+} & wait; }; echo "$?:$x"; echo after"""
+                    proc = self.command(TONARI, cmd)
+                    self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                     (0, b"0:0/2\nafter\n", b""))
+
     def test_current_shell_capture_respects_file_limits(self):
         prefix = """ulimit -c 0; ulimit -f 0; trap '' XFSZ; """
         for shell in self.shells_for((5, 3)):

@@ -84,12 +84,12 @@ pub(super) fn pipe_ends(session: &crate::Session) -> impl Iterator<Item = &Rc<En
 
 // A child may still use live public endpoints. It will never unwind the
 // parent's redirect scope, so its private copies must not delay EOF.
-pub(crate) fn discard_redirect_backups(session: &crate::Session) {
+pub(crate) fn discard_parent_redirects(session: &crate::Session) {
     for end in pipe_ends(session) {
         end.discard_backup();
     }
     // A user can copy a pipe onto an ordinary descriptor. Its saved
-    // writer has no Endpoint, but it belongs to the same abandoned stack.
+    // writer and any private capture readers belong to the parent stack.
     close_inherited_files(false);
 }
 
@@ -140,7 +140,7 @@ type FileSlot = RefCell<Option<File>>;
 
 struct Registration {
     slot: Weak<FileSlot>,
-    backup: bool,
+    parent_only: bool,
 }
 
 thread_local! {
@@ -173,6 +173,16 @@ impl PrivateFile {
     }
 
     pub(crate) fn new(file: File) -> io::Result<Self> {
+        Self::register_high(file, false)
+    }
+
+    // The child inherits stdout and any public aliases. Only the parent
+    // rewinds this private copy after the substitution has finished.
+    pub(super) fn capture(file: File) -> io::Result<Self> {
+        Self::register_high(file, true)
+    }
+
+    fn register_high(file: File, parent_only: bool) -> io::Result<Self> {
         let fd = file.as_raw_fd();
         let file = if fd < PRIVATE_FD_MAX {
             match duplicate_high(fd, |_| false) {
@@ -183,21 +193,21 @@ impl PrivateFile {
         } else {
             file
         };
-        Ok(Self::track(file, false))
+        Ok(Self::track(file, parent_only))
     }
 
     pub(super) fn backup(file: File) -> Self {
         Self::track(file, true)
     }
 
-    fn track(file: File, backup: bool) -> Self {
+    fn track(file: File, parent_only: bool) -> Self {
         let file = Rc::new(RefCell::new(Some(file)));
         PRIVATE.with_borrow_mut(|entries| {
             entries.retain(|entry| entry.slot.strong_count() != 0);
             crate::session::trim_vec(entries);
             entries.push(Registration {
                 slot: Rc::downgrade(&file),
-                backup,
+                parent_only,
             });
         });
         Self(file)
@@ -213,7 +223,7 @@ pub(super) fn close_in_script_child() {
 fn close_inherited_files(all: bool) {
     PRIVATE.with_borrow_mut(|files| {
         files.retain(|entry| {
-            if !all && !entry.backup {
+            if !all && !entry.parent_only {
                 return true;
             }
             if let Some(file) = entry.slot.upgrade() {
