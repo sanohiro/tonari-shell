@@ -1,5 +1,25 @@
 # Engineering notes / 開発知見
 
+## 2026-12-28 · Sampling QA proposals / QA の提案を生成する設定
+
+In OpenCode 2.6.7, naming the standard Qwen4 model for a QA batch
+bypassed the interactive 128K preset. With a provider temperature of zero,
+the proposal request inherited greedy decoding. To let Qwen propose
+different action sequences, the temporary project now sets temperature 0.7,
+top-p 0.8, top-k 20 and presence penalty 1.5 on the standard model.
+Thinking and reasoning history are off. The runner checks both service
+and standalone configuration for overrides before requesting proposals.
+Run `python3 tests/compat/test_qwen_cases.py` to check the settings and
+override handling without a model. These checks do not measure coverage.
+
+OpenCode 2.6.7 で QA 用に Qwen4 の通常版を指定すると、対話用の
+128K 設定は適用されず、プロバイダーの温度 0 を引き継いだ。
+異なる操作列を提案できるよう、一時プロジェクトで通常版の温度を 0.7、
+top-p を 0.8、top-k を 20、presence penalty を 1.5 に指定し、思考と
+思考履歴の保持をオフにした。要求前にサービスと単独起動の両方で
+上書きの有無を確かめる。`python3 tests/compat/test_qwen_cases.py` で
+モデルを使わず設定と上書き時の動作を検証できる。試験範囲が広がるかは未測定。
+
 ## 2026-12-27 · Repeated one-line file reads / ファイルを1行ずつ繰り返し読む場合
 
 Linux x86-64 WSL2, Tonari 1.0.1. With 4,096 eight-byte lines,

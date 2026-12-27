@@ -48,6 +48,11 @@ FOCUS = {
 MODEL_ID = 'qwen4-35b-a3b-openuncensored'
 MODEL = f'alignllm/{MODEL_ID}'
 GATEWAY = 'http://llm-gateway.local/v1'
+# Request alternatives for each batch even when the user's default model is greedy.
+PROPOSAL_BODY = {
+    'enable_thinking': False, 'preserve_thinking': False,
+    'temperature': 0.7, 'top_p': 0.8, 'top_k': 20, 'presence_penalty': 1.5,
+}
 
 
 def verify_gateway(binary, directory, *mode):
@@ -56,14 +61,19 @@ def verify_gateway(binary, directory, *mode):
                             capture_output=True, check=True, timeout=15)
     provider_url = model_url = None
     model_id = MODEL_ID
+    model_body = {}
     for source in json.loads(config.stdout):
         provider = source.get('info', {}).get('providers', {}).get('alignllm', {})
         provider_url = provider.get('settings', {}).get('baseURL', provider_url)
         model = provider.get('models', {}).get(MODEL_ID, {})
         model_url = model.get('settings', {}).get('baseURL', model_url)
         model_id = model.get('modelID', model_id)
+        model_body.update(model.get('body', {}))
     if provider_url != GATEWAY or model_url not in (None, GATEWAY) or model_id != MODEL_ID:
         raise RuntimeError('Configure the OpenCode alignllm provider to use Qwen 4 through the LLM gateway')
+    if any(type(model_body.get(key)) is not type(value) or model_body[key] != value
+           for key, value in PROPOSAL_BODY.items()):
+        raise RuntimeError('OpenCode overrides the Qwen 4 proposal settings')
 
 
 def query(binary, topic, recent, seed):
@@ -97,7 +107,11 @@ def query(binary, topic, recent, seed):
             'providers': {'alignllm': {
                 'package': '@opencode/ai/providers/openai-compatible/responses',
                 'settings': {'baseURL': GATEWAY},
-                'models': {MODEL_ID: {'name': 'Qwen4 35B A3B OpenUncensored'}},
+                'models': {MODEL_ID: {
+                    'name': 'Qwen4 35B A3B OpenUncensored',
+                    'capabilities': {'temperature': False, 'reasoning': {'supported': False}},
+                    'body': PROPOSAL_BODY,
+                }},
             }},
             'agents': {'qa-proposer': {'mode': 'primary', 'description': 'Propose action sequences only',
                                       'permissions': deny}}, 'policies': [{'permissions': deny}]}))
