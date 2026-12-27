@@ -954,6 +954,7 @@ pub(super) fn prepare_expanded(
                 };
                 if let Some(i) = index {
                     session.assign_element(base, i, value);
+                    session.check_missing_history_size(base);
                     continue;
                 }
                 if session.is_nameref(&key) && !Session::valid_reference_target(&value) {

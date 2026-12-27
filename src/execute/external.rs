@@ -188,6 +188,15 @@ impl Environment {
                     .is_some_and(|e| e.parent.is_none() && !e.has_dynamic)
                     && !session.has_dynamic_exports()
                 {
+                    // A short prefix can mask a very large exported value.
+                    // Check borrowed lengths before copying any of that data.
+                    let mut budget = crate::session::CHILD_ENVIRONMENT_CACHE_BYTES;
+                    for (name, value) in session.environment_changes(&[]) {
+                        let bytes = size_of::<EntrySpan>()
+                            + name.len()
+                            + value.as_deref().map_or(0, |s| s.len() + 2);
+                        budget = budget.checked_sub(bytes)?;
+                    }
                     let base = Self::prepare(session, &[], &Default::default(), false).ok()?;
                     // Never retain an oversized base through a tiny overlay.
                     if session

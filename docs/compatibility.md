@@ -1,5 +1,69 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="environment-1227"></a>
+## 2026-12-27 · Environment, history and launch / 環境と履歴、起動
+
+Linux x86-64, GNU Bash 5.2.37 and 5.3.20. Pass HISTSIZE=0 in the
+environment and run `set -o history; set +o history; history -c; mapfile -tn1 HISTSIZE </dev/null; history -s saved; history`.
+No output is expected. Both GNU versions and Tonari preserve the
+previous limit on missing and invalid input. Assigning an actual empty
+record retains [Tonari's unlimited setting](#here-readers-1227).
+Removing index zero or all indexed elements releases the limit.
+An unrelated index cannot change it. With five saved rows and an
+initial limit of two, increasing the limit to five must not restore
+discarded rows. `test_input_array_limit_increase_keeps_only_startup_suffix`
+uses a new PTY for each assignment and checks rows 4 and 5. This test
+covers Bash command semantics. Editing keys remain unchanged, with
+fish 4.0.2 as the editing reference.
+
+For X inherited as `bad` followed by byte ff, both GNU versions and
+Tonari hide it from `printenv X` after `export -n X` (status 1).
+Re-exporting lets the child print the original bytes (status 0).
+This covers child environments, including a temporary prefix and
+local -I. Shell text remains UTF-8. Parameter expansion and declare -p
+do not render invalid bytes and appending script text cannot recover
+that prefix. See `test_export_attributes_preserve_inherited_non_utf8_bytes`.
+
+環境に HISTSIZE=0 を指定した上記のコマンドでは両版の Bash と同様、出力なし。
+入力がない場合と値が無効な場合は以前の上限を維持し、空行は[従来の仕様](#here-readers-1227)
+どおり無制限にする。添字0または全要素を削除したときだけ上限を解除する。
+保存済み5行から最初に2行だけ読み、上限を増やしても4行目と5行目だけが
+残ることを新しい端末で確認した。キー操作は変更していない。編集の参照は
+fish 4.0.2。
+
+末尾がバイト ff の継承値は export -n 後の子には見えず、再度 export すると
+元のバイト列をそのまま渡す。一時代入と local -I も対象。シェル内の文字列は
+引き続き UTF-8 に限り、変数展開や declare -p で不正なバイトは表示しない。
+文字列の追記でも元の不正なバイト列は復元しない。
+
+For inherited HISTSIZE=0, a fresh uninitialized local removes the
+limit for the function. A scalar `local -I HISTSIZE` keeps zero. An
+ordinary indexed assignment, unset or declaration after an empty
+mapfile rechecks the missing first element. An untouched pending
+reader keeps the limit. Restoring a nameref must not run a subscript.
+See `test_pending_history_limit_rechecked_by_ordinary_array_operations`
+and `test_history_limit_restore_skips_nameref_subscripts`.
+
+`local -a X` alone leaves the outer export visible to child processes.
+Assigning an empty array or converting an inherited scalar into a local
+array masks it. GNU 5.3.20 can show stale X in an unprefixed child, then
+hide it with `P=1 printenv X`. Tonari masks initialized arrays consistently.
+For `local -Ia HISTSIZE` and `local -IA HISTSIZE`, Tonari keeps the
+inherited value at index zero while GNU can drop it on conversion.
+Tonari honors the requested inheritance. See
+`test_local_array_shadows_inherited_scalar_only_after_assignment`.
+
+環境から受け取った HISTSIZE=0 は、新しく未初期化のローカル変数を
+作った関数内では解除される。スカラーの local -I では0のままとなる。
+mapfile の入力が空だった直後は上限を維持し、通常の添字代入、unset、
+宣言で要素0の有無を再確認する。名前参照を復元する際は添字を実行しない。
+
+上記の local -a X だけなら子には外側の値が見える。空配列の代入や
+継承値の配列への変換後は隠す。GNU 5.3.20 では一時代入の有無で古い
+値が見える場合があるが、Tonari では初期化済みの配列を常に隠す。
+HISTSIZE に -I と配列属性を指定した場合、GNU が値を落とす場合も
+Tonari は継承の指定を尊重し、要素0に値を残す。
+
 <a id="here-readers-1227"></a>
 ## 2026-12-27 · read and mapfile input / read と mapfile の入力
 

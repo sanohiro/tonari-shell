@@ -1,5 +1,78 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · Inherited settings / 引き継いだ設定
+
+Linux x86-64 WSL2, Tonari 1.0.1 (`/tmp/pr3end`, tree of `bde7888`).
+An inherited HISTSIZE=0 was lost after `mapfile -tn1 HISTSIZE </dev/null`.
+With history initialized and cleared, `history -s saved; history`
+repeatedly displayed saved. An explicit assignment kept it empty.
+Capture the effective limit during the existing startup environment scan
+before an array can replace the scalar. Check the first line, callbacks
+and later assignments in `tests/shell.py -k history_limit -k input_array_limit`.
+
+With X inherited as the bytes `62 61 64 ff`, `export -n X; printenv X`
+still printed the value, and `export X` alone hid it. Attribute changes
+must distinguish an inherited non-UTF-8 value from an unset name.
+Keep the original bytes in the process environment. See
+`tests/shell.py -k inherited_non_utf8`.
+
+After `printf -v x '%*s' 1048576 ''; "./$x" y; unset x; :; /bin/true`,
+the session retained about 1 MiB in the cached entry for the last
+command path. The original environment cache check ran before appending
+that entry. Pass the full path to the OS but omit the extra copy for
+paths exceeding PATH_MAX including the terminator. See
+`cargo test failed_long_paths` and the [measurements](benchmarks.md#environment-1227).
+
+同環境・同版で、環境から引き継いだ HISTSIZE=0 は入力が空の mapfile で失われ、
+初期化して消去した履歴に saved が残る現象が繰り返し起きた。明示代入時と同様に
+上限を守るため、配列が値を上書きする前に起動時の環境走査で上限を保持する。
+上記の試験で1行目とコールバック、後続の代入を確認する。
+
+上記バイト列の X では export -n 後も子から値が見え、export だけの場合に
+消えていた。UTF-8 以外の継承値と未設定を区別し、元の環境のバイト列を
+そのまま子に渡す。上記の試験で確認できる。
+
+長過ぎる実行パスの例では、キャッシュ容量の判定後にパスの領域が拡大し、
+次のコマンドの後も約1 MiB が残った。終端込みで PATH_MAX を超える場合は
+環境用のコピーを省き、元のパスを OS に渡す。上記の単体試験と
+[計測結果](benchmarks.md#environment-1227)を参照。
+
+On `106f51f`, running `BIG=x /bin/true` repeatedly with a 4 MiB
+exported BIG copied its original value into an oversized parent each
+time. Check the borrowed lengths before attempting reuse. See the
+masked rows in the [benchmark record](benchmarks.md#environment-1227).
+
+`106f51f` では export 済みの4 MiB の値を一時代入で隠しても、上記の
+コマンドごとに元の値がコピーされた。長さを先に確認し、上限を超える
+環境を組み立てない。[上書き時の計測](benchmarks.md#environment-1227)を参照。
+
+In the same build, inherited HISTSIZE=0 survived an uninitialized
+local even inside the function. Recompute the setting on declaration
+and restoration without evaluating subscripted namerefs. Also, a
+function containing `local -I X` for the raw X above left subsequent
+launches scanning unrelated inner scopes. Index only active names.
+Run `tests/shell.py -k inherited_history_limit -k inherited_non_utf8`.
+
+同版では関数内で未初期化のローカル変数を作っても継承した上限0が
+残った。宣言時と復元時に設定を確認し、名前参照の添字は実行しない。
+上記の X を local -I で取り込んだ関数から戻った後も関係のないスコープを
+走査していたため、有効な名前だけを追跡する。上記の試験で確認できる。
+
+On the same host, `cargo test --locked -q` aborted with an IO Safety
+violation in 4/32 trials of `bde7888` and 2/30 repeat trials of
+`106f51f`. The runner was `/usr/libexec/tonari/bash` 1.0.1. The abort
+was in the parallel Rust test executable. GDB showed that restoring a
+closed slot closed fd 255 again after relocation had freed it and a
+second test had acquired it. Run the test binary with
+`--test-threads=2 only_effective_actions_relocate_private_files restore_relocates_a_tracked_file_before_reusing_its_number`.
+This also failed in isolation in run 221. With one thread it passed 300 runs.
+
+同環境の上記の試験は `bde7888` で32回中4回、`106f51f` の再試験で
+30回中2回、IO Safety 違反で異常終了した。実行元は上記 Tonari 1.0.1。
+停止したのは Rust の並列テストで、記述子255を移動して解放した後に
+別のテストが同じ番号を取得し、元の処理が再度閉じたことを GDB で確認した。
+上記2件だけでも221回目で再現し、直列では300回通過した。
+
 ## 2026-12-27 · Input ownership / 入力の所有と読み取り
 
 Linux x86-64 WSL2, Tonari 1.0.1 (`/tmp/pr2ready`, tree of `feec55e`).

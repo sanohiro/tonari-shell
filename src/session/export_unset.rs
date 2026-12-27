@@ -578,9 +578,7 @@ impl Session {
                     self.unset_variable(base);
                 } else if let Ok(element) = self.relative_index(base, i) {
                     self.unset_element(base, element);
-                    if element == 0 {
-                        self.unset_history_size(base);
-                    }
+                    self.check_missing_history_size(base);
                 } else {
                     diagnostic!("unset: [{index}]: bad array subscript");
                     status = 1;

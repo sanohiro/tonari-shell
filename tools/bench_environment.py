@@ -26,6 +26,13 @@ X={value} /usr/bin/printenv X {check} || exit 2
 [[ ! -v X ]]"""
             expected = ["fixed" if mode == "same" else str(count), "x" if n else os.defpath]
             yield f"{mode} exports={n}", count, cmd, {}, expected
+    for size in (262144, 1048576, 4194304):
+        code = f"""printf -v BIG '%*s' {size} ''; export BIG
+start=$EPOCHREALTIME
+for ((i=0;i<24;i++)); do BIG=x /bin/true || exit 4; done
+echo "$start $EPOCHREALTIME"
+BIG=x /usr/bin/printenv BIG"""
+        yield f"masked bytes={size}", 24, code, {}, ["x"]
     for n in (0, 1024, 4096):
         count = 500
         cmd = f"""set -o history; set +o history; history -c

@@ -4456,6 +4456,29 @@ read -n3 x y <<<'a,b\' """ + redirect + """; echo "$?:$x:$y" """
                 self.assertEqual((result.returncode, result.stdout), (0, b"1:old keep\n"))
                 self.assertIn(b"bad-name", result.stderr)
 
+    def test_inherited_history_limit_follows_local_declarations(self):
+        self.env["HISTSIZE"] = "0"
+        for decl in ("local", "local -a", "local -A", "declare", "declare -a", "declare -A", "local -I"):
+            self.compare(f"""set -o history; set +o history; history -c
+f(){{ {decl} HISTSIZE; history -s A; history; }}; f; history -s B; history""",
+                         0, b"" if decl == "local -I" else b"    1  A\n", (5, 1))
+
+    def test_pending_history_limit_rechecked_by_ordinary_array_operations(self):
+        self.env["HISTSIZE"] = "0"
+        setup = "set -o history; set +o history; history -c"
+        for action in ("HISTSIZE[1]=1", "unset 'HISTSIZE[1]'", "declare -a HISTSIZE"):
+            for source in ("mapfile HISTSIZE </dev/null", "HISTSIZE=(0)"):
+                self.compare(f"{setup}; {source}; {action}; history -s A; history",
+                             0, b"    1  A\n" if source.startswith("mapfile") else b"")
+        for action in (":", "mapfile -t -O1 HISTSIZE <<<1", "read 'HISTSIZE[1]' <<<1"):
+            self.compare(f"{setup}; mapfile HISTSIZE </dev/null; {action}; history -s A; history", 0)
+
+    def test_history_limit_restore_skips_nameref_subscripts(self):
+        for ref in ("x", "x[0]", "x[i++]"):
+            self.compare(f"""i=0; x=(0); declare -n HISTSIZE='{ref}'
+f(){{ local HISTSIZE=2; }}; f; echo "$i"; history -s A; history""",
+                         0, b"0\n" if ref == "x" else b"0\n    1  A\n")
+
     def test_inherited_history_limit_survives_pending_or_invalid_elements(self):
         self.env["HISTSIZE"] = "0"
         setup = "set -o history; set +o history; history -c"
@@ -4521,6 +4544,37 @@ P=c /usr/bin/printenv LINENO
 """
         result = self.command(TONARI, source)
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"2\n3\n4\n", b""))
+
+    def test_local_array_shadows_inherited_scalar_only_after_assignment(self):
+        for value in (b"raw\xff", b"plain"):
+            self.env["X"] = value
+            for flag in ("-a", "-A"):
+                with self.subTest(value=value, flag=flag):
+                    self.compare(f"""f() {{ local {flag} X; printenv X; P=1 printenv X; }}
+f
+export X
+g() {{ local {flag} X=(); printenv X || echo hidden; }}
+g; printenv X
+""", 0, value + b"\n" + value + b"\nhidden\n" + value + b"\n")
+                    self.compare(f"""export X
+f() {{ local {flag} -I X; printenv X || echo hidden; }}
+f; printenv X
+""", 0, b"hidden\n" + value + b"\n", minimum=(5, 1))
+
+    def test_failed_integer_assignment_preserves_inherited_non_utf8_bytes(self):
+        self.env["X"] = b"raw\xff"
+        for shell in self.shells_for():
+            with self.subTest(shell=shell):
+                p = self.command(shell, "declare -i X; printenv X; trap 'printenv X' EXIT; X=1/0")
+                self.assertEqual((p.returncode, p.stdout), (1, b"raw\xff\nraw\xff\n"))
+                self.assertIn(b"division by 0", p.stderr)
+
+    def test_nested_inherited_non_utf8_locals_restore_outer_exports(self):
+        self.env["X"] = b"raw\xff"
+        self.compare("""f() { local -I X; export X; g; printenv X; }
+g() { local -I X; declare -gx X=changed; printenv X; }
+export -n X; f; printenv X
+""", 0, b"raw\xff\nraw\xff\nchanged\n", minimum=(5, 1))
 
     def test_export_attributes_preserve_inherited_non_utf8_bytes(self):
         self.env["X"] = b"bad\xff"
