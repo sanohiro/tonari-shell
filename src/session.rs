@@ -224,6 +224,9 @@ struct Variable {
     // A binding keeps its name in saved scopes. The process environment is
     // immutable until exec or entry into a new shell session.
     inherited: std::cell::OnceCell<bool>,
+    // The scalar is still the process's non-UTF-8 value. Attribute changes
+    // must preserve those bytes without importing them into script text.
+    inherited_bytes: bool,
     dynamic: bool,
     // Bash keeps an inherited assignment callback on an unset local.
     revive_dynamic: bool,
@@ -260,6 +263,7 @@ impl Variable {
             && !matches!(list, NameList::Parameter(depth) if self.name_depth > depth)
             && (list == NameList::Declared
                 || self.value.is_some()
+                || self.inherited_bytes
                 || self.array_assigned
                 || self.dynamic)
     }
@@ -275,7 +279,12 @@ impl Variable {
         self.unwritten_redirect_ifs = false;
     }
 
+    fn exports_inherited_bytes(&self) -> bool {
+        self.inherited_bytes && self.exported && self.value.is_none() && self.elements.is_none()
+    }
+
     fn scalar_mut(&mut self) -> &mut Option<String> {
+        self.inherited_bytes = false;
         self.char_count.set(0);
         &mut self.value
     }
@@ -1017,6 +1026,7 @@ pub struct Session {
     word_breaks_unset: bool,
     word_breaks: Option<String>,
     has_namerefs: bool,
+    has_inherited_bytes_local: bool,
     referenced_globignore: Option<Box<ReferencedGlobIgnore>>,
     reference_depth: std::cell::Cell<u8>,
     opt_offset: usize,
@@ -2170,6 +2180,10 @@ impl Session {
             return self.element(name, 0);
         }
         self.inherited_value(name)
+    }
+
+    fn inherited_non_utf8(name: &str) -> bool {
+        matches!(std::env::var(name), Err(std::env::VarError::NotUnicode(_)))
     }
 
     fn inherited_value(&self, name: &str) -> Option<String> {
@@ -3654,7 +3668,9 @@ impl Session {
                 }
                 continue;
             }
-            if matches!(name.as_str(), "HISTSIZE" | "HISTFILESIZE") {
+            if name == "HISTSIZE" {
+                self.apply_history_limit(&name, self.get(&name).as_deref().unwrap_or(""));
+            } else if name == "HISTFILESIZE" {
                 let value = self
                     .variables
                     .get(name.as_str())
@@ -3730,6 +3746,8 @@ impl Session {
                     _ => var.value.as_deref().map(Cow::Borrowed),
                 };
                 Some((name, value))
+            } else if var.exports_inherited_bytes() {
+                None
             } else if var.exported && var.elements.is_some()
                 || var.inherited(name) && !outer.iter().any(|s| s.variables.contains_key(name))
             {
@@ -3742,10 +3760,21 @@ impl Session {
             .iter()
             .enumerate()
             .flat_map(move |(i, scope)| {
-                scope
-                    .variables
-                    .iter()
-                    .filter_map(move |(name, var)| change(name, var.as_ref()?, &self.locals[..i]))
+                scope.variables.iter().filter_map(move |(name, var)| {
+                    let entry = change(name, var.as_ref()?, &self.locals[..i])?;
+                    // An exported local -I can restore the process value
+                    // even when an outer binding masks it.
+                    if self.has_inherited_bytes_local
+                        && self.locals[i + 1..]
+                            .iter()
+                            .filter_map(|s| s.variables.get(name)?.as_ref())
+                            .chain(self.variables.get(name.as_str()))
+                            .any(Variable::exports_inherited_bytes)
+                    {
+                        return None;
+                    }
+                    Some(entry)
+                })
             })
             .chain(
                 self.variables

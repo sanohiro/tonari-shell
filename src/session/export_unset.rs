@@ -254,14 +254,18 @@ impl Session {
         out.flush()
     }
 
-    pub(crate) fn unset_variable(&mut self, name: &str) {
-        if Self::builtin_readonly(name) || self.variables.get(name).is_some_and(|v| v.readonly) {
-            return;
-        }
+    pub(super) fn unset_history_size(&mut self, name: &str) {
         if name == "HISTSIZE" {
             self.load_initial_history();
             self.history_capacity = Some(usize::MAX);
         }
+    }
+
+    pub(crate) fn unset_variable(&mut self, name: &str) {
+        if Self::builtin_readonly(name) || self.variables.get(name).is_some_and(|v| v.readonly) {
+            return;
+        }
+        self.unset_history_size(name);
         if name == "OPTIND" {
             self.opt_offset = 0;
         }
@@ -504,6 +508,7 @@ impl Session {
                         if let Some(var) = self.variables.get_mut(base) {
                             var.elements = Some(Rc::new(array::Elements::Dense(Vec::new())));
                         }
+                        self.unset_history_size(base);
                         self.refresh_binding_setting(base);
                         continue;
                     }
@@ -528,8 +533,10 @@ impl Session {
                 }
                 let array = variable.is_some_and(|v| v.elements.is_some());
                 if !array
-                    && !variable
-                        .map_or_else(|| self.inherited_value(base).is_some(), |v| v.declared)
+                    && !variable.map_or_else(
+                        || self.inherited_value(base).is_some() || Self::inherited_non_utf8(base),
+                        |v| v.declared,
+                    )
                 {
                     continue;
                 }
@@ -571,6 +578,9 @@ impl Session {
                     self.unset_variable(base);
                 } else if let Ok(element) = self.relative_index(base, i) {
                     self.unset_element(base, element);
+                    if element == 0 {
+                        self.unset_history_size(base);
+                    }
                 } else {
                     diagnostic!("unset: [{index}]: bad array subscript");
                     status = 1;

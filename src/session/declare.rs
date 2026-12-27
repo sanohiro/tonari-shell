@@ -981,6 +981,7 @@ impl Session {
                 continue;
             }
             if fresh_local {
+                self.has_inherited_bytes_local |= var.inherited_bytes;
                 let (previous, from_prefix) = match bindings.variables.remove(name) {
                     Some(original) => (original, true),
                     None => (self.variables.remove(name), false),
@@ -1100,12 +1101,18 @@ impl Session {
                     .locals
                     .iter()
                     .any(|scope| scope.variables.contains_key(name));
-            if visible
-                && value.is_some()
-                && matches!(name, "HISTSIZE" | "HISTFILESIZE")
-                && let Some(value) = var.value.as_deref()
-            {
-                self.apply_history_limit(name, value);
+            if visible && (value.is_some() || array.is_some()) {
+                if name == "HISTSIZE" {
+                    let limit = var
+                        .value
+                        .as_deref()
+                        .or_else(|| var.elements.as_ref()?.get(&0));
+                    self.apply_history_limit(name, limit.unwrap_or(""));
+                } else if name == "HISTFILESIZE"
+                    && let Some(value) = var.value.as_deref()
+                {
+                    self.apply_history_limit(name, value);
+                }
             }
             if assigns {
                 self.store_declaration(name, var, flags.global);
@@ -1372,12 +1379,16 @@ impl Session {
             } else {
                 self.inherited_value(name)
             };
-            if entry.is_none()
-                && value.is_none()
-                && name != "OLDPWD"
-                && !(listing.is_some() && (var.dynamic || Self::listed_dynamic_text(name)))
-            {
-                return None;
+            if entry.is_none() && value.is_none() {
+                if var.exported && Self::inherited_non_utf8(name) {
+                    var.to_mut().inherited_bytes = true;
+                    return Some(var);
+                }
+                if name != "OLDPWD"
+                    && !(listing.is_some() && (var.dynamic || Self::listed_dynamic_text(name)))
+                {
+                    return None;
+                }
             }
             *var.to_mut().scalar_mut() = value;
         }

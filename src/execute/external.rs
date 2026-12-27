@@ -176,6 +176,31 @@ impl Environment {
                     })
                     .cloned()
             };
+            // A prefix-only loop may never launch a bare command. After
+            // one cacheable-sized flat request, build the shared base once.
+            // Masked entries can be invalid on their own. In that case
+            // the ordinary merged path below still handles the request.
+            let base = base.or_else(|| {
+                if session
+                    .external_command_env
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|e| e.parent.is_none() && !e.has_dynamic)
+                    && !session.has_dynamic_exports()
+                {
+                    let base = Self::prepare(session, &[], &Default::default(), false).ok()?;
+                    // Never retain an oversized base through a tiny overlay.
+                    if session
+                        .external_env
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|e| Rc::ptr_eq(e, &base))
+                    {
+                        return Some(base);
+                    }
+                }
+                None
+            });
             if let Some(base) = base {
                 let mut overrides: Vec<(&str, Option<&str>)> =
                     Vec::with_capacity(assignments.len() + 2);
@@ -270,17 +295,22 @@ impl Environment {
         let mut entries = Vec::with_capacity(changes.len());
         let mut has_dynamic = false;
         for (k, v) in &changes {
-            has_dynamic |= Session::DYNAMIC_ENV_NAMES.contains(&k);
+            has_dynamic |= Session::DYNAMIC_ENV_NAMES.contains(k);
             entries.push(EntrySpan::push(&mut buffer, k, v.as_deref()));
         }
-        let mut effective: Vec<_> = entries.to_vec();
-        if cacheable {
+        let mut sorted;
+        let effective = if cacheable {
             // Compare raw scope order on the next hit. Only the last value
             // for each name is visible to this child.
-            effective.reverse();
-            effective.sort_by_key(|e| e.name(&buffer));
-            effective.dedup_by_key(|e| e.name(&buffer));
-        }
+            sorted = entries.clone();
+            sorted.reverse();
+            sorted.sort_by_key(|e| e.name(&buffer));
+            sorted.dedup_by_key(|e| e.name(&buffer));
+            &sorted
+        } else {
+            // The merged prefix list was sorted and deduplicated above.
+            &entries
+        };
         // SAFETY: ordinary assignments live in Session. Script reentry replaces
         // process variables only after it has abandoned this environment and
         // never returns. Each inherited entry is a NUL-terminated C string.
@@ -489,7 +519,12 @@ impl External {
     ) -> std::cell::RefMut<'_, [*const libc::c_char]> {
         let mut launch = self.env.launch.borrow_mut();
         let slot = launch.pointers.len() - 2;
-        launch.pointers[slot] = if self.environment.export_command_path() {
+        // A path that cannot reach exec on either supported platform
+        // must not grow a cached buffer for the rest of the session.
+        // Pass the original path to the OS for normal error reporting.
+        launch.pointers[slot] = if self.environment.export_command_path()
+            && path.to_bytes_with_nul().len() <= libc::PATH_MAX as usize
+        {
             if launch.underscore_entry.get(2..) != Some(path.to_bytes_with_nul()) {
                 launch.underscore_entry.clear();
                 launch
@@ -749,4 +784,22 @@ pub(super) fn report_exec_error(
         reason,
     );
     exec_status(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_long_paths_do_not_grow_the_cached_underscore() {
+        let session = Session::default();
+        let mut cmd = PreparedCommand::default();
+        cmd.words.push("/bin/true".into());
+        let child = External::new(&cmd, &session).unwrap();
+        let path = CString::new(vec![b'x'; libc::PATH_MAX as usize * 2]).unwrap();
+        drop(child.environment_for(&path));
+        assert!(child.env.launch.borrow().underscore_entry.is_empty());
+        drop(child.environment_for(c"/bin/true"));
+        assert_eq!(child.env.launch.borrow().underscore_entry, b"_=/bin/true\0");
+    }
 }

@@ -1364,7 +1364,7 @@ impl Session {
         self.assign_array(name, append, items, false)
     }
 
-    fn array_assignment_effects(&mut self, name: &str) {
+    pub(super) fn array_assignment_effects(&mut self, name: &str) {
         if let Some(setting) = super::BindingSetting::named(name) {
             setting.refresh(self, name);
         } else if !Self::ordinary_assignment(name) {

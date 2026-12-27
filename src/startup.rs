@@ -65,7 +65,7 @@ impl Environment {
             while !(*entry).is_null() {
                 let raw = *entry;
                 entry = entry.add(1);
-                if !matches!(*raw.cast::<u8>(), b'B' | b'P' | b'S' | b'I' | b'i') {
+                if !matches!(*raw.cast::<u8>(), b'B' | b'H' | b'P' | b'S' | b'I' | b'i') {
                     continue;
                 }
                 let bytes = CStr::from_ptr(raw).to_bytes();
@@ -96,6 +96,9 @@ impl Environment {
                     }
                     b"BASH_XTRACEFD" => session.set_trace_fd(utf8().unwrap_or(""), None),
                     b"BASH_EXECUTION_STRING" => settings.execution_string = true,
+                    // A reader may clear HISTSIZE before its first record. Keep the
+                    // effective bound independent of the variable's later storage.
+                    b"HISTSIZE" => session.apply_history_limit("HISTSIZE", utf8().unwrap_or("")),
                     b"IGNOREEOF" => settings.ignore_eof = Some(utf8().unwrap_or("").into()),
                     b"ignoreeof" => lower_eof = Some(utf8().unwrap_or("").into()),
                     b"BASH_COMPAT" => settings.compat = utf8().map(str::to_owned),

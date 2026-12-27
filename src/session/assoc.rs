@@ -511,9 +511,14 @@ impl Session {
             .variables
             .value_mut(name, false)
             .ok_or("missing associative array")?;
+        let sets_limit = name == "HISTSIZE" && key == "0";
         var.make_associative()?.insert(key, value);
         var.array_assigned = true;
-        self.refresh_binding_setting(name);
+        if sets_limit {
+            self.array_assignment_effects(name);
+        } else {
+            self.refresh_binding_setting(name);
+        }
         Ok(())
     }
 
@@ -551,6 +556,9 @@ impl Session {
             && let super::array::Elements::Associative(map) = std::rc::Rc::make_mut(elements)
         {
             map.remove(key);
+            if key == "0" {
+                self.unset_history_size(name);
+            }
             self.refresh_binding_setting(name);
         }
     }
