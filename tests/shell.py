@@ -7060,6 +7060,15 @@ test -t 5 5<&-; echo $?; test -t 5 5</dev/null; echo $?; test -t 5 5<&0; echo $?
             os.close(slave)
             os.close(master)
 
+    def test_read_ifs_locale_nameref_on_prepared_iterations(self):
+        # Case conversion must still see the command's temporary empty IFS.
+        locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for fd, flags in ((7, "-ru7"), (7, "-r -u 7"), (0, "-ru0"), (0, "-r")):
+            self.compare(rf"""exec {fd}<<<$'é\né\né\né'
+IFS=; declare -n LC_ALL=IFS; IFS={locale}; declare -u v
+for i in 1 2 3 4; do IFS= read {flags} v; printf '%s' "$v"; done
+printf '/%s' "$IFS" """, 0, ("éééé/" + locale).encode(), minimum=5)
+
     def test_record_predictions_follow_edits_and_shared_offsets(self):
         for reader in ("IFS= read -ru7 v", "read -r -u 7 v",
                        "mapfile -tn1 -u7 v", "readarray -t -n 1 -u 7 v"):

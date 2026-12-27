@@ -6,7 +6,7 @@
 Linux x86-64 WSL2, Ryzen 9 5950X, CPU 6, ext4, C locale,
 `cargo build --release --locked`. GNU executable / .text bytes,
 base `b7272ca` 4,041,048 / 3,452,273, first trial 4,041,704 / 3,452,913,
-final 4,041,616 / 3,452,849. No macOS, perf or strace run.
+final 4,041,808 / 3,453,041. No macOS, perf or strace run.
 Use `taskset -c 6 python3 tools/bench_record_reads.py BASE FIRST FINAL BASH53`.
 Each shell traverses the same file of distinct records twice. Check
 the final value, stderr and exit status. Rotate executables and omit the
@@ -20,21 +20,21 @@ times in ms. Width includes the newline.
 
 | Reader | Rows × width | Base | First | Final | GNU Bash 5.3.20 |
 |---|---|---:|---:|---:|---:|
-| read -u | 1024 x 8 B | 2.06 [2.02,2.26] | 1.75 [1.72,1.84] | 1.59 [1.54,1.73] | 4.41 [4.36,4.50] |
-| read -u | 2048 x 8 B | 4.18 [4.01,5.09] | 3.64 [3.48,4.19] | 3.19 [3.10,3.66] | 9.78 [8.84,11.06] |
-| read -u | 4096 x 8 B | 8.23 [7.99,9.25] | 6.91 [6.85,7.17] | 6.28 [6.04,6.87] | 17.85 [17.59,20.49] |
-| read -u | 512 x 256 B | 1.16 [1.05,1.21] | 0.98 [0.91,1.07] | 0.91 [0.84,0.94] | 3.82 [3.51,4.14] |
-| read -u | 64 x 8192 B | 0.25 [0.24,0.35] | 0.25 [0.24,0.29] | 0.24 [0.23,0.27] | 5.72 [5.48,7.63] |
-| mapfile | 1024 x 8 B | 2.81 [2.74,2.83] | 2.54 [2.46,2.67] | 2.44 [2.36,2.53] | 4.03 [3.91,4.12] |
-| mapfile | 2048 x 8 B | 5.62 [5.51,6.16] | 5.05 [4.86,6.21] | 4.89 [4.80,5.79] | 7.99 [7.84,9.23] |
-| mapfile | 4096 x 8 B | 11.34 [10.99,13.25] | 9.90 [9.75,10.87] | 9.89 [9.59,11.40] | 15.76 [15.61,18.24] |
-| mapfile | 512 x 256 B | 1.49 [1.41,1.83] | 1.37 [1.27,1.56] | 1.33 [1.27,1.54] | 2.77 [2.67,2.85] |
-| mapfile | 64 x 8192 B | 0.34 [0.32,1.57] | 0.33 [0.31,0.53] | 0.32 [0.31,0.40] | 3.02 [2.53,3.08] |
-| stdin | 1024 x 8 B | 1.27 [1.26,1.35] | 1.28 [1.24,1.41] | 1.27 [1.24,1.52] | 4.21 [4.00,4.87] |
-| stdin | 2048 x 8 B | 2.51 [2.47,2.81] | 2.63 [2.50,2.91] | 2.52 [2.43,2.91] | 9.05 [8.07,9.52] |
-| stdin | 4096 x 8 B | 4.85 [4.79,5.01] | 4.91 [4.84,4.96] | 4.85 [4.77,4.92] | 16.07 [15.67,16.71] |
-| stdin | 512 x 256 B | 0.67 [0.66,0.70] | 0.68 [0.64,0.76] | 0.72 [0.63,0.76] | 3.49 [3.25,4.04] |
-| stdin | 64 x 8192 B | 0.24 [0.22,0.35] | 0.23 [0.22,0.27] | 0.23 [0.21,0.25] | 5.51 [5.31,5.76] |
+| read -u | 1024 x 8 B | 1.88 [1.86,1.94] | 1.68 [1.63,1.82] | 1.48 [1.44,1.53] | 4.14 [4.09,4.23] |
+| read -u | 2048 x 8 B | 3.81 [3.74,3.89] | 3.33 [3.28,3.57] | 2.92 [2.89,2.96] | 8.35 [8.16,12.95] |
+| read -u | 4096 x 8 B | 7.63 [7.54,8.05] | 6.53 [6.40,6.70] | 5.76 [5.71,5.96] | 16.67 [16.51,17.04] |
+| read -u | 512 x 256 B | 0.99 [0.97,1.23] | 0.84 [0.82,0.96] | 0.80 [0.76,1.07] | 3.37 [3.30,3.63] |
+| read -u | 64 x 8192 B | 0.22 [0.21,0.29] | 0.23 [0.21,0.29] | 0.22 [0.21,0.28] | 5.22 [5.11,5.48] |
+| mapfile | 1024 x 8 B | 2.73 [2.63,2.80] | 2.39 [2.34,2.49] | 2.37 [2.33,2.52] | 3.81 [3.75,3.84] |
+| mapfile | 2048 x 8 B | 5.28 [5.24,5.49] | 4.69 [4.65,4.87] | 4.63 [4.56,4.71] | 7.55 [7.44,7.62] |
+| mapfile | 4096 x 8 B | 10.48 [10.27,10.61] | 9.27 [9.07,9.40] | 9.26 [9.20,9.43] | 15.15 [14.89,15.26] |
+| mapfile | 512 x 256 B | 1.44 [1.37,1.59] | 1.30 [1.22,1.43] | 1.22 [1.18,1.35] | 2.56 [2.51,2.62] |
+| mapfile | 64 x 8192 B | 0.30 [0.29,0.32] | 0.32 [0.29,0.43] | 0.31 [0.30,0.40] | 2.46 [2.37,2.55] |
+| stdin | 1024 x 8 B | 1.19 [1.16,1.38] | 1.18 [1.17,1.26] | 1.20 [1.15,1.55] | 3.84 [3.82,4.11] |
+| stdin | 2048 x 8 B | 2.37 [2.29,2.42] | 2.38 [2.32,2.66] | 2.36 [2.30,2.48] | 7.94 [7.62,8.00] |
+| stdin | 4096 x 8 B | 4.69 [4.63,4.79] | 4.74 [4.58,4.78] | 4.72 [4.66,4.80] | 15.50 [15.32,15.96] |
+| stdin | 512 x 256 B | 0.61 [0.61,0.75] | 0.64 [0.62,0.67] | 0.64 [0.63,0.72] | 3.18 [3.14,3.29] |
+| stdin | 64 x 8192 B | 0.18 [0.18,0.23] | 0.20 [0.18,0.26] | 0.19 [0.18,0.29] | 5.24 [5.20,5.32] |
 
 For 4,096 × 8 B, second pass / whole invocation / child CPU ms
 (medians, base → final, GNU). CPU includes both passes and startup.
@@ -46,9 +46,9 @@ The stdin control already predicted lengths.
 
 | Reader | Base | Final | GNU |
 |---|---:|---:|---:|
-| read -u | 8.03 / 18.80 / 17.31 | 6.12 / 14.81 / 13.53 | 17.69 / 38.06 / 36.76 |
-| mapfile | 11.12 / 24.76 / 23.62 | 9.54 / 21.04 / 20.63 | 15.88 / 34.28 / 32.96 |
-| stdin | 4.85 / 12.06 / 10.72 | 4.83 / 11.89 / 10.51 | 16.15 / 34.80 / 33.45 |
+| read -u | 7.52 / 17.11 / 15.87 | 5.87 / 12.70 / 12.51 | 16.66 / 35.30 / 34.16 |
+| mapfile | 10.45 / 22.88 / 21.66 | 9.24 / 19.81 / 19.29 | 15.06 / 31.91 / 31.12 |
+| stdin | 4.65 / 11.21 / 9.97 | 4.69 / 10.48 / 10.26 | 15.47 / 32.31 / 32.13 |
 
 First, share the 32 newline length hints in `Input::record_chunk` across
 literal loop readers. This removes most reads past the delimiter and
@@ -66,7 +66,7 @@ base. The respective file sizes were 8,192 / 16,384 / 32,768 bytes.
 
 Then extend the plain raw target check to `-ruFD` so that
 `PreparedCommand::run_literal` can also omit temporary empty IFS bindings.
-Keep both changes. On CPU 10 the 4,096-line read medians were also
+Keep both changes. Before the locale guard, CPU 10 read medians were
 8.01 → 6.82 → 6.17 ms. Mapfile reached 0.63 of Bash time on CPU 6,
 within the upper goal. There was no consistent gain on long lines.
 Earlier wall samples on CPUs 6 and 10 were noisy, including a 131.38 ms
@@ -74,7 +74,7 @@ Bash read and a 63.88 ms base mapfile pass. The final run above also
 collected CPU times to check the direction of the change.
 
 次に `-ruFD` でも単純な代入先を判定し、空の IFS の一時設定を省いた。
-両変更を採用。CPU 10 の4,096行の read も 8.01 → 6.82 → 6.17 ms。
+両変更を採用。ロケール判定追加前の CPU 10 の4,096行の read は 8.01 → 6.82 → 6.17 ms。
 CPU 6 の mapfile は Bash の0.63倍で上限目標内。長い行で一貫した
 改善はない。先行測定では CPU 6 と10で上記のような実時間のばらつきが
 あり、最終測定では CPU 時間でも方向を確認した。

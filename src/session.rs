@@ -2449,7 +2449,12 @@ impl Session {
             && !Self::builtin_readonly(name)
             && self.variables.get(name).map_or_else(
                 || !dynamic::integer_attribute(name),
-                |v| !v.nameref && !v.integer && !v.dynamic && v.elements.is_none(),
+                |v| {
+                    !v.nameref && !v.integer && !v.dynamic && v.elements.is_none()
+                        // Case conversion can see the temporary IFS through a locale nameref.
+                        && (v.letter_case.is_none()
+                            || !CHARACTER_LOCALE_NAMES.iter().any(|name| self.is_nameref(name)))
+                },
             )
     }
 

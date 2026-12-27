@@ -17,7 +17,8 @@ def script(kind, count):
         "stdin": "while IFS= read -r v; do last=$v; done <input",
     }[kind]
     return f"""for pass in 1 2; do
-    exec 7<input
+    last=
+    exec 7<input || exit 1
     start=$EPOCHREALTIME
     {command}
     end=$EPOCHREALTIME
@@ -46,7 +47,7 @@ def compare(shells, directory, kind, count, width):
             elapsed = (perf_counter() - start) * 1000
             cpu = (child_time() - cpu) * 1000
             rows = [row.split() for row in p.stdout.decode().splitlines()]
-            assert len(rows) == 2 and not p.stderr and all(r[2] == data[-1] for r in rows), p
+            assert len(rows) == 2 and not p.stderr and all(r[2:] == [data[-1]] for r in rows), p
             if i:
                 times[sh].append([*(1000 * (float(r[1]) - float(r[0])) for r in rows), elapsed, cpu])
     print(f"{kind}, {count} x {width} B")
@@ -60,7 +61,8 @@ def compare(shells, directory, kind, count, width):
 if __name__ == "__main__":
     if not sys.argv[1:]:
         sys.exit("usage: python3 tools/bench_record_reads.py OLD NEW BASH")
+    shells = [str(Path(s).absolute()) if os.sep in s else s for s in sys.argv[1:]]
     with TemporaryDirectory() as d:
         for case in ("read -u", "mapfile", "stdin"):
             for n, size in ((1024, 8), (2048, 8), (4096, 8), (512, 256), (64, 8192)):
-                compare(sys.argv[1:], d, case, n, size)
+                compare(shells, d, case, n, size)

@@ -32,6 +32,20 @@ and the [native measurements](benchmarks.md#record-reads-1227).
 長さの予測と、代入先の検証、パイプの先読み、記述子の有効性確認は
 独立に扱う。上記テストと[実測](benchmarks.md#record-reads-1227)で確認できる。
 
+During review, `/tmp/pr8new` at `2c77e92` (Tonari 1.0.1,
+`BASH_VERSION=5.2.0(1)-tonari`) repeatedly printed `ééÉÉ` for the
+[locale nameref case](compatibility.md#read-ifs-locale-1227).
+GNU Bash 5.2.37 and 5.3.20 and the separated flags printed `éééé`.
+The third visit began skipping the temporary IFS binding. A locale
+nameref still needs it during case conversion. The older stdin path
+on `b7272ca` also skipped it. Verify with `-k read_ifs_locale`.
+
+レビュー中に上記の実行ファイルで[ロケールの名前参照の例](compatibility.md#read-ifs-locale-1227)
+が繰り返し `ééÉÉ` を返した。期待値は GNU Bash 2版とオプションを
+分けた場合の `éééé`。3回目から IFS の一時設定を省くと、大文字変換が
+名前参照を介して外側の値を見ていた。変更前の標準入力にも同じ問題が
+あり、両方を上記テストで確認できる。
+
 ## 2026-12-27 · Child processes inside a capture / 取り込み中に起動する子プロセス
 
 Linux x86-64 WSL2, Tonari 1.0.1 `/tmp/pr6new` at `f5d9018`,
