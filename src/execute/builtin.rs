@@ -497,7 +497,14 @@ pub(super) fn eval_builtin(
                     cmd.line_sizes.as_deref_mut(),
                 )
             } else {
-                crate::session::mapfile::run(session, &cmd.words[0], args, last_status, here)
+                crate::session::mapfile::run(
+                    session,
+                    &cmd.words[0],
+                    args,
+                    last_status,
+                    here,
+                    cmd.line_sizes.as_deref_mut(),
+                )
             }
         }
         Builtin::Set => Flow::Continue(session.set(&mut cmd.words)),

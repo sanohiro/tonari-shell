@@ -1,5 +1,54 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-27 · Repeated reads on shared files / 共有したファイルの反復読み込み
+
+```bash
+printf 'a\nb\nc\nd\ne\n' >input
+exec 7<input 8<&7
+for i in 1 2 3 4; do
+    IFS= read -ru7 v
+    printf '<%s>' "$v"
+    if [[ $i == 3 ]]; then printf 'a\nb\nc\nlonger\nnext\n' >input; fi
+done
+read -ru8 w; printf '[%s]' "$w"
+exec 7<&- 8<&-
+```
+
+On Linux x86-64 WSL2, GNU Bash 5.2.37, 5.3.20 and Tonari print
+`<a><b><c><longer>[next]` with status 0. Replacing the loop reader
+with `mapfile -tn1 -u7 v` or `readarray -t -n 1 -u 7 v` gives the
+same result. The changed line is longer than the predicted length.
+The next read on the alias starts after its actual newline.
+See `tests/shell.py -k record_predictions` and
+[throughput](benchmarks.md#record-reads-1227).
+
+Linux x86-64 WSL2 の GNU Bash 5.2.37、5.3.20 と Tonari は上記の
+いずれのコマンドでも終了値0で `<a><b><c><longer>[next]` を出力。
+予測より長い行に変わっても、複製した記述子の次の読み込みは
+実際の改行の直後から始まる。上記テストと[性能記録](benchmarks.md#record-reads-1227)を参照。
+
+<a id="read-ifs-locale-1227"></a>
+### Temporary IFS during case conversion / 大文字変換中の一時的な IFS
+
+```bash
+exec 7<<<$'é\né\né\né'
+IFS=; declare -n LC_ALL=IFS; IFS=C.UTF-8; declare -u v
+for i in 1 2 3 4; do IFS= read -ru7 v; printf '%s' "$v"; done
+```
+
+With initial `LC_ALL=C` on Linux x86-64 WSL2, GNU Bash 5.2.37 and
+5.3.20 print `éééé`. Tonari now does too, with either attached or
+separate flags and with stdin. A case-converting assignment can
+observe IFS through a locale nameref. Even on prepared iterations it
+needs the temporary empty value. The outer IFS remains `C.UTF-8`.
+See `tests/shell.py -k read_ifs_locale`.
+
+Linux x86-64 WSL2 で初期値を `LC_ALL=C` にすると、GNU Bash 5.2.37、
+5.3.20、修正後の Tonari とも `éééé` を出力する。大文字変換が
+ロケールの名前参照を通して IFS を読む場合、ループの3回目以降も
+一時的な空の値が必要になる。オプションを分けた場合も標準入力も
+同じで、外側の IFS は `C.UTF-8` のまま。
+
 ## 2026-12-27 · Child descriptors during substitution / 置換中の子の記述子
 
 ```bash

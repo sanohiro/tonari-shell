@@ -7060,6 +7060,72 @@ test -t 5 5<&-; echo $?; test -t 5 5</dev/null; echo $?; test -t 5 5<&0; echo $?
             os.close(slave)
             os.close(master)
 
+    def test_read_ifs_locale_nameref_on_prepared_iterations(self):
+        # Case conversion must still see the command's temporary empty IFS.
+        locale = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for fd, flags in ((7, "-ru7"), (7, "-r -u 7"), (0, "-ru0"), (0, "-r")):
+            self.compare(rf"""exec {fd}<<<$'é\né\né\né'
+IFS=; declare -n LC_ALL=IFS; IFS={locale}; declare -u v
+for i in 1 2 3 4; do IFS= read {flags} v; printf '%s' "$v"; done
+printf '/%s' "$IFS" """, 0, ("éééé/" + locale).encode(), minimum=5)
+
+    def test_record_predictions_follow_edits_and_shared_offsets(self):
+        for reader in ("IFS= read -ru7 v", "read -r -u 7 v",
+                       "mapfile -tn1 -u7 v", "readarray -t -n 1 -u 7 v"):
+            with self.subTest(reader=reader):
+                self.compare(r"""printf 'a\nb\nc\nd\neeeee\nf\ng\n' >input
+exec 7<input 8<&7
+for i in 1 2 3 4 5 6; do
+    """ + reader + r""" || exit 1
+    printf '<%s>' "$v"
+    case $i in
+        3) printf 'a\nb\nc\nlonger\nX\nY\nZ\nlast\n' >input ;;
+        4) IFS= read -ru8 w; printf '[%s]' "$w" ;;
+        5) printf 'a\nb\nc\nlonger\nX\nY\n\nlast\n' >input ;;
+    esac
+done
+IFS= read -ru8 w; printf '%s:%s' "$?" "$w"
+exec 7<&- 8<&-""", 0, b"<a><b><c><longer>[X]<Y><>0:last", minimum=4)
+
+    def test_record_predictions_preserve_read_options_and_names(self):
+        # The third visit uses the loop's prepared literal command.
+        self.compare(r"""exec 7<<<'abcdefgh'
+for i in 1 2 3 4; do
+    IFS= read -rn1 -u7 x; printf '<%s>' "$x"
+done
+read -ru7 y; echo "$y"
+exec 7<<<$'a\nb\nc\nd'
+for i in 1 2 3 4; do
+    IFS= read -ru7 'a[1]'; printf '%s' "${a[1]}"
+done""", 0, b"<a><b><c><d>efgh\nabcd")
+        proc = self.command(TONARI, """exec 7<<<kept
+for i in 1 2 3 4; do IFS= read -ru7 bad-name; echo "$?"; done
+read -ru7 v; echo "$?:$v" """)
+        self.assertEqual((proc.returncode, proc.stdout), (0, b"1\n1\n1\n1\n0:kept\n"))
+        self.assertEqual(proc.stderr.count(b"invalid identifier"), 4)
+
+    def test_record_predictions_recheck_descriptor_and_target(self):
+        (self.cwd / "rows").write_text("a\nb\nc\nunused\n")
+        self.compare(r"""exec 7<rows
+IFS=:
+for i in 1 2 3 4 5; do
+    IFS= read -ru7 v
+    printf '<%s%s%s>' "$?" "$IFS" "$v"
+    if [[ $i == 3 ]]; then
+        exec 7< <(printf '  space  \n2+3\nnext\n')
+    elif [[ $i == 4 ]]; then
+        unset v; declare -i v
+    fi
+done
+read -ru7 w; echo "$w" """, 0, b"<0:a><0:b><0:c><0:  space  ><0:5>next\n")
+        proc = self.command(TONARI, """exec 7<rows
+for i in 1 2 3 4; do
+    IFS= read -ru7 v; echo "$?:$v"
+    if [[ $i == 3 ]]; then exec 7<&-; fi
+done""")
+        self.assertEqual((proc.returncode, proc.stdout), (0, b"0:a\n0:b\n0:c\n1:c\n"))
+        self.assertIn(b"Bad file descriptor", proc.stderr)
+
     def test_seekable_input_assignment_and_child_offsets(self):
         script = self.cwd / "input"
         script.write_text("i=one\nx=old\nx=$i\nread -r line\npayload for read\n"
