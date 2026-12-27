@@ -865,48 +865,67 @@ fn inert_operand(word: &parser::Word, session: &Session, operand: bool) -> bool 
     // symlink). It must run with the capture descriptor installed.
     let no_glob = operand || session.noglob;
     let inner = |w| inert_operand(w, session, true);
+    let plain = |name: &str| {
+        session
+            .positional_value(name)
+            .or_else(|| {
+                session
+                    .stored_or_unset_scalar(name)
+                    .map(Option::unwrap_or_default)
+            })
+            .is_some_and(plain_capture_value)
+    };
+    let literal = |w: &Word| match w {
+        Word::Literal(s) => plain_capture_value(s),
+        Word::Expanded(parts) => parts.iter().all(|p| {
+            matches!(p,
+            Part::Text(s) | Part::Pattern(s) | Part::Unquoted(s) if plain_capture_value(s))
+        }),
+        _ => false,
+    };
     parts.iter().all(|part| match part {
         Part::Text(_) => true,
         Part::Pattern(_) | Part::Unquoted(_) => operand,
         Part::Parameter { name, quoted } => {
-            inert_parameter(name, session)
-                && (*quoted
-                    || no_glob
-                    || word
-                        .stored_parameter(session)
-                        .is_some_and(plain_capture_value))
+            inert_parameter(name, session) && (*quoted || no_glob || plain(name))
         }
         Part::Trim(t) => {
             inert_parameter(&t.name, session)
-                && (t.quoted
-                    || no_glob
-                    || session
-                        .stored_scalar(&t.name)
-                        .is_some_and(plain_capture_value))
+                && (t.quoted || no_glob || plain(&t.name))
                 && inner(&t.pattern)
         }
         Part::Alternative(alt)
-            if (alt.quoted || no_glob)
-                && matches!(alt.op, Alternative::Default | Alternative::Alternate) =>
+            if matches!(alt.op, Alternative::Default | Alternative::Alternate) =>
         {
-            inert_parameter(&alt.name, session) && inner(&alt.word)
+            inert_parameter(&alt.name, session)
+                && (alt.quoted || no_glob || plain(&alt.name) && literal(&alt.word))
+                && inner(&alt.word)
         }
-        Part::Modify(m) if (m.quoted || no_glob) && inert_parameter(&m.name, session) => {
+        Part::Modify(m) if inert_parameter(&m.name, session) => {
+            let protected = m.quoted || no_glob;
             match &m.operation {
                 Modification::Replace {
                     pattern,
                     replacement,
                     ..
-                } => inner(pattern) && inner(replacement),
-                Modification::Case { pattern, .. } => inner(pattern),
+                } => {
+                    (protected || plain(&m.name) && literal(replacement))
+                        && inner(pattern)
+                        && inner(replacement)
+                }
+                Modification::Case { pattern, .. } => {
+                    (protected || plain(&m.name)) && inner(pattern)
+                }
                 Modification::Slice { offset, length } => {
                     let numeric = |w: &Word| {
                         w.as_literal()
                             .is_some_and(|s| crate::arithmetic::inert(s, session))
                     };
-                    numeric(offset) && length.as_ref().is_none_or(numeric)
+                    (protected || plain(&m.name))
+                        && numeric(offset)
+                        && length.as_ref().is_none_or(numeric)
                 }
-                Modification::Quote | Modification::Attributes | Modification::Escapes => true,
+                Modification::Quote | Modification::Attributes | Modification::Escapes => protected,
                 _ => false,
             }
         }

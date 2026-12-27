@@ -1322,7 +1322,11 @@ eval 'x=${ echo $v $((1/0)); }; echo "$?:$x:$RANDOM"' || echo alt""")
         (self.cwd / "one").touch()
         prefix = "shopt -s nullglob; v='/dev/fd/1/o?e'; exec 1<.; "
         for shell in self.shells_for(5):
-            cases = ['x=$(echo $v)', 'x=$(printf %s ${v#x})', 'x=$(echo $(echo "$v"))']
+            cases = [
+                'x=$(echo $v)', 'x=$(printf %s ${v#x})', 'x=$(echo $(echo "$v"))',
+                'x=$(echo ${v:0})', 'x=$(echo ${v:-ok})', 'x=$(echo ${missing:-/dev/fd/1/o?e})',
+                'suffix="o?e"; x=$(echo /dev/fd/1/$suffix)',
+            ]
             if shell == TONARI or bash_version() >= (5, 3):
                 cases.extend(["eval 'x=${ echo $v; }' || echo alt", 'x=${ printf %s $v; }'])
             for code in cases:
