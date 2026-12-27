@@ -668,12 +668,13 @@ mod tests {
     #[test]
     fn only_repaint_changed_underlines() {
         let mut h = enabled();
-        h.path = Some(("cat file".into(), vec![4..8]));
+        let file_span = || std::iter::once(4..8).collect();
+        h.path = Some(("cat file".into(), file_span()));
         h.prepare("cat file x");
-        assert!(!h.update_paths("cat file x", vec![4..8]));
+        assert!(!h.update_paths("cat file x", file_span()));
         // Same offsets, new spelling. The old underline was not painted.
         h.prepare("cat next x");
-        assert!(h.update_paths("cat next x", vec![4..8]));
+        assert!(h.update_paths("cat next x", file_span()));
         h.source.clear();
         h.prepare("cat next x");
         assert!(h.update_paths("cat next x", vec![]));

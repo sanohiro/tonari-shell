@@ -1277,6 +1277,64 @@ c[2]=x; echo "[${!c:-noref}][${!c[1]-none}]"
                 body = "set -e; shopt -s inherit_errexit; x=${ printf %d x; } || echo or; echo end"
                 self.assertEqual(self.command(shell, body).stdout, b"")
 
+    def test_current_shell_substitution_in_tested_eval_and_command_substitution(self):
+        prefix = "set -e; shopt -s inherit_errexit; "
+        cases = [
+            ("""eval 'x=${ printf %d bad; }; echo "$?:$x"' || echo alt""", b"1:0\n"),
+            ("""eval 'x=${ :; printf %d bad; }; echo "$?:$x"' || echo alt""", b"1:0\n"),
+            ('x=$(echo ${ printf %d bad; }) || echo alt; echo "$?:$x"', b"0:0\n"),
+        ]
+        for shell in self.shells_for((5, 3)):
+            for source, expected in cases:
+                with self.subTest(shell=shell, source=source):
+                    proc = self.command(shell, prefix + source)
+                    self.assertEqual((proc.returncode, proc.stdout), (0, expected))
+                    self.assertEqual(proc.stderr.count(b"bad: invalid number"), 1)
+            source = """eval 'echo "${ echo word; }|$_"; echo "${ printf %s two; }|$_"' || echo alt"""
+            proc = self.command(shell, prefix + source)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"word|word\ntwo|two\n", b""))
+
+    def test_substitution_dispatches_job_specs_before_functions(self):
+        for shell in self.shells_for(5):
+            cases = ['x=$(%foo)', 'x=$(%missing)', 'x=$(command %missing)', 'x=$(%foo <<<doc)']
+            if shell == TONARI or bash_version() >= (5, 3):
+                cases.extend(['x=${ %foo; }', "eval 'x=${ %foo; }' || :"])
+            for code in cases:
+                with self.subTest(shell=shell, code=code):
+                    proc = self.command(shell, 'function %foo { echo hi; }; ' + code + '; echo "<$x>"')
+                    self.assertEqual((proc.returncode, proc.stdout), (0, b"<>\n"))
+                    self.assertIn(b"fg: no job control", proc.stderr)
+        for shell in self.shells_for((5, 3)):
+            proc = self.command(shell, """function %foo { echo hi; }
+eval 'x=${ %foo; }; echo "$?:$x"' || echo alt""")
+            self.assertEqual((proc.returncode, proc.stdout), (0, b"1:\n"))
+            self.assertIn(b"fg: no job control", proc.stderr)
+
+    def test_current_shell_substitution_reads_indirect_ifs_once_on_failure(self):
+        for shell in self.shells_for((5, 3)):
+            proc = self.command(shell, """v=ab; declare -n IFS=RANDOM; RANDOM=42
+eval 'x=${ echo $v $((1/0)); }; echo "$?:$x:$RANDOM"' || echo alt""")
+            self.assertEqual((proc.returncode, proc.stdout), (0, b"1::26794\n"))
+            self.assertEqual(proc.stderr.count(b"division by 0"), 1)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux /dev/fd")
+    def test_substitution_globs_see_captured_stdout(self):
+        (self.cwd / "one").touch()
+        prefix = "shopt -s nullglob; v='/dev/fd/1/o?e'; exec 1<.; "
+        for shell in self.shells_for(5):
+            cases = [
+                'x=$(echo $v)', 'x=$(printf %s ${v#x})', 'x=$(echo $(echo "$v"))',
+                'x=$(echo ${v:0})', 'x=$(echo ${v:-ok})', 'x=$(echo ${missing:-/dev/fd/1/o?e})',
+                'suffix="o?e"; x=$(echo /dev/fd/1/$suffix)',
+            ]
+            if shell == TONARI or bash_version() >= (5, 3):
+                cases.extend(["eval 'x=${ echo $v; }' || echo alt", 'x=${ printf %s $v; }'])
+            for code in cases:
+                with self.subTest(shell=shell, code=code):
+                    proc = self.command(shell, prefix + code + '; echo "$?:$x" >&2; echo $v >&2')
+                    self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                     (0, b"", b"0:\n/dev/fd/1/one\n"))
+
     def test_modified_list_joins_like_the_plain_list(self):
         source = """a=(x1 y2); set -- x1 y2
 IFS=; z="${a[@]:0}"; echo "[$z]"; z="${a[@]#x}"; echo "[$z]"; z="${a[*]:0}"; echo "[$z]"

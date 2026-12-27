@@ -1,5 +1,47 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · Closing relocated files and capturing output / 移動後の解放と出力の取得
+
+Linux x86-64 WSL2, Tonari 1.0.1. Follow-up to the parallel abort
+recorded under Inherited settings. When restoring a closed descriptor
+or a pipe whose owner is gone, `SavedFd::restore` now uses the result
+of `fd::protect` for that exact number. Moving a private File already
+closes its original descriptor. A second close risks a new owner.
+On `73e6878`, the two-thread reproduction below exercised both paths
+and passed 2,000 times. All 32 parallel runs of the Rust suite passed.
+
+On `66b8b3c`, adding `|| exit 88` to an eval around
+`x=${ printf %s ok; }` added two reads and one write per substitution.
+The enclosing condition determines how a failure propagates. Keep that
+decision separate from the choice of output buffer. Run
+`tests/shell.py -k current_shell_substitution` with GNU Bash 5.3.20 and
+see the [measurements](benchmarks.md#tested-capture-1227).
+
+同環境で下記の並列テストの異常終了を調べた。閉じていた記述子と、
+所有者がなくなったパイプを復元するときは、その番号のファイルを
+移動したか確認する。移動時に元の番号は解放済みで、もう一度閉じると
+別の所有者のファイルまで閉じるおそれがある。修正後の上記の版で
+両経路を通る2スレッドの再現試験は2,000回、Rust の並列全体試験は
+32回連続で成功した。
+
+上記の版では eval の末尾に条件を付けるだけで、置換ごとに読み取り2回と
+書き込み1回が増えた。失敗時に処理を続ける条件を、出力の保存方法から
+切り離した。上記の試験と[計測結果](benchmarks.md#tested-capture-1227)で確認できる。
+
+On the same host, Tonari 1.0.1 `/tmp/pr5new` (`0e39b14`) gave
+`0:hi` for the %foo example below, `1::1435` for the indirect IFS
+case and `0:/dev/fd/1/one` with a directory on fd 1. All three
+reproduced. Shortcuts bypassed job lookup, consumed the separator
+again after failed expansion, or searched the caller's stdout.
+Check the [three witnesses](compatibility.md#capture-lookup-1227).
+Ordinary command substitution shared the lookup and glob issues.
+
+同環境の上記の版では下記の %foo の例で `0:hi`、間接参照の IFS では
+`1::1435`、記述子1にディレクトリを指定すると `0:/dev/fd/1/one` を
+繰り返し確認した。ジョブ検索の省略、展開失敗後の区切り文字の再取得、
+呼び出し元の標準出力を使った検索が原因。通常のコマンド置換でも検索の
+2件を確認した。[再現例](compatibility.md#capture-lookup-1227)を参照。
+
 ## 2026-12-27 · Inherited settings / 引き継いだ設定
 
 Linux x86-64 WSL2, Tonari 1.0.1 (`/tmp/pr3end`, tree of `bde7888`).

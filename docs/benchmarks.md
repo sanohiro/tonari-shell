@@ -1,5 +1,100 @@
 # Startup and execution / 起動と実行性能
 
+<a id="tested-capture-1227"></a>
+## 2026-12-27 · Current-shell output in tested eval / 条件付き eval 内の出力
+
+Linux x86-64 WSL2 Ryzen 9 5950X, CPU 12, C locale, GNU release builds
+(`cargo build --release --locked`). Base `66b8b3c` 4,037,144 B,
+`73e6878` 4,036,440 B, GNU Bash 5.3.20. No macOS, perf or strace.
+Use absolute paths with
+`taskset -c 12 python3 tools/bench_tested_capture.py "$OLD" "$NEW" "$BASH53"`.
+Seven rotated samples after warmup. Median [min, max] ms including
+startup and N assignments in one shell. Check status, stderr and
+the final `0 ok`. Plain omits the trailing `|| exit 88`.
+
+同じマシンで上記3本の絶対パスを指定し、予熱後に順序を変えて7回測定。
+起動と同じシェル内での N 回の代入を含む ms の中央値 [最小, 最大]。
+終了値、標準エラーと最後の出力を確認した。plain は末尾の条件を省いた場合。
+macOS、perf、strace は未計測。
+
+| Command / コマンド | Base / 旧 | Direct / 直接 | Bash 5.3.20 |
+|---|---:|---:|---:|
+| printf 150 | 6.40 [6.25, 7.43] | 1.99 [1.96, 1.99] | 4.20 [3.98, 5.68] |
+| printf 300 | 12.70 [11.51, 13.24] | 2.08 [2.05, 2.18] | 7.47 [7.08, 8.47] |
+| printf 600 | 22.90 [22.52, 23.40] | 2.32 [2.28, 2.35] | 13.57 [13.41, 14.21] |
+| printf 600 plain | 2.30 [2.25, 2.35] | 2.27 [2.26, 2.37] | 13.69 [13.44, 14.46] |
+| echo 600 | 22.82 [22.25, 23.58] | 2.30 [2.26, 2.44] | 13.60 [13.11, 14.53] |
+| echo 600 plain | 2.28 [2.21, 2.40] | 2.27 [2.24, 2.30] | 13.33 [12.97, 14.24] |
+| :; printf 600 | 23.72 [22.88, 108.72] | 23.86 [23.04, 120.49] | 16.28 [14.06, 108.87] |
+
+Between two `read -r w` barriers, sample /proc/PID/io around the
+tested eval. Subtract the fixed synchronization and final echo.
+For N=100, 200 and 400 either single builtin saves 2N reads and N
+writes, including 409,600 bytes charged at N=100. Keep direct capture.
+Compound commands retain seekable stdout and descriptor restoration.
+That control misses the timing goal. For the separate restoration
+change, `tools/bench_redirect_backups.py` with the same arguments
+gave 17.23 [10.82, 18.53], 15.71 [8.61, 18.16] and 22.95 [20.02,
+28.48] ms at 128 × 8 with slots reserved from 10. High variation
+precludes a speed claim for that fix.
+
+上記の条件付き eval を2回の read で挟み、/proc/PID/io の差から同期と
+最後の出力の固定分を引いた。N=100、200、400 で、単独の組み込みは
+読み取り 2N 回と書き込み N 回を省けた。100回では書き込みの計上が
+409,600 B 減ったため直接取得を採用。複数コマンドの場合はシーク可能な
+出力と記述子復元を維持し、目標未達。記述子の試験は上記の順で同じ
+引数を使った。ばらつきが大きく、復元修正による速度差の判定は保留した。
+
+After the lookup and expansion fixes, a conservative first check
+(4,038,488 B) restored glob semantics but also forked for ordinary
+split text. Check the stored text and literal nested echo arguments
+for possible wildcard or escape characters instead. On `6ad42c4`
+(4,038,936 B), repeat the same rotated protocol on
+`x='a b'; for ((n=0;n<50;n++)); do out=$(echo $x); done; echo "$out"`.
+Substitute each operand below and check `a b` or `ok` with empty stderr.
+
+検索と展開の修正初版は、通常の空白区切りの値でも子プロセスを作成した。
+値や入れ子の echo のリテラルを確認し、ワイルドカードやエスケープを
+含まない場合は子を省く。上記の入力で echo の引数を各行に差し替え、
+同じ条件で計測した。出力は a b または ok、標準エラーは空。
+
+| Operand / 引数 | Base / 旧 | First / 修正初版 | 6ad42c4 | GNU 5.3.20 |
+|---|---:|---:|---:|---:|
+| `$x` | 2.11 [2.05, 2.24] | 12.16 [11.43, 13.07] | 2.05 [2.03, 2.16] | 17.01 [16.39, 19.08] |
+| `"$x"` | 2.06 [1.15, 2.11] | 1.97 [1.10, 2.32] | 2.05 [1.94, 2.18] | 16.71 [16.37, 17.02] |
+| `${x#y}` | 2.11 [1.31, 2.15] | 11.85 [11.76, 14.12] | 2.08 [2.02, 2.52] | 16.95 [16.65, 18.31] |
+| `$(echo ok)` | 2.22 [1.17, 2.54] | 12.08 [11.51, 16.88] | 2.12 [1.24, 2.35] | 35.51 [31.71, 46.19] |
+
+An initial repeat of the tested printf comparison had high variation
+on all three binaries (23–142 ms on the base). Repeating at 600 on
+the same CPU gave 23.62 [23.17, 23.88] → 2.39 [1.52, 2.46] ms, GNU
+13.90 [13.48, 15.34]. Echo took 23.44 → 2.31 ms, GNU 13.02.
+Compound capture still took 23.37 ms, GNU 14.26.
+
+条件付き printf の追試初回は3本ともばらつきが大きかった。上記の再測定
+では同じ CPU で600回実行し、printf と echo の改善を確認した。
+複数コマンドの取り込みには引き続き時間がかかった。
+
+A further check found the same excess forks for parameter fragments,
+defaults and slices. Use the same 50 iterations with `x=ok` and check
+`aok` for the prefix or `ok` otherwise. Checking the stored value per
+part retains the shortcut when the result cannot introduce a glob.
+On `09a2315` (4,040,856 B), the original tested printf run of 600 took
+2.39 [2.29, 2.44] ms, base 23.71 [22.75, 24.15], Bash 13.80 [13.50, 15.74].
+
+接頭辞、既定値、部分文字列にも余分な fork が残っていた。同じ50回の
+入力で x を ok として、接頭辞の場合は aok、それ以外は ok を確認した。
+展開部分ごとに値を調べ、パターンが生じない場合は直接取得する。
+最終版でも上記のとおり条件付き printf 600回の改善を確認した。
+
+| Operand / 引数 | Base / 旧 | 6ad42c4 | 09a2315 | GNU 5.3.20 |
+|---|---:|---:|---:|---:|
+| `a$x` | 1.26 [1.17, 1.51] | 24.04 [22.06, 27.98] | 1.52 [1.05, 3.40] | 31.75 [28.30, 33.50] |
+| `${x:-ok}` | 2.21 [0.93, 2.44] | 11.91 [11.61, 25.42] | 2.15 [1.04, 2.68] | 17.52 [17.18, 35.63] |
+| `${x:0}` | 2.06 [1.97, 2.33] | 11.45 [11.09, 11.77] | 2.04 [1.98, 2.21] | 16.94 [16.55, 17.93] |
+| `${x/o/o}` | 2.04 [1.99, 2.20] | 11.98 [11.39, 12.62] | 2.05 [2.01, 2.20] | 17.08 [16.61, 17.58] |
+| `${missing:-ok}` | 2.06 [1.97, 2.16] | 11.62 [11.32, 12.14] | 2.01 [1.98, 2.10] | 16.98 [16.72, 19.18] |
+
 <a id="environment-1227"></a>
 ## 2026-12-27 · Environment snapshots and history limits / 環境の再利用と履歴上限
 

@@ -935,8 +935,7 @@ pub(super) fn prepare_here_capture(
         return None;
     }
     let name = raw.words.first()?.as_literal()?;
-    if name.starts_with('%')
-        || !can_capture_external(name)
+    if !can_capture_external(name)
         || session.functions.contains_key(name)
         || session
             .functions
@@ -1032,7 +1031,7 @@ impl HereCapture {
 
 // A single external process supplies both the captured bytes and the exit status.
 pub(super) fn can_capture_external(name: &str) -> bool {
-    !name.is_empty() && named_builtin(name, &[], 0).is_none()
+    !name.is_empty() && !name.starts_with('%') && named_builtin(name, &[], 0).is_none()
 }
 
 pub(super) fn capture_external(
