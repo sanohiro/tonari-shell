@@ -1,5 +1,77 @@
 # Startup and execution / 起動と実行性能
 
+<a id="here-readers-1227"></a>
+## 2026-12-27 · read and mapfile / 入力の再利用
+
+Linux x86-64 WSL2, Ryzen 9 5950X, CPU 12, C locale. GNU release builds
+(`cargo build --release --locked`) of `feec55e` (4,027,784 B), first
+working version with option and trap fixes (4,028,488 B) and `deb1d78`
+(4,029,496 B). Bash 5.3.20. No macOS timing or perf on this host.
+
+`taskset -c 12 python3 tools/bench_here_reads.py "$BASE" "$FIRST" "$NEW" "$BASH53"`
+with absolute paths. Omit FIRST for a base comparison. Alternate two
+different records in ABBA order, check every value and read back saved
+fd 3. Rotate launch order, discard one warmup. Here inputs show median
+[min, max] µs per call inside the shell, five samples. Size includes LF
+and excludes the backslash and LF added for the continuation. The last
+three rows show total ms including launch for two reads of distinct
+128-byte lines, seven samples. Each uses `trap : EXIT` and `-tc1000 -C :`.
+
+上記3版の GNU 向けリリースと Bash を絶対パスで指定。初回はオプションと
+トラップだけ直した版。異なる2種類の入力を ABBA 順で読み、結果と記述子3の
+復元を確認した。起動順を変え、予熱後5回のシェル内1操作あたりの µs を
+中央値 [最小, 最大] で示す。サイズは末尾の改行を含み、行継続の2バイトは
+別に加える。末尾3行は各行が異なる128バイトのレコードを2回読む場合の
+起動込みの ms で、上記のトラップとコールバックを使い7回測定した。
+macOS と perf は利用できなかった。
+
+| Case / 条件 | Base / 旧 | First / 初回 | New / 新 | Bash 5.3.20 |
+|---|---:|---:|---:|---:|
+| read -u3 · 1024 bytes x 8 | 1532.38 [1253.25, 1875.13] | 1480.01 [427.25, 1888.87] | 21.25 [16.12, 75.01] | 1872.75 [476.00, 2170.38] |
+| read -u3 · 2048 bytes x 8 | 1805.48 [843.23, 4305.48] | 2613.63 [1409.11, 3977.86] | 92.12 [56.62, 161.89] | 3976.88 [1588.26, 4461.14] |
+| read -u3 · 4096 bytes x 4 | 7150.23 [1715.78, 8381.49] | 3779.77 [1667.74, 7123.53] | 54.48 [30.46, 112.47] | 1976.01 [1859.78, 9751.74] |
+| read -u3 · 4096 bytes x 8 | 1699.86 [1665.50, 9171.25] | 1709.61 [1695.75, 6682.75] | 18.63 [18.48, 124.63] | 1881.99 [1865.63, 8676.89] |
+| read -u3 · 4096 bytes x 16 | 1682.80 [1646.00, 1722.25] | 1669.94 [1660.45, 1676.56] | 15.18 [14.38, 16.63] | 1848.74 [1811.82, 1876.76] |
+| read -u3 · 65536 bytes x 4 | 26206.49 [26008.49, 99366.49] | 26133.30 [25921.76, 26292.74] | 100.26 [93.76, 108.24] | 28972.51 [28512.72, 101882.76] |
+| mapfile -n1 · 4096 bytes x 8 | 1629.89 [1616.87, 1636.86] | 1626.73 [1621.13, 1632.63] | 15.26 [14.75, 17.64] | 1735.99 [1732.62, 1760.27] |
+| read + self-dup · 4096 bytes x 8 | 1659.24 [1648.75, 1684.25] | 1655.49 [1642.73, 1660.73] | 19.64 [17.76, 22.23] | 1834.36 [1818.39, 1873.64] |
+| continuation · 4096 bytes x 8 | 1667.98 [1661.75, 1725.49] | 1658.38 [1651.38, 1676.26] | 37.01 [36.39, 45.90] | 1838.12 [1831.89, 1879.36] |
+| stdin · 4096 bytes x 8 | 14.48 [12.99, 14.87] | 16.87 [14.01, 17.76] | 14.75 [14.25, 16.90] | 1852.99 [1813.62, 1881.12] |
+| mapfile + EXIT · 1024 lines x 2 | 3.71 [3.58, 3.82] | 3.63 [3.53, 3.84] | 2.37 [2.31, 2.44] | 3.20 [3.14, 3.53] |
+| mapfile + EXIT · 2048 lines x 2 | 5.24 [4.25, 5.39] | 5.18 [4.04, 5.36] | 2.71 [2.65, 2.88] | 4.18 [3.23, 4.23] |
+| mapfile + EXIT · 4096 lines x 2 | 8.59 [8.51, 8.99] | 8.35 [8.26, 8.46] | 3.45 [3.37, 3.52] | 6.25 [5.16, 6.38] |
+
+For 4,096 B × 8, median wall time including startup for read -u3 was
+15.45 → 2.19 ms (Bash 17.27). For bounded mapfile it was 13.92 → 2.09 ms
+(Bash 16.09). There was substantial scheduling noise for read -u3.
+A second build before the file change gave 1,661 → 19.6 µs per call.
+With a 4,096-byte input, /proc/PID/io syscr deltas between two shell
+markers, subtracting a three-byte synchronization read and dividing by
+four, fell from 4,096 to zero on the first three here paths. The
+continuation fell from 4,097 to two. Plain stdin stayed at zero.
+
+Keep the private-byte path for matching descriptors and bounded mapfile.
+Honor escaped delimiters in read's safe prefix. Seekable input with traps
+can use a chunk scan between signal checks, since the suffix can be
+rewound. Shared pipes with callbacks keep byte reads. A long here input
+above the pipe threshold still needs the actual backing file for resource
+and error semantics. The debug piped-parser test exceeded its 5 s timeout
+during a build. It passed on release.
+
+4,096 バイト8回の起動込み中央値は read -u3 が 15.45 → 2.19 ms
+（Bash 17.27）、行数制限ありの mapfile が 13.92 → 2.09 ms（Bash 16.09）。
+前者はばらつきが大きいが、通常ファイルの変更前にも1回 1,661 → 19.6 µs
+を確認。上記の syscr から同期用の3バイト分を除き4回分を平均すると、
+記述子3、行数制限、自身への複製はいずれも4,096回から0回、行継続は
+4,097回から2回になり、通常の標準入力は0回のまま。
+
+記述子が一致する入力の再利用と、行継続を考慮した先読みを採用した。
+通常ファイルは未使用分を戻せるため、トラップがあってもブロック単位で
+検索する。コールバックと共有するパイプでは1バイトずつ読み、上限を超える
+長い入力では実際のファイル作成に伴う資源制約やエラーを維持した。
+ビルド中のデバッグ版でパイプ構文解析試験が5秒で時間切れとなったが、
+リリース版で通過した。
+
 <a id="redirect-backups-1227"></a>
 ## 2026-12-27 · Saving descriptors / 記述子の退避
 

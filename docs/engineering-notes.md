@@ -1,5 +1,60 @@
 # Engineering notes / 開発知見
 
+## 2026-12-27 · Input ownership / 入力の所有と読み取り
+
+Linux x86-64 WSL2, Tonari 1.0.1 (`/tmp/pr2ready`, tree of `feec55e`).
+Repeated runs of `x=old; mapfile -tu7 -u0 x <<<fresh; echo "$? $x"`
+with 7 closed gave `0 fresh` instead of `1 old`. Validate each explicit
+descriptor in order once redirections are installed. The earlier trap
+preflight cannot tell whether a redirect will open a descriptor.
+
+While `mapfile -tn2 a` waited after one line, a USR1 trap running
+`readonly a` caused a silent loss of the second line with status 0.
+Recheck the target on resuming, using the same lookup as a callback.
+Verify with `tests/shell.py -k mapfile_rechecks_target_after_signal`.
+
+`IFS= read -ru3 x 3<<<"$a"` on a 4,095-byte string made 4,096 read
+calls. Pass the prepared bytes to the reader for a single effective
+here input, then match the actual descriptor. A shared pipe still
+has to preserve the next consumer's bytes. See the [measurements](benchmarks.md#here-readers-1227)
+and [witnesses](compatibility.md#here-readers-1227).
+
+同環境・同版で記述子7を閉じた上記の例は、繰り返し `1 old` の代わりに
+`0 fresh` になった。リダイレクトで記述子が開く可能性があるので、事前の
+トラップ判定と分け、設定後に各 `-u` を指定順に検証する。
+
+1行読んだ後の待機中に USR1 のトラップで配列を読み取り専用にすると、
+2行目を捨てて成功を返していた。コールバック後と同じ処理で再開時にも
+代入先を確認する。上記のテストは後続の read が受け取る行も確認する。
+
+4,095 バイトの文字列を上記の記述子3から読むと read を4,096回呼んだ。
+実効的な入力指定が1つなら展開済みの内容を渡し、読み手が記述子の一致を
+確認する。共有パイプでは次の読み手の分を残す。[計測](benchmarks.md#here-readers-1227)
+と[動作例](compatibility.md#here-readers-1227)を参照。
+
+Same host, `/tmp/pr3ready` at `deb1d78`. With `exec 0<<<$'42\n43'; mapfile -tn1 SECONDS <<<99; read -r x; echo "$x"`
+the result was repeatedly 43 instead of 42. The shortcut checked only
+stored attributes. An implicit integer then took the normal reader
+without installing its input. Check the implicit attribute too. Scope
+the previous status around early reads, validate the first name before
+a zero-count assignment, and apply element-zero setting changes to
+bulk arrays. Run `tests/shell.py` with `-k here_input -k zero_count -k input_array_setting`.
+
+同環境の `deb1d78` で上記の例は 42 ではなく 43 と繰り返し表示した。
+保存済みの属性だけを見て入力の設定を省いたため、暗黙の整数属性を持つ
+変数で通常の読み手が呼び出し元の標準入力を消費した。暗黙の属性も確認し、
+先行処理でも直前の終了値を使い、0文字の代入前に変数名を検証する。
+配列の一括読み込みにも要素0の設定変更を反映する。上記試験で確認できる。
+
+In `81a67e5`, `HISTSIZE=0; history -c; exec 3<<<invalid; mapfile -tn1 -u3 HISTSIZE; history -s saved; history`
+repeatedly printed saved instead of nothing. Initializing the receiver
+reset the limit before the invalid value arrived. Only apply history
+limits when index zero is present. See `-k pending_history_limit`.
+
+同環境の `81a67e5` では、上記の例で出力なしのはずが saved が表示された。
+無効な値を読む前に配列の初期化で上限が解除されていた。要素0が存在する
+場合だけ履歴上限を反映する。上記の試験で空レコードとも区別する。
+
 ## 2026-12-27 · Redirect backups / リダイレクトの退避
 
 Linux x86-64 WSL2, `/tmp/pr1ship` (release, tree of `c8f1c10`).

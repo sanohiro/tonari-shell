@@ -1702,9 +1702,16 @@ impl Session {
         is_identifier(name)
             && Self::ordinary_assignment(name)
             && !self.protected_array(name)
-            && self.variables.get(name).is_none_or(|v| {
-                !v.readonly && !v.integer && !v.nameref && !v.dynamic && v.associative().is_none()
-            })
+            && self.variables.get(name).map_or_else(
+                || !dynamic::integer_attribute(name),
+                |v| {
+                    !v.readonly
+                        && !v.integer
+                        && !v.nameref
+                        && !v.dynamic
+                        && v.associative().is_none()
+                },
+            )
     }
 
     pub(crate) fn memory_input<'a>(
@@ -2417,10 +2424,10 @@ impl Session {
         is_identifier(name)
             && Self::ordinary_assignment(name)
             && !Self::builtin_readonly(name)
-            && self
-                .variables
-                .get(name)
-                .is_none_or(|v| !v.nameref && !v.integer && !v.dynamic && v.elements.is_none())
+            && self.variables.get(name).map_or_else(
+                || !dynamic::integer_attribute(name),
+                |v| !v.nameref && !v.integer && !v.dynamic && v.elements.is_none(),
+            )
     }
 
     pub(crate) fn can_append_scalar(&self, name: &str) -> bool {

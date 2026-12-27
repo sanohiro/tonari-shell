@@ -4420,6 +4420,121 @@ END
 echo "first=${a[0]}"
 ''', 0, b"<a>\n<b>\n0:ab\n0:a b:\n0:ab\nouter\ncallback:two\nfirst=one\n\n", minimum=4)
 
+    def test_here_input_uses_selected_descriptor_and_restores_it(self):
+        self.compare(r"""exec 3<<<$'outer\nnext'
+read -ru3 x 3<<<first; echo "$?:$x"
+read -ru3 x <<<ignored; echo "$?:$x"
+mapfile -tu3 a 3<<'EOF'
+inner
+more
+EOF
+echo "$?:${a[*]}"
+readarray -tu3 a <<<ignored; echo "$?:${a[*]}"
+read -r x <<<'a\b' 2>&2; printf '%s:%s\n' "$?" "$x"
+""", 0, b"0:first\n0:outer\n0:inner more\n0:next\n0:a\\b\n")
+
+    def test_here_input_implicit_integer_keeps_caller_stdin(self):
+        for cmd in ("mapfile -tn1 SECONDS", "readarray -u0 -tn1 -O0 RANDOM",
+                    "mapfile -t HISTCMD", "mapfile -tn1 SRANDOM"):
+            self.compare(r"exec 0<<<$'42\n43'; " + cmd + ' <<<99; read -r x; echo "$x"', 0, b"42\n")
+        for option in ("-n7", "-N7", "-n7 -a"):
+            self.compare(r"""a=(40 50); false; read """ + option + r""" RANDOM <<<'b=a[$?]\'
+echo "$?:$b" """, 0, b"0:50\n")
+
+    def test_here_input_ifs_subscript_uses_previous_status(self):
+        for redirect in ("", "2>&2"):
+            source = r"""a=(':' ,); declare -n IFS='a[$?]'; false
+read -n3 x y <<<'a,b\' """ + redirect + """; echo "$?:$x:$y" """
+            result = self.command(TONARI, source)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"0:a:b\n", b""))
+
+    def test_zero_count_read_validates_name_before_clearing_array(self):
+        for shell in self.shells_for():
+            for flag in ("-n0", "-N0"):
+                source = f'a=(old keep); read {flag} -a a bad-name <<<x; echo "$?:${{a[*]}}"'
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout), (0, b"1:old keep\n"))
+                self.assertIn(b"bad-name", result.stderr)
+
+    def test_mapfile_pending_history_limit_waits_for_an_actual_record(self):
+        for cmd in ("mapfile -tn1 HISTSIZE <<<invalid",
+                    "exec 3<<<invalid; mapfile -tn1 -u3 HISTSIZE",
+                    "mapfile -tn1 -C : HISTSIZE <<<invalid",
+                    "readarray -tn1 -O0 HISTSIZE <<<invalid",
+                    "mapfile -tn1 HISTSIZE </dev/null"):
+            self.compare(f"HISTSIZE=0; history -c; {cmd}; history -s saved; history", 0)
+        # An empty record, unlike an absent element, sets an unlimited history.
+        for cmd in ("mapfile -tn1 HISTSIZE <<<''", "exec 3<<<''; readarray -tn1 -u3 HISTSIZE"):
+            result = self.command(TONARI, f"HISTSIZE=0; history -c; {cmd}; history -s saved; history")
+            self.assertEqual((result.returncode, result.stdout.split(), result.stderr),
+                             (0, [b"1", b"saved"], b""))
+
+    def test_input_array_setting_effects_follow_element_zero(self):
+        for cmd, redirect in (("mapfile -tn1", "<<<"), ("readarray -u3 -tn1 -O0", "3<<<"),
+                              ("mapfile -t", "<<<"), ("read -ra", "<<<")):
+            with self.subTest(cmd=cmd):
+                source = f"""hash cat; {cmd} PATH {redirect}/missing; cat </dev/null; echo $?"""
+                result = self.command(TONARI, source)
+                self.assertEqual((result.returncode, result.stdout), (0, b"127\n"))
+                self.assertIn(b"cat", result.stderr)
+                source = f"""history -c; history -s one; history -s two
+{cmd} HISTSIZE {redirect}1; history
+HISTFILE=entries; printf 'first\\nlast\\n' >entries
+{cmd} HISTFILESIZE {redirect}1; cat entries"""
+                result = self.command(TONARI, source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.split(), [b"2", b"two", b"last"])
+                self.assertEqual(result.stderr, b"")
+        # A write above element zero must leave the search path unchanged.
+        self.compare('hash cat; mapfile -t -O1 PATH <<</missing; cat <<<ok', 0, b"ok\n")
+
+    def test_here_input_continuation_through_long_record(self):
+        self.compare(r"""printf -v tail '%08192d' 7
+data=$'head\\\n'"$tail"$'end\nextra'
+IFS= read x <<<"$data" && [[ $x == "head${tail}end" ]] || exit 1
+unset x
+IFS= read -u3 x 3<<<"$data" && [[ $x == "head${tail}end" ]]
+""", 0)
+
+    def test_mapfile_checks_every_input_descriptor(self):
+        for name, options in (("mapfile", "-tu9 -u0"), ("readarray", "-tu0 -u 9 -u3 -c1 -C echo")):
+            source = f"""a=(before keep); exec 3<<<more
+{name} {options} a <<<ignored; echo "$?:${{a[*]}}"
+read -ru3 rest; echo "$?:$rest" """
+            for shell in self.shells_for():
+                with self.subTest(shell=shell, name=name):
+                    result = self.command(shell, source)
+                    self.assertEqual((result.returncode, result.stdout), (0, b"1:before keep\n0:more\n"))
+                    self.assertIn(f"{name}: 9: invalid file descriptor".encode(), result.stderr)
+        self.compare("""mapfile -tu0 -u0 a <<<first; echo "$?:${a[*]}"
+readarray -tu3 -u0 a 3<<<ignored <<<second; echo "$?:${a[*]}" """, 0, b"0:first\n0:second\n")
+
+    def test_final_mapfile_callback_reads_redirected_fd_and_installs_exit_trap(self):
+        # fd 3 becomes valid only on redirection. The trap must see restored stdout.
+        source = r"""cb() {
+    read -ru3 extra; echo "$1/$2/$?/$extra"
+    trap 'echo "exit:$?:${a[*]}"' EXIT
+}
+mapfile -tu3 -c1 -C cb a 3<<<$'foo\nbar\nbaz\nqux' >out"""
+        for shell in self.shells_for():
+            with self.subTest(shell=shell):
+                (self.cwd / "out").unlink(missing_ok=True)
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b"exit:0:foo baz\n", b""))
+                self.assertEqual((self.cwd / "out").read_bytes(), b"0/foo/0/bar\n1/baz/0/qux\n")
+
+    def test_bounded_mapfile_here_input_and_shared_offset(self):
+        self.compare(r"""a=(left old right)
+mapfile -tn1 -s1 -O1 a <<<$'skip\nnew\nunused'
+echo "$?:${!a[*]}:${a[*]}"
+exec 3<<<$'skip\nnewer\nkeep\nlast' 4<&3
+readarray -tn1 -s1 -O1 -u3 a
+echo "$?:${!a[*]}:${a[*]}"
+read -ru4 line; echo "$?:$line"
+read -ru3 line; echo "$?:$line"
+""", 0, b"0:0 1 2:left new right\n0:0 1 2:left newer right\n0:keep\n0:last\n")
+
     def test_simple_lists_in_path_filters_and_folded_extglob(self):
         self.env["LC_ALL"] = "C"
         self.compare("""mkdir -p tree; touch tree/a tree/b tree/c
@@ -5034,6 +5149,33 @@ compgen -v qa_ | wc -l | tr -d ' '
                     self.assertEqual((result.returncode, result.stdout), (0, b"1:old:keep\n"))
                     self.assertTrue(result.stderr)
 
+    def test_read_later_count_preserves_exact_mode(self):
+        self.compare(r"""IFS=: read -N1 -n3 x y <<< $'a:\nb'; printf '%s:<%s>:<%s>\n' "$?" "$x" "$y"
+exec 3<<<'a:bcd' 4<&3
+IFS=: read -ru3 -N1 -n3 x y; printf '%s:<%s>:<%s>\n' "$?" "$x" "$y"
+read -ru4 rest; echo "$?:$rest"
+""", 0, b"0:<a:\n>:<>\n0:<a:b>:<>\n0:cd\n")
+
+    def test_zero_count_read_checks_access_and_assigns_empty_record(self):
+        # A closed explicit -u fails during option parsing, before assignment.
+        source = """exec 3>/dev/null 4<<<saved
+for count in -n0 -N0; do
+    x=old; read "$count" -u3 x; echo "write:$?:<${x-unset}>"
+    x=old; read "$count" x <&-; echo "closed:$?:<${x-unset}>"
+    x=old; read "$count" -u0 x <&-; echo "explicit:$?:<${x-unset}>"
+    x=old; read "$count" -u4 x; echo "open:$?:<${x-unset}>"
+done
+read -ru4 x; echo "$?:$x" """
+        expected = b"write:1:<>\nclosed:1:<>\nexplicit:1:<old>\nopen:0:<>\n" * 2 + b"0:saved\n"
+        for shell in self.shells_for():
+            with self.subTest(shell=shell):
+                result = self.command(shell, source)
+                self.assertEqual((result.returncode, result.stdout), (0, expected))
+                errors = result.stderr.splitlines()
+                self.assertEqual(len(errors), 2)
+                for error in errors:
+                    self.assertIn(b"read: 0: invalid file descriptor", error)
+
     def test_high_numbered_input_descriptor_observes_eof(self):
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         if hard != resource.RLIM_INFINITY and hard <= 1200:
@@ -5232,6 +5374,43 @@ mapfile -t {opts} a; echo continued"""
                     finally:
                         if child.poll() is None:
                             child.kill()
+
+    def test_mapfile_rechecks_target_after_signal_during_input(self):
+        # A trap runs between records. Recheck the name before consuming
+        # another byte, including when no callback is configured.
+        cases = [
+            ("mapfile", "readonly a", b"1:one::two\n", b"readonly"),
+            ("readarray", "declare -gn dest=b", b"0:one:two:three\n", b""),
+            ("mapfile", "unset a; declare -A a=([0]=keep [1]=orig)",
+             b"1:keep:orig:two\n", b"not an indexed array"),
+        ]
+        for cmd, handler, expected, diagnostic in cases:
+            source = f"""a=(); b=(); declare -n dest=a
+trap '{handler}; echo caught' USR1; echo ready
+{cmd} -tn2 dest; rc=$?; read -r next
+echo "$rc:${{a[0]}}:${{dest[1]}}:$next" """
+            r, w = os.pipe()
+            with os.fdopen(r, "rb") as reader, os.fdopen(w, "wb", buffering=0) as writer, subprocess.Popen(
+                [TONARI, "-c", source], env=self.env, stdin=reader, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            ) as child:
+                try:
+                    self.assertEqual(child.stdout.readline(), b"ready\n")
+                    writer.write(b"one\n")
+                    self.wait_for_input_consumed(reader.fileno())
+                    child.send_signal(signal.SIGUSR1)
+                    self.assertTrue(select.select([child.stdout], [], [], 2)[0])
+                    self.assertEqual(child.stdout.readline(), b"caught\n")
+                    writer.write(b"two\nthree\n")
+                    writer.close()
+                    out, err = child.communicate(timeout=3)
+                    self.assertEqual((child.returncode, out), (0, expected), err)
+                    if diagnostic:
+                        self.assertIn(diagnostic, err)
+                    else:
+                        self.assertEqual(err, b"")
+                finally:
+                    if child.poll() is None:
+                        child.kill()
 
     def test_read_dispatches_a_trap_before_resuming_partial_input(self):
         cases = [

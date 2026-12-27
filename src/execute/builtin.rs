@@ -477,9 +477,12 @@ pub(super) fn eval_builtin(
         )),
         Builtin::Umask => Flow::Continue(crate::builtins::umask::run(args, session.posix)),
         Builtin::Mapfile | Builtin::Read => {
-            let here = match cmd.redirects.as_slice() {
-                [r] if r.fd == 0
-                    && matches!(r.target, Target::HereDoc { .. } | Target::HereString) =>
+            // The reader checks the installed descriptor against -u. A
+            // self-dup is a no-op, but an alias could expose the offset.
+            let mut redirects = cmd.redirects.iter().filter(|r| !action(r).same_fd());
+            let here = match (redirects.next(), redirects.next()) {
+                (Some(r), None)
+                    if matches!(r.target, Target::HereDoc { .. } | Target::HereString) =>
                 {
                     Some((r.fd, r.word.as_bytes()))
                 }
@@ -1118,18 +1121,20 @@ fn run_redirected_builtin(
         && !session.traps.observes_commands()
         && (cmd.assignments.is_empty()
             || matches!(cmd.assignments.as_slice(), [(key, _)] if key == "IFS" && !session.is_nameref(key) && !session.integer(key)))
-        && let Some(input) = session.memory_input(
+    {
+        let _status = crate::ScopedCell::enter(&crate::arithmetic::DATA_STATUS, last_status);
+        if let Some(input) = session.memory_input(
             matches!(builtin, Builtin::Read),
             &cmd.words[1..],
             bytes,
             cmd.read_redirect_word,
-        )
-        && pipe_available()
-    {
-        let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays, None);
-        let result = input.run(session, &cmd.words[0], last_status);
-        session.restore(bindings);
-        return Ok(result);
+        ) && pipe_available()
+        {
+            let bindings = session.bind_command(&cmd.assignments, &cmd.prefix_arrays, None);
+            let result = input.run(session, &cmd.words[0], last_status);
+            session.restore(bindings);
+            return Ok(result);
+        }
     }
     if !final_command
         && let [Action::Dup(src, 1, _)] = actions
