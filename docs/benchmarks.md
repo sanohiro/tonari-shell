@@ -45,6 +45,36 @@ precludes a speed claim for that fix.
 出力と記述子復元を維持し、目標未達。記述子の試験は上記の順で同じ
 引数を使った。ばらつきが大きく、復元修正による速度差の判定は保留した。
 
+After the lookup and expansion fixes, a conservative first check
+(4,038,488 B) restored glob semantics but also forked for ordinary
+split text. Check the stored text and literal nested echo arguments
+for possible wildcard or escape characters instead. On `6ad42c4`
+(4,038,936 B), repeat the same rotated protocol on
+`x='a b'; for ((n=0;n<50;n++)); do out=$(echo $x); done; echo "$out"`.
+Substitute each operand below and check `a b` or `ok` with empty stderr.
+
+検索と展開の修正初版は、通常の空白区切りの値でも子プロセスを作成した。
+値や入れ子の echo のリテラルを確認し、ワイルドカードやエスケープを
+含まない場合は子を省く。上記の入力で echo の引数を各行に差し替え、
+同じ条件で計測した。出力は a b または ok、標準エラーは空。
+
+| Operand / 引数 | Base / 旧 | First / 修正初版 | Final / 採用 | GNU 5.3.20 |
+|---|---:|---:|---:|---:|
+| `$x` | 2.11 [2.05, 2.24] | 12.16 [11.43, 13.07] | 2.05 [2.03, 2.16] | 17.01 [16.39, 19.08] |
+| `"$x"` | 2.06 [1.15, 2.11] | 1.97 [1.10, 2.32] | 2.05 [1.94, 2.18] | 16.71 [16.37, 17.02] |
+| `${x#y}` | 2.11 [1.31, 2.15] | 11.85 [11.76, 14.12] | 2.08 [2.02, 2.52] | 16.95 [16.65, 18.31] |
+| `$(echo ok)` | 2.22 [1.17, 2.54] | 12.08 [11.51, 16.88] | 2.12 [1.24, 2.35] | 35.51 [31.71, 46.19] |
+
+An initial repeat of the tested printf comparison had high variation
+on all three binaries (23–142 ms on the base). Repeating at 600 on
+the same CPU gave 23.62 [23.17, 23.88] → 2.39 [1.52, 2.46] ms, GNU
+13.90 [13.48, 15.34]. Echo took 23.44 → 2.31 ms, GNU 13.02.
+Compound capture still took 23.37 ms, GNU 14.26.
+
+条件付き printf の追試初回は3本ともばらつきが大きかった。上記の再測定
+では同じ CPU で600回実行し、printf と echo の改善を確認した。
+複数コマンドの取り込みには引き続き時間がかかった。
+
 <a id="environment-1227"></a>
 ## 2026-12-27 · Environment snapshots and history limits / 環境の再利用と履歴上限
 

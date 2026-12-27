@@ -22,6 +22,33 @@ last argument seen by a subsequent expansion in the same command.
 | `eval 'x=${ :; printf %d bad; }; echo "$?:$x"' \|\| echo alt` | `1:0` | 0 |
 | `x=$(echo ${ printf %d bad; }) \|\| echo alt; echo "$?:$x"` | `0:0` | 0 |
 
+<a id="capture-lookup-1227"></a>
+### Lookup and expansion during capture / 置換中の検索と展開
+
+Linux x86-64, GNU Bash 5.3.20. With job control off, run
+`function %foo { echo hi; }; eval 'x=${ %foo; }; echo "$?:$x"' || echo alt`.
+Both shells print `1:` and diagnose `fg: no job control`. GNU
+`execute_cmd.c` gives the job specification priority over the function.
+The same applies to `$(%foo)` and `$(command %missing)`.
+
+With `v=ab; declare -n IFS=RANDOM; RANDOM=42`, run
+`eval 'x=${ echo $v $((1/0)); }; echo "$?:$x:$RANDOM"' || echo alt`.
+Both shells print `1::26794` and diagnose division by zero once. Avoid
+any speculative expansion that would consume a second separator.
+
+In a directory containing only `one`, run
+`shopt -s nullglob; v='/dev/fd/1/o?e'; exec 1<.; x=${ echo $v; }; echo "$?:$x" >&2; echo $v >&2`.
+Both give `0:` then `/dev/fd/1/one`. Pattern expansion must see the
+capture file or pipe first and the caller's directory afterwards.
+Run `tests/shell.py -k substitution_dispatches -k substitution_globs -k current_shell_substitution`.
+
+ジョブ制御を無効にした上記の例では、関数よりジョブ指定を優先し、
+両シェルとも `1:` と fg の診断を出す。IFS が RANDOM の名前参照なら
+展開失敗時にも読み取りは1回で、次の乱数は26794となる。最後の例では
+one だけがあるディレクトリを標準出力に開く。置換内でパス名展開が見る
+出力先はファイルかパイプなので一致せず、置換後は元のディレクトリから
+one が見つかる。上記の試験で通常の置換と条件付きの置換を確認できる。
+
 <a id="environment-1227"></a>
 ## 2026-12-27 · Environment, history and launch / 環境と履歴、起動
 

@@ -28,6 +28,20 @@ see the [measurements](benchmarks.md#tested-capture-1227).
 書き込み1回が増えた。失敗時に処理を続ける条件を、出力の保存方法から
 切り離した。上記の試験と[計測結果](benchmarks.md#tested-capture-1227)で確認できる。
 
+On the same host, Tonari 1.0.1 `/tmp/pr5new` (`0e39b14`) gave
+`0:hi` for the %foo example below, `1::1435` for the indirect IFS
+case and `0:/dev/fd/1/one` with a directory on fd 1. All three
+reproduced. Shortcuts bypassed job lookup, consumed the separator
+again after failed expansion, or searched the caller's stdout.
+Check the [three witnesses](compatibility.md#capture-lookup-1227).
+Ordinary command substitution shared the lookup and glob issues.
+
+同環境の上記の版では下記の %foo の例で `0:hi`、間接参照の IFS では
+`1::1435`、記述子1にディレクトリを指定すると `0:/dev/fd/1/one` を
+繰り返し確認した。ジョブ検索の省略、展開失敗後の区切り文字の再取得、
+呼び出し元の標準出力を使った検索が原因。通常のコマンド置換でも検索の
+2件を確認した。[再現例](compatibility.md#capture-lookup-1227)を参照。
+
 ## 2026-12-27 · Inherited settings / 引き継いだ設定
 
 Linux x86-64 WSL2, Tonari 1.0.1 (`/tmp/pr3end`, tree of `bde7888`).
