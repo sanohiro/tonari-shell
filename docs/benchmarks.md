@@ -1,5 +1,52 @@
 # Startup and execution / 起動と実行性能
 
+<a id="map-origin-1230"></a>
+## 2026-12-30 · Overwrite existing rows / mapfile の既存行を上書き
+
+Linux x86-64 WSL2, Ryzen 9 5950X, rustc 1.96.0, `cargo build --release --locked`,
+GNU Bash 5.3.20. Compared `b19a7660` (4,069,360 / 3,477,809 B file / .text)
+to `798b4015` (4,069,744 / 3,478,065 B) in isolation. Medians in ms.
+Load 2,000 lines or set up `table=({0..1999})`, then repeat
+`mapfile -O 0 -t table <rows` 64 times. Other rows omit `-O`.
+
+```sh
+taskset -c 14 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing both --case mapfile-origin-packed --case mapfile-origin-dense --case mapfile-lines \
+  --case mapfile-wide --case review-mapfile --case mapfile-here
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mapfile-origin-packed` | 5.191 / 3.559 (5.664) / 13.348 | 9.434 / 6.154 / 17.174 |
+| `mapfile-origin-dense` | 4.706 / 3.098 (3.940) / 13.464 | 5.885 / 4.145 / 15.023 |
+| `mapfile-lines` | 1.243 / 1.202 (1.337) / 3.794 | 2.107 / 2.022 / 4.811 |
+| `mapfile-wide` | 13.927 / 14.399 (19.593) / 80.643 | 16.103 / 16.349 / 74.145 |
+| `review-mapfile` | 15.198 / 15.136 (19.542) / 35.388 | 14.896 / 14.776 / 31.246 |
+| `mapfile-here` | 8.374 / 8.318 (8.781) / 26.688 | 9.869 / 9.565 / 28.051 |
+
+The original borrowed trial `df9fe71c` used 3.171 and 3.385 ms in the
+two running-shell cases, but failed both memory checks below. Each input
+file is named for its row length. With `ulimit -v 102400` and core dumps
+disabled, each command should finish, printing `1024/64001` and
+`1024/1/64000` respectively. Peak RSS in the review reproduction returned
+to 68,936 KiB from 68,960 KiB on the base. `tests/shell.py -k mapfile`
+and `cargo test bulk_overwrites` cover record boundaries and capacity.
+
+```sh
+python3 - <<'PY'
+for n in (64000, 64001, 1):
+    with open(str(n), "wb") as out:
+        for _ in range(1024):
+            out.write(b"x"*n + b"\n")
+PY
+(ulimit -c 0; ulimit -v 102400; "$new" -c 'a=(); mapfile -tO0 a <64000; mapfile -tO0 a <64001; echo "${#a[@]}/${#a[0]}"')
+(ulimit -c 0; ulimit -v 102400; "$new" -c 'a=(); mapfile -tO0 a <64000; mapfile -tO0 a <1; mapfile -tO0 b <64000; echo "${#a[@]}/${#a[0]}/${#b[0]}"')
+```
+
+同じ2,000行を64回上書きし、両方の格納形式で起動後と起動込みを比較。
+旧領域を無条件に再利用する案はメモリ制限試験で異常終了した。容量が
+一致する行だけを再利用すると、速度改善を保ったまま両方の試験を通過した。
+
 <a id="ifs-suffix-1230"></a>
 ## 2026-12-30 · Displaced UTF-8 separators / 衝突で追い出した区切り文字の再検索
 

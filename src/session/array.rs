@@ -340,17 +340,34 @@ impl Elements {
         self.insert_text(index, Cow::Owned(value));
     }
 
-    fn insert_text(&mut self, index: i64, value: Cow<'_, str>) {
-        if let Self::Records(rows) = self
+    // A bulk overwrite can resize thousands of strings at once. Only
+    // reuse exact fits, so growing or shrinking a row retains no slack.
+    pub(super) fn insert_record(&mut self, index: i64, line: &str) {
+        if let Self::Dense(values) = self
             && let Ok(i) = usize::try_from(index)
+            && let Some(slot) = values.get_mut(i)
+            && slot.capacity() == line.len()
         {
-            if i == rows.ends.len() {
-                rows.push(&value, None);
-                return;
-            }
-            if rows.overwrite(i, &value) {
-                return;
-            }
+            line.clone_into(slot);
+        } else if !self.write_packed(index, line) {
+            self.insert(index, line.to_owned());
+        }
+    }
+
+    fn write_packed(&mut self, index: i64, value: &str) -> bool {
+        let (Self::Records(rows), Ok(i)) = (self, usize::try_from(index)) else {
+            return false;
+        };
+        if i == rows.ends.len() {
+            rows.push(value, None);
+            return true;
+        }
+        rows.overwrite(i, value)
+    }
+
+    fn insert_text(&mut self, index: i64, value: Cow<'_, str>) {
+        if self.write_packed(index, &value) {
+            return;
         }
         self.make_writable();
         if let Self::Associative(map) = self {
@@ -2124,6 +2141,19 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_overwrites_reuse_only_exact_fits() {
+        let mut rows = Elements::Dense(vec!["a".repeat(64000)]);
+        for size in [64001, 1, 1] {
+            rows.insert_record(0, &"b".repeat(size));
+            let Elements::Dense(values) = &rows else {
+                panic!();
+            };
+            assert_eq!(values[0].len(), size);
+            assert_eq!(values[0].capacity(), size);
+        }
+    }
 
     #[test]
     fn overwriting_a_large_final_record_releases_its_excess_capacity() {

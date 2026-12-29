@@ -881,6 +881,10 @@ echo "$value"
         'trap : USR1; mapfile -t table < <(cat rows); echo "${#table[@]}:${table[1999]}"',
         "2000:record 1999",
     ),
+    **{f"mapfile-origin-{label}": eval_loop('mapfile -O 0 -t table <rows',
+        'echo "${#table[@]}/${table[0]}/${table[1999]}/${table[2000]-end}"',
+        "2000/record 0/record 1999/end", setup, 64)
+       for label, setup in [("packed", "mapfile -t table <rows"), ("dense", "table=({0..1999})")]},
     "mapfile-lines": ("""
 for ((i=0; i<16; i++)); do mapfile -t table <rows; done
 echo "${#table[@]}:${table[1999]}"

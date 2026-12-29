@@ -1,5 +1,38 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Reusing mapfile destinations / mapfile の上書き先の再利用
+
+[Rust's Cow](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/borrow.rs#L196-L212)
+and [str::clone_into](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/str.rs#L206-L220)
+illustrate reusing owned storage. Pass borrowed rows from `mapfile -O`
+directly to the packed writer. For dense arrays reuse only exact capacities.
+Growing every row by one byte could otherwise double the allocation.
+On Linux x86-64 with a 100 MiB address space, the rejected
+`/tmp/tonari-perf2.DSnkv8DT/origin1` (`df9fe71c`, `5.2.0(1)-tonari`)
+aborted on 1,024 rows growing from 64,000 to 64,001 bytes and on a second
+wide array after shrinking the first. The original and revised binaries
+and Bash 5.3.20 succeeded. See [workloads and outputs](benchmarks.md#map-origin-1230).
+
+`mapfile -O` は入力行を一時文字列に変換せず、まとめて保持した領域に
+直接書き込める。通常の配列では確保済み容量と新しい行長が同じときだけ
+再利用する。初案は各行が1 B 伸びると全体の確保量が倍になり、短縮時にも
+古い領域を保持した。100 MiB 制限で再現し、修正版で両方の完走を確認した。
+
+Separate existing observation on Linux x86-64 in `base` (`6a1bd74`)
+and `end8` (`b19a7660`) under the same path, `5.2.0(1)-tonari`.
+Pass `alpha\n\xff\ntail\n` in one pipe write to
+`mapfile -t x; echo "$?:${x[*]}"; IFS= read -r next; echo "$?:$next"`.
+After reporting invalid UTF-8 both print `1:alpha` then `1:`.
+A regular file and a bounded `-n9` pipe leave `0:tail` as expected.
+`read_all` tries to rewind a nonseekable descriptor. GNU Bash 5.3.20
+accepts the invalid byte as data. The pipe discrepancy predates this
+change and remains open.
+
+同じ Linux で変更前から、不正な UTF-8 の直後に続く正常な行をパイプに
+まとめて送ると、全件読み込みのエラー後に次の `read` が EOF となる。
+通常ファイルや件数制限付きでは `tail` が残る。パイプは読み戻せず、
+GNU Bash は不正なバイトも格納する。この既存の差は未修正。
+
 ## 2026-12-30 · UTF-8 separator positions / UTF-8 区切り文字の位置
 
 `long_separators` charges the bytes searched on a cache eviction. It

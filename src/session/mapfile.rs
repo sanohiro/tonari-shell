@@ -356,14 +356,11 @@ pub(super) fn run_parsed(
             let elements = var.make_array();
             let mut index = origin;
             let result = read_all(&options, here, session, watch, &mut |line| {
-                let line = line.to_owned();
-                elements.insert(
-                    index,
-                    match casing {
-                        Some((mode, locale)) => mode.convert(line, || locale),
-                        None => line,
-                    },
-                );
+                if let Some((mode, locale)) = casing {
+                    elements.insert(index, mode.convert(line.to_owned(), || locale));
+                } else {
+                    elements.insert_record(index, line);
+                }
                 index += 1;
             });
             session.variables.insert(name.into(), var);

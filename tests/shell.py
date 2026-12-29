@@ -12806,6 +12806,17 @@ printf '%s/%s/%s' "$0" "${private-unset}" "$2"; exit 19; fi
         self.compare('private=parent; ./chain 40', 19, b"./chain/unset/")
         self.compare('private=parent; ./chain 0 "two words"', 19, b"./chain/unset/two words")
 
+    def test_mapfile_origin_reuses_records_and_appends(self):
+        self.compare(r"""mapfile -t a <<< $'head\nabc\n\ntail'
+readarray -tO1 a <<< $'雪\n'
+printf '<%s>' "${a[@]}"
+mapfile -tO3 a <<< $'x\ny\nz'
+printf '<%s>' "${a[@]}"
+mapfile -tO1 a <<< $'longer\n新'
+printf '<%s>' "${a[@]}" """, 0,
+                     "<head><雪><><tail><head><雪><><x><y><z><head><longer><新><x><y><z>".encode(),
+                     minimum=4)
+
     def test_mapfile_origin_keeps_surrounding_and_sparse_indices(self):
         self.compare("""a=([0]=keep [2]=previous [4]=tail [81]=sparse)
 mapfile -tO 2 a <<<'one
