@@ -24,6 +24,13 @@ def eval_loop(body, check, expected, setup="", count=2000):
     return (f'{setup}\nfor ((i=0; i<{count}; i++)); do {body}; done\n{check}', expected)
 
 
+def pipeline_format(fmt, args, expected):
+    return eval_loop(
+        f'printf "{fmt}" "$@" | IFS= read -r -N {len(expected)} value || exit 1',
+        f'[[ $value == "{expected}" ]] && echo ok', "ok",
+        'set -o pipefail; shopt -s lastpipe; set --' + " x" * args, 96)
+
+
 def source_arguments(n, cached=False):
     values = [f"{i:04}-" + "q" * 60 for i in range(n)]
     caller = ["outer", "caller"] if cached else values
@@ -1051,6 +1058,33 @@ echo "$i"
         "for ((i=0; i<16; i++)); do /usr/bin/printf '%s\\n' \"$i\" |& /bin/cat 2>&1 || exit 1; done",
         "\n".join(map(str, range(16))),
     ),
+    "pipeline-format-full": pipeline_format("%s" * 64, 64, "x" * 64),
+    "pipeline-format-partial": pipeline_format("%s" * 64, 33, "x" * 33),
+    "pipeline-format-mixed": pipeline_format(
+        "[%%" + "%s:" * 32 + "]", 65,
+        ("[%" + "x:" * 32 + "]") * 2 + "[%x" + ":" * 32 + "]"),
+    "pipeline-format-literal": pipeline_format("a" * 64, 64, "a" * 64),
+    "pipeline-format-dup": eval_loop(
+        'printf "' + "%s" * 16 + '" "$@" >&3 || exit 1',
+        'exec 3>&-; value=$(<out); echo "${#value}"', "16000",
+        'exec 3>out; set --' + " x" * 16, 1000),
+    "pipeline-format-long": eval_loop(
+        'printf "$fmt" >&3 || exit 1', 'exec 3>&-; echo ok', "ok",
+        'exec 3>/dev/null; fmt=' + "%%" * 32768, 48),
+    **{f"pipeline-prefill-{n}": eval_loop(
+        f'printf %s "$text" | IFS= read -r -N {n} value || exit 1',
+        '[[ $value == "$text" ]] && echo ok', "ok",
+        'set -o pipefail; shopt -s lastpipe; text=' + "x" * n, 96)
+       for n in (510, 511, 1024, 2048, 4094, 4095, 4096, 4097)},
+    **{f"pipeline-prefill-{kind}-page": eval_loop(
+        command + ' | /bin/cat >out || exit 1',
+        '[[ $(<out) == "$text" ]] && echo ok', "ok",
+        'set -o pipefail; text=' + "x" * 4095, 32)
+       for kind, command in (("echo", 'echo "$text"'), ("line", r"""printf '%s\n' "$text" """))},
+    "pipeline-prefill-cat": eval_loop(
+        'echo "$text" |& /bin/cat >out || exit 1',
+        '[[ $(<out) == "$text" ]] && echo ok', "ok",
+        'set -o pipefail; text=' + "x" * 2048, 32),
     "builtin-merged-pipeline": (
         "for ((i=0; i<16; i++)); do printf '%s\\n' \"$i\" |& /bin/cat || exit 1; done",
         "\n".join(map(str, range(16))),

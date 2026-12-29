@@ -1,5 +1,207 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pipeline-prefill-1230"></a>
+## 2026-12-30 · Builtin producer before consumer startup / 読み手を起動する前の組み込み出力
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C locale, Bash 5.3.20. Seven
+interleaved runs, median ms. The shared host had significant scheduling
+noise. Compare `22a4fb7` to the same source using the platform's
+`PIPE_BUF` (4,096 bytes on Linux, 512 on macOS). Both GNU builds with
+`cargo build --release --locked` measured 4,070,192 file bytes and
+3,478,513 .text bytes. The numeric suffix is the length in bytes for
+96 repetitions of `printf %s` into `read -r -N` with lastpipe and pipefail.
+The cat case uses 32 merged echo pipelines at 2,048 bytes. Check every
+pipeline status and the final payload.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case pipeline-prefill-510 --case pipeline-prefill-511 \
+  --case pipeline-prefill-1024 --case pipeline-prefill-2048 --case pipeline-prefill-4094 \
+  --case pipeline-prefill-4095 --case pipeline-prefill-cat \
+  --case builtin-merged-pipeline --case pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-prefill-510` | 2.516 / 2.700 (4.379) / 57.037 | 7.091 / 7.342 / 75.807 |
+| `pipeline-prefill-511` | 33.753 / 3.169 (6.792) / 64.582 | 39.460 / 7.115 / 71.497 |
+| `pipeline-prefill-1024` | 49.720 / 3.839 (11.423) / 66.473 | 36.406 / 4.570 / 65.497 |
+| `pipeline-prefill-2048` | 31.580 / 5.184 (24.044) / 76.149 | 47.525 / 7.595 / 72.750 |
+| `pipeline-prefill-4094` | 42.667 / 3.446 (9.580) / 79.608 | 39.177 / 5.683 / 80.298 |
+| `pipeline-prefill-4095` | 46.338 / 40.671 (58.524) / 81.046 | 36.179 / 54.863 / 96.139 |
+| `pipeline-prefill-cat` | 46.868 / 41.890 (68.270) / 61.610 | 51.927 / 59.784 / 77.305 |
+| `builtin-merged-pipeline` | 11.522 / 14.882 (16.745) / 24.219 | 17.036 / 17.685 / 31.373 |
+| `pipeline` | 33.257 / 32.390 (64.599) / 49.295 | 30.016 / 28.169 / 47.481 |
+
+The original estimate charges both format bytes to `%s`, so the limit
+moves from 510 to 4,094 payload bytes. Outside that range both builds
+use the same path. External readers showed no clear gain in this run.
+A separate check compared 294 UTF-8 cases against GNU Bash, covering
+echo, printf, merged output, ordinary pipes and duplicating fd 3.
+The 16 runs with a 4,094-byte producer and an immediate `false` reader
+returned 1 and `PIPESTATUS=(0 1)` in all three shells.
+
+起動後と起動込みの中央値はミリ秒。最初の試作で `%s` の2バイトも含めて
+見積もるため、子プロセスを省ける本文が510 B から4,094 B に広がった。
+範囲外では同じ経路を通る。外部の読み手では差が明確でなかった。
+
+### Count rendered separators / 出力時の区切りを数える
+
+The second pass compares the first candidate to a tighter estimate on
+the same machine. The new GNU binary measured 4,070,256 bytes with
+3,478,577 in .text (+64 each). The echo and line cases put 4,095
+bytes plus a newline through 32 pipelines to /bin/cat. The already
+started 4,095- and 4,096-byte lastpipe cases improve by a factor of
+9.8–12.5. The 4,097-byte case keeps the old path. Absolute times vary
+for the short and external controls.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$exact" --previous "$prefill" --bash "$bash53" \
+  --runs 7 --timing both --case pipeline-prefill-510 --case pipeline-prefill-511 \
+  --case pipeline-prefill-2048 --case pipeline-prefill-4094 --case pipeline-prefill-4095 \
+  --case pipeline-prefill-4096 --case pipeline-prefill-4097 --case pipeline-prefill-line-page \
+  --case pipeline-prefill-echo-page --case builtin-merged-pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-prefill-510` | 3.646 / 2.809 (5.734) / 71.486 | 4.618 / 4.024 / 48.656 |
+| `pipeline-prefill-511` | 2.482 / 2.277 (4.138) / 52.849 | 8.837 / 6.573 / 55.970 |
+| `pipeline-prefill-2048` | 3.129 / 2.427 (2.831) / 53.151 | 4.386 / 4.016 / 63.359 |
+| `pipeline-prefill-4094` | 2.397 / 2.665 (3.259) / 55.029 | 4.576 / 4.838 / 66.058 |
+| `pipeline-prefill-4095` | 34.698 / 3.533 (4.555) / 66.022 | 32.647 / 5.063 / 64.630 |
+| `pipeline-prefill-4096` | 35.026 / 2.806 (5.232) / 67.301 | 34.614 / 5.389 / 68.781 |
+| `pipeline-prefill-4097` | 29.947 / 30.503 (39.204) / 51.320 | 31.388 / 32.746 / 52.145 |
+| `pipeline-prefill-line-page` | 41.947 / 35.890 (54.458) / 49.316 | 47.100 / 37.801 / 53.568 |
+| `pipeline-prefill-echo-page` | 56.076 / 38.027 (43.651) / 53.003 | 49.937 / 35.959 / 55.587 |
+| `builtin-merged-pipeline` | 14.342 / 16.772 (21.072) / 26.996 | 19.996 / 14.992 / 34.790 |
+
+同じ環境で初回の試作と比較した。echo と改行付き printf は 4,095 B に
+改行を付け、32 回 /bin/cat に渡す。起動後の lastpipe で 4,095 B と
+4,096 B が 9.8〜12.5 倍速くなり、4,097 B は従来経路のまま。
+外部コマンドと短い入力には揺れがある。
+
+### Rejected capacity probe / 容量照会の不採用
+
+A separate Linux trial on `22a4fb7` tried GNU Bash's `F_GETPIPE_SZ`
+before writing medium here strings and deferred the file size limit
+check. This host offered 65,536 bytes per empty pipe. The new build
+was 4,070,320 file bytes and 3,478,577 .text bytes. It showed no
+consistent gain across both modes for eligible sizes. Retain the
+existing nonblocking write. The 4,095 and 65,536 cases exercise
+unchanged small and oversized paths because here strings add a
+newline. Seven runs on the same CPU and Bash, for each N substitute
+the decimal value in the format below. Read just one byte on fd 3 to
+exercise the actual descriptor and check all 800 statuses.
+
+```sh
+printf -v text '%-8192s' x
+for ((i=0; i<800; i++)); do
+  IFS= read -r -u 3 -N 1 value 3<<<"$text" || exit 1
+done
+[[ $value == x ]] && echo ok
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `here-fd-4095` | 9.384 / 10.593 (13.973) / 25.191 | 10.769 / 10.723 / 26.250 |
+| `here-fd-4096` | 11.686 / 11.037 (16.086) / 28.984 | 11.845 / 11.545 / 27.023 |
+| `here-fd-8192` | 14.792 / 10.706 (15.855) / 38.773 | 12.625 / 12.471 / 38.452 |
+| `here-fd-16384` | 10.601 / 10.831 (13.433) / 56.601 | 13.068 / 13.365 / 60.947 |
+| `here-fd-65535` | 22.548 / 19.013 (23.824) / 240.230 | 19.172 / 18.517 / 210.936 |
+| `here-fd-65536` | 41.921 / 48.212 (57.678) / 343.285 | 44.687 / 48.266 / 310.194 |
+
+中規模のヒアストリングで Linux のパイプ容量を事前に照会し、ファイルサイズ
+上限の確認を遅らせた。実機のパイプは 65,536 B。FD 3 で先頭の 1 B を
+800 回読み、開始済みと起動込みで安定した改善が見られず、従来の
+ノンブロッキング書き込みを残した。末尾に改行を足すため、4,095 と
+65,536 は対象範囲の外側に当たる。
+
+<a id="pipeline-format-1230"></a>
+## 2026-12-30 · Repeated printf fields / printf の複数フィールド
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C locale, Bash 5.3.20.
+Nine interleaved runs, median ms. Compare the previous exact bounds
+for `%s` and `%s\n` with counting all plain `%s` fields during format
+validation. `cargo build --release --locked` produced GNU binaries of
+4,070,256 → 4,070,512 bytes and 3,478,577 → 3,478,705 .text bytes.
+
+Run 96 `printf | IFS= read -r -N` pipelines under lastpipe and pipefail.
+Full and partial supply 64 and 33 single-byte values to 64 fields.
+Mixed passes 65 values to 32 fields with separators, brackets and
+`%%`, forcing a partial third pass. Literal supplies 64 unused values.
+Dup writes 16 values through 16 fields to fd 3 a thousand times.
+Check each status, the last value and the redirected length.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$exact" --bash "$bash53" \
+  --runs 9 --timing both --case pipeline-format-full --case pipeline-format-partial \
+  --case pipeline-format-mixed --case pipeline-format-literal --case pipeline-format-dup \
+  --case pipeline-prefill-2048 --case pipeline-prefill-4096 --case pipeline-prefill-4097 \
+  --case builtin-merged-pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-format-full` | 29.373 / 2.634 (3.482) / 52.273 | 31.292 / 3.587 / 47.008 |
+| `pipeline-format-partial` | 27.020 / 2.005 (2.897) / 36.915 | 33.948 / 3.630 / 51.005 |
+| `pipeline-format-mixed` | 27.429 / 2.360 (3.157) / 39.569 | 29.196 / 3.747 / 40.327 |
+| `pipeline-format-literal` | 25.031 / 2.199 (3.562) / 37.224 | 28.036 / 3.533 / 38.815 |
+| `pipeline-format-dup` | 4.566 / 3.728 (4.345) / 8.852 | 6.241 / 5.452 / 10.278 |
+| `pipeline-prefill-2048` | 2.767 / 2.608 (2.933) / 52.937 | 3.871 / 3.835 / 57.008 |
+| `pipeline-prefill-4096` | 2.110 / 2.018 (3.617) / 48.415 | 3.153 / 2.938 / 46.435 |
+| `pipeline-prefill-4097` | 25.600 / 25.550 (32.533) / 47.768 | 26.332 / 28.471 / 48.170 |
+| `builtin-merged-pipeline` | 9.554 / 10.003 (14.284) / 17.831 | 10.455 / 10.562 / 18.980 |
+
+Keep the change. All four affected pipeline cases improve by over 11×
+in a running shell. The fd 3 case also benefits. No clear change for
+single fields, the oversized pipe or the external reader control.
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k pipeline -k printf -k redirect -k lastpipe -k pipefail`
+for the 113 checks, including pipe and descriptor output, escapes,
+omitted values and the 4,095/4,099-byte boundary.
+
+従来の `%s` と改行付き書式の見積もりを、複数の `%s` を数える方式と比較した。
+パイプは 96 回、64 フィールドに 64 個または 33 個の値を渡す。
+混合書式では 32 フィールドに 65 個を渡して 3 回目の途中で引数が尽きる。
+リテラルだけの書式では引数を使わない。FD 3 は 16 フィールドに 16 個を
+1,000 回出力する。対象のパイプ 4 件はいずれも起動後に 11 倍以上速くなり、
+FD 3 も短縮したため採用した。単一フィールド、容量超過、外部の読み手では
+明確な差がなかった。
+
+### Limit work on long formats / 長い書式の検査量を制限
+
+Independent review found an extra scan on 32,768 `%%` pairs written to
+fd 3, 48 iterations. On CPU 10 the running median went from 3.613 ms
+to 9.577 ms (Bash 25.241). Reject formats longer than the shortcut's
+byte limit before validation. This preserves the earlier fallback even
+for long formats that render few bytes. GNU bytes remain 4,070,512 /
+3,478,705. Rerun against `22a4fb7` under the same conditions.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case pipeline-format-full --case pipeline-format-partial --case pipeline-format-mixed \
+  --case pipeline-format-literal --case pipeline-format-dup --case pipeline-format-long \
+  --case pipeline-prefill-2048 --case pipeline-prefill-4096 --case pipeline-prefill-4097 \
+  --case builtin-merged-pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-format-full` | 27.893 / 2.511 (2.830) / 44.682 | 28.318 / 3.688 / 47.489 |
+| `pipeline-format-partial` | 26.447 / 2.107 (2.406) / 43.212 | 28.193 / 3.639 / 45.284 |
+| `pipeline-format-mixed` | 27.087 / 2.357 (3.378) / 44.130 | 35.131 / 4.620 / 56.803 |
+| `pipeline-format-literal` | 26.173 / 2.137 (2.571) / 39.576 | 25.951 / 3.720 / 42.629 |
+| `pipeline-format-dup` | 4.847 / 3.831 (4.966) / 9.253 | 5.813 / 4.966 / 10.994 |
+| `pipeline-format-long` | 3.495 / 3.560 (3.837) / 25.217 | 5.141 / 4.847 / 26.821 |
+| `pipeline-prefill-2048` | 24.288 / 2.103 (2.685) / 41.314 | 24.439 / 3.046 / 45.025 |
+| `pipeline-prefill-4096` | 23.086 / 1.837 (2.440) / 46.657 | 25.971 / 3.856 / 50.878 |
+| `pipeline-prefill-4097` | 24.352 / 24.257 (25.424) / 46.987 | 26.668 / 26.087 / 50.278 |
+| `builtin-merged-pipeline` | 8.721 / 8.472 (9.772) / 16.984 | 10.602 / 10.097 / 20.254 |
+
+長い書式を FD 3 へ出す試験で見つかった低速化は、長さを先に検査して
+解消した。上表は一連の変更前との比較。4,096 B までのパイプで
+改善を維持し、4,097 B では従来どおり子プロセスを起動した。
+
 <a id="piped-command-substitutions"></a>
 ## 2026-12-30 · Piped substitutions in compound bodies / パイプ入力の複合コマンド内の置換
 

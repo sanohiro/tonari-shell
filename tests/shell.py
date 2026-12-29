@@ -5846,6 +5846,35 @@ select ref in 2+4; do echo "$a"; break; done 2>/dev/null <<< 1""",
                 self.assertEqual((result.returncode, result.stdout), (1, b""))
                 self.assertTrue(result.stderr)
 
+    def test_pipeline_builtin_prefill_boundaries(self):
+        for size in (510, 511, 512, 513, 2048, 4094, 4095, 4096, 4097, 8192):
+            text = 'x' * size
+            self.compare('set -o pipefail; shopt -s lastpipe; text=' + text + r'''
+printf %s "$text" | IFS= read -r -N "${#text}" value
+printf '%s/%s/%s\n' "$?" "${PIPESTATUS[*]}" "$value"
+echo "$text" |& cat
+echo "$?/${PIPESTATUS[*]}"''', 0,
+                         f"0/0 0/{text}\n{text}\n0/0 0\n".encode(), minimum=(4, 2))
+
+    def test_pipeline_printf_repeated_formats(self):
+        for fmt, count, expected in (
+                ("%s" * 64, 64, "x" * 64),
+                ("[%s]" * 64, 33, "[x]" * 33 + "[]" * 31),
+                (r"\%s+\z/%%:%s\n", 65, "\\x+\\z/%:x\n" * 32 + "\\x+\\z/%:\n"),
+                (r"%%\n" * 32, 64, "%\n" * 32),
+                ("<%s:%s>", 0, "<:>"),
+                ("<%s:%s>", 1638, "<x:x>" * 819),
+                ("<%s:%s>", 1639, "<x:x>" * 819 + "<x:>")):
+            self.compare("set -o pipefail; set --" + " x" * count +
+                         f"""; fmt='{fmt}'
+printf "$fmt" "$@" | cat
+echo "$?/${{PIPESTATUS[*]}}"
+exec 3>output
+printf -- "$fmt" "$@" >&3
+echo "$?"
+exec 3>&-
+cat output""", 0, f"{expected}0/0 0\n0\n{expected}".encode())
+
     def test_pipeline_private_read_and_shared_consumers(self):
         rows = [f"dir/{i}.rs" for i in range(1200)]
         (self.cwd / "rows").write_text("\n".join(rows) + "\npartial")

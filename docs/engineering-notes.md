@@ -1,5 +1,62 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Prefill a new pipe with builtin output / 組み込みの出力を空のパイプに先に書く
+
+[GNU Bash checks](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/redir.c#L462-L492)
+whether a here document can fit before starting a reader. Tonari already
+uses the platform's `PIPE_BUF` for a fresh here-input pipe. Apply the
+same bound in `execute::start` for plain `printf` and `echo`, retaining
+the existing exclusions for input, job control, background execution,
+traps and redirections other than merging stderr. The parent still owns
+the unused reader. Larger writes need a live consumer and keep their
+child. Check `test_pipeline_builtin_prefill_boundaries` and the
+[interleaved comparison](benchmarks.md#pipeline-prefill-1230).
+
+GNU Bash のヒアドキュメントでは読み手の起動前に書き切れるかを調べる。
+Tonari のヒアドキュメントが使う `PIPE_BUF` を、副作用のない `printf` と
+`echo` にも適用した。親がまだ読み端を保持する空のパイプに限定し、
+大きな出力・ジョブ制御・バックグラウンド・トラップ等は従来どおり
+子プロセスで処理する。
+
+Each `echo` argument adds at most one separator or final newline.
+Allow one byte for no arguments. For a finite bound, limit the length
+of the `printf` format itself before scanning it. Review found that
+scanning large formats twice slowed writes through duplicated descriptors.
+The [capacity probe](benchmarks.md#pipeline-prefill-1230) on here strings
+did not consistently improve the existing nonblocking path.
+
+`echo` の区切りと末尾の改行は引数ごとに最大1バイト、引数なしなら
+1バイトを見込む。FD 複製での長い書式の二重走査は遅くなるので、
+`printf` の書式自体も走査前に長さを制限する。ヒアストリング用の
+容量照会は安定して速くならず見送った。
+
+## 2026-12-30 · Count printf format passes / printf の書式を適用する回数
+
+[GNU Bash's printf loop](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/builtins/printf.def#L300-L311)
+repeats the format while arguments remain. Tonari's
+`session::printf::render` treats a missing `%s` as an empty string.
+A format with 64 `%s` fields and 64 one-byte values emits 64 bytes.
+The earlier upper bound was 8,256 and forced a child for this pipe.
+
+Count `%s` fields during `PlainOutput::new` validation. Charge all
+literals for a partial final pass, or just one pass without fields.
+Each value contributes its bytes once if there are any fields.
+Count `%%` and `\n` as one byte each. Keep other escapes at their
+spelled length. In particular `\%s` emits a backslash and still
+consumes a value. Only narrow the bound on validated formats.
+A bad estimate could block the writer before the reader starts.
+See `test_pipeline_printf_repeated_formats` for pipe and fd 3 checks
+and the [timings](benchmarks.md#pipeline-format-1230).
+
+GNU Bash と同じく、書式を引数が残る間だけ繰り返し、不足する `%s` は
+空文字列で埋める。64 個の `%s` に 1 B ずつ渡すと出力は 64 B だが、
+以前は 8,256 B と見積もって子プロセスを起動していた。
+検証時に `%s` の個数を数え、最後の端数でもリテラル分は全て加える。
+変換がなければ書式は 1 回だけ。 `%%` と `\n` は各 1 B、それ以外の
+エスケープは元の長さで見積もる。`\%s` はバックスラッシュに続く
+変換を消費する。過小評価は読み手の起動前に書き込みを止める恐れが
+あるため、検証済みの書式に限り、パイプと FD 3 の両方で確認した。
+
 ## 2026-12-30 · Resume short command substitutions / 短いコマンド置換の続き
 
 The [multiline substitution control](benchmarks.md#pr150-pipe-control)

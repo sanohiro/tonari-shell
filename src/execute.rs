@@ -684,14 +684,14 @@ fn start(
         && launch.group.is_none()
         && !session.traps.observes_commands()
         && (cmd.redirects.is_empty() || merged_pipe.is_some())
-        && let Some(plain) = PlainOutput::new(builtin, cmd, 512)
+        && let Some(plain) = PlainOutput::new(builtin, cmd, libc::PIPE_BUF)
     {
-        // POSIX guarantees room for at least 512 bytes in this new, empty
-        // pipe. We still own its reader, so this write can finish before
+        // A fresh pipe can take PIPE_BUF bytes even under pipe quota
+        // pressure. We still own its reader, so this write can finish before
         // starting the consumer. Managed jobs and trapped children need a PID.
         use std::io::Write;
         let (bytes, status) = plain.render(session);
-        debug_assert!(bytes.len() <= 512);
+        debug_assert!(bytes.len() <= libc::PIPE_BUF);
         let result = std::fs::File::from(output.unwrap()).write_all(&bytes);
         return Ok(Stage::Status(output_status(&cmd.words[0], result, status)));
     }

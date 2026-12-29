@@ -850,9 +850,12 @@ impl<'a> PlainOutput<'a> {
         let words = cmd.words.get(1..)?;
         match builtin {
             Builtin::Echo => {
+                // Separators plus the newline cost one byte per argument.
+                // Options and decoded escapes can only reduce this bound.
                 let bound = words
                     .iter()
-                    .try_fold(1usize, |n, s| n.checked_add(s.len() + 1))?;
+                    .try_fold(0usize, |n, s| n.checked_add(s.len() + 1))?
+                    .max(1);
                 (bound <= limit).then_some(Self::Echo(words))
             }
             Builtin::Printf => {
@@ -861,17 +864,25 @@ impl<'a> PlainOutput<'a> {
                 if !options_end && format.starts_with('-') && format != "-" {
                     return None;
                 }
-                let bound = format
-                    .len()
-                    .saturating_mul(values.len().max(1))
-                    .saturating_add(values.iter().map(String::len).sum::<usize>());
-                if bound > limit {
+                // Bound validation work too. A long format may render fewer
+                // bytes, but scanning it twice can cost more than the shortcut.
+                if format.len() > limit {
                     return None;
                 }
+                let mut slots = 0;
+                let mut literals = format.len();
                 let mut rest = format.as_bytes();
                 while let Some(i) = memchr::memchr2(b'%', b'\\', rest) {
                     rest = match &rest[i..] {
-                        [b'%', b'%' | b's', tail @ ..] => tail,
+                        [b'%', b's', tail @ ..] => {
+                            slots += 1;
+                            literals -= 2;
+                            tail
+                        }
+                        [b'%', b'%', tail @ ..] | [b'\\', b'n', tail @ ..] => {
+                            literals -= 1;
+                            tail
+                        }
                         // An unknown printf escape preserves the backslash. The
                         // following percent still starts a real conversion.
                         [b'\\', b'%', ..] => &rest[i + 1..],
@@ -884,6 +895,22 @@ impl<'a> PlainOutput<'a> {
                         [b'\\'] => break,
                         _ => return None,
                     };
+                }
+                // Each %s consumes at most one value. A partial last pass
+                // still emits all literals, and a format without slots runs
+                // just once. Other escapes never grow beyond their spelling.
+                if limit != usize::MAX {
+                    let bound = if slots == 0 {
+                        literals
+                    } else {
+                        let passes = values.len().div_ceil(slots).max(1);
+                        literals
+                            .saturating_mul(passes)
+                            .saturating_add(values.iter().map(String::len).sum::<usize>())
+                    };
+                    if bound > limit {
+                        return None;
+                    }
                 }
                 Some(Self::Printf(words))
             }
