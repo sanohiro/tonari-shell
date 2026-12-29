@@ -1,5 +1,67 @@
 # Startup and execution / 起動と実行性能
 
+<a id="short-ifs-1230"></a>
+## 2026-12-30 · Short records and long IFS / 短い入力と長い IFS
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8, GNU Bash 5.3.20.
+`cargo build --locked --release` with rustc 1.96.0, file / .text bytes
+`8e7ef35` 4,064,448 / 3,473,137, first tree `245aaa6a`
+4,064,512 / 3,473,201, final tree `b18d99ec` 4,064,704 / 3,473,457.
+For each length, split a run of `x` or distinct letters and digits
+800 times. Compare 1,600 misses on `山` with `東` repeated in `IFS`,
+and 200 splits with ten distinct characters sharing its final byte.
+Interleaved medians in ms. Each case checks the final fields.
+
+```sh
+taskset -c 22 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case mixed-ifs-tiny-repeat-1 --case mixed-ifs-tiny-repeat-8 --case mixed-ifs-tiny-repeat-16 \
+  --case mixed-ifs-tiny-repeat-31 --case mixed-ifs-tiny-repeat-32 --case mixed-ifs-tiny-distinct-1 \
+  --case mixed-ifs-tiny-distinct-8 --case mixed-ifs-tiny-distinct-16 --case mixed-ifs-tiny-distinct-31 \
+  --case mixed-ifs-tiny-distinct-32 --case mixed-ifs-long-ascii --case mixed-ifs-ascii \
+  --case mixed-ifs-shared --case mixed-ifs-long --case mixed-ifs-early \
+  --case mixed-ifs-short --case mixed-ifs-tiny-shared-1024 --case mixed-ifs-tiny-shared-2048 \
+  --case mixed-ifs-tiny-shared-4096 --case mixed-ifs-tiny-shared-many --case mixed-ifs-unicode-keys-4096 \
+  --case mixed-ifs-same-width --case mixed-ifs-last-byte --case mixed-ifs-alternating-4096
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-tiny-repeat-1` | 1.579 / 1.205 (1.806) / 8.535 | 2.588 / 1.968 / 9.591 |
+| `mixed-ifs-tiny-repeat-8` | 5.246 / 1.224 (1.629) / 8.519 | 6.515 / 2.168 / 9.894 |
+| `mixed-ifs-tiny-repeat-16` | 9.192 / 1.158 (1.614) / 8.630 | 10.837 / 2.335 / 10.567 |
+| `mixed-ifs-tiny-repeat-31` | 17.679 / 1.234 (1.714) / 10.268 | 18.525 / 2.376 / 11.531 |
+| `mixed-ifs-tiny-repeat-32` | 1.530 / 1.310 (1.782) / 11.044 | 2.687 / 2.535 / 13.584 |
+| `mixed-ifs-tiny-distinct-1` | 1.387 / 1.163 (1.637) / 5.707 | 2.527 / 2.402 / 7.389 |
+| `mixed-ifs-tiny-distinct-8` | 4.252 / 1.900 (3.135) / 5.860 | 5.946 / 3.652 / 10.074 |
+| `mixed-ifs-tiny-distinct-16` | 6.797 / 2.950 (4.161) / 6.755 | 8.060 / 4.118 / 8.642 |
+| `mixed-ifs-tiny-distinct-31` | 12.462 / 4.057 (6.169) / 7.346 | 13.880 / 5.219 / 9.019 |
+| `mixed-ifs-tiny-distinct-32` | 4.925 / 4.847 (6.229) / 8.751 | 6.959 / 5.894 / 10.182 |
+| `mixed-ifs-long-ascii` | 4.115 / 3.531 (6.015) / 8.218 | 5.714 / 6.528 / 13.924 |
+| `mixed-ifs-ascii` | 3.118 / 3.286 (6.634) / 18.703 | 5.442 / 6.719 / 23.398 |
+| `mixed-ifs-shared` | 3.428 / 3.952 (7.230) / 74.419 | 4.768 / 5.462 / 75.964 |
+| `mixed-ifs-long` | 0.859 / 0.948 (1.651) / 6.457 | 2.101 / 2.119 / 9.381 |
+| `mixed-ifs-early` | 1.387 / 1.467 (2.615) / 569.207 | 2.577 / 2.354 / 603.843 |
+| `mixed-ifs-short` | 1.802 / 1.776 (3.425) / 494.322 | 3.364 / 3.117 / 575.164 |
+| `mixed-ifs-tiny-shared-1024` | 1.522 / 1.719 (2.287) / 16.872 | 2.662 / 2.466 / 18.333 |
+| `mixed-ifs-tiny-shared-2048` | 1.653 / 1.659 (2.207) / 29.270 | 3.042 / 3.085 / 32.509 |
+| `mixed-ifs-tiny-shared-4096` | 1.969 / 1.999 (2.144) / 54.013 | 4.298 / 3.463 / 61.718 |
+| `mixed-ifs-tiny-shared-many` | 1.412 / 1.297 (1.532) / 7.956 | 2.340 / 2.116 / 9.312 |
+| `mixed-ifs-unicode-keys-4096` | 0.757 / 0.801 (1.129) / 14.407 | 1.821 / 1.718 / 15.045 |
+| `mixed-ifs-same-width` | 1.382 / 1.414 (1.513) / 13.115 | 2.424 / 2.398 / 15.328 |
+| `mixed-ifs-last-byte` | 1.451 / 1.564 (2.593) / 14.471 | 2.514 / 2.716 / 20.783 |
+| `mixed-ifs-alternating-4096` | 0.709 / 0.682 (0.951) / 7.566 | 1.655 / 1.643 / 8.983 |
+
+Independent review found that simply moving the long-IFS branch ahead
+of the short text case raised the 4,096-character shared-byte cost
+from 2.93 to 32.85 ms. In a separate run, the first trial → final tree
+gave 36.16 → 4.06 ms, array `read` 54.23 → 16.02 ms and named `read`
+53.41 → 14.56 ms. The revised path passed 846 differential records.
+
+同じ文字と異なる文字の両方で、31 バイトから 32 バイトに増やすと速くなる
+逆転を解消した。単純に分岐を移動した初版は末尾バイトを共有する文字で悪化。
+文字全体で照合できる場合を分けると、通常の分割と 2 種類の `read` で解消。
+独立レビューの比較 846 件が通過した。
+
 <a id="arg-far-1230"></a>
 ## 2026-12-30 · Distant positional slices / 位置引数の末尾付近の切り出し
 

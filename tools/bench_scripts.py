@@ -489,6 +489,16 @@ echo "$i"
     "mixed-ifs-final-collision": eval_loop('set -- $v', 'echo "$# ${#1}"', "1 132",
         "set -f; IFS='" + "う" * 200 + "\U0010fffd'; v='" +
         ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456" * 4)[:-1] + "p'", 5000),
+    **{f"mixed-ifs-tiny-{label}-{n}": eval_loop(
+        'set -- $v', 'echo "$# ${#1}"', f"1 {n}",
+        f"set -f; IFS='{chars}'; v='{text[:n]}'", 800)
+       for label, chars, text in [("repeat", "う" * 4096 + "月", "x" * 32),
+                                  ("distinct", ":" * 8192 + "月", "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345")]
+       for n in (1, 8, 16, 31, 32)},
+    **{f"mixed-ifs-tiny-shared-{n}": eval_loop('set -- $v', 'echo "$#:$1"', "1:山",
+        f"set -f; IFS='{'東' * n}'; v=山", 1600) for n in (1024, 2048, 4096)},
+    "mixed-ifs-tiny-shared-many": eval_loop('set -- $v', 'echo "$#:$1"', "1:山岱峱崱嵱嶱己帱幱庱",
+        "set -f; IFS='" + "東" * 4096 + "'; v=山岱峱崱嵱嶱己帱幱庱", 200),
     "mixed-ifs-short": eval_loop('set -- $v', 'echo "$# ${#1}"', "12 0",
         "IFS='月" + "雪" * 4096 + "'; v='" + "月" * 12 + "'", 1600),
     "mixed-ifs-early": eval_loop('set -- $v', 'echo "$# ${#1}"', "22 0",

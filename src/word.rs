@@ -1826,14 +1826,14 @@ pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &st
                 break;
             }
         }
+    } else if ifs.len() > 64 && !ifs.is_ascii() {
+        long_separators(text, ifs, visit);
     } else if text.len() < 32 && !ifs.is_ascii() {
         for (i, sep) in text.match_indices(|c| ifs.contains(c)) {
             if !visit(i, sep) {
                 break;
             }
         }
-    } else if ifs.len() > 64 && !ifs.is_ascii() {
-        long_separators(text, ifs, visit);
     } else {
         // The last byte identifies ASCII separators exactly. For UTF-8,
         // filter on the preceding byte too before decoding the scalar.
@@ -1906,15 +1906,23 @@ fn long_separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> 
                 .get(c as usize / 64)
                 .is_some_and(|word| word & (1u64 << (c as u32 % 64)) != 0);
         }
-        let at = if c.is_ascii() {
-            memchr::memchr(c as u8, ifs.as_bytes())
+        let mut scanned = 0;
+        let found = if !c.is_ascii() && (text.len() < 128 || slot.is_none()) {
+            // These probes cannot use the scan budget. Searching the
+            // whole scalar avoids checking every shared UTF-8 final byte.
+            ifs.contains(c)
         } else {
-            ifs.find(c)
+            let at = if c.is_ascii() {
+                memchr::memchr(c as u8, ifs.as_bytes())
+            } else {
+                ifs.find(c)
+            };
+            scanned = at.map_or(ifs.len(), |i| i + c.len_utf8());
+            at.is_some()
         };
-        let found = at.is_some();
         if let Some(old) = slot.replace((c, found)) {
             // Each slot has one free first touch. Only charge evictions.
-            budget = budget.saturating_sub(at.map_or(ifs.len(), |i| i + c.len_utf8()));
+            budget = budget.saturating_sub(scanned);
             displaced = Some(old);
         }
         found

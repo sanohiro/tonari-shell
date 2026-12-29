@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Short records and long IFS / 短い入力と長い IFS
+
+For a non-ASCII `IFS` over 64 bytes, use the repeated lookup cache
+even when the subject has fewer than 32 bytes. Checking each character
+separately was more expensive than using the cache on a longer input.
+Use `memchr` for ASCII. For other scalars use `contains` when no search
+distance is needed. Rust's [char searcher](https://github.com/rust-lang/rust/blob/1.96.0/library/core/src/str/pattern.rs#L432-L464)
+tries each copy of the final UTF-8 byte. [Containment](https://github.com/rust-lang/rust/blob/1.96.0/library/core/src/str/pattern.rs#L583-L590)
+can search the complete encoding. With `東` and `山`, both ending
+in `0xb1`, this distinction determined whether the change was viable.
+Check `tests/shell.py -k long_ifs_short` with Bash 5.3.20 and the
+[31/32-byte boundary](benchmarks.md#short-ifs-1230).
+
+64 バイトを超える非 ASCII の IFS は、入力が 32 バイト未満でも検索結果を
+使い回す。ASCII は `memchr`、それ以外で検索距離が不要な場合は `contains`
+を使う。`東` と `山` は末尾が同じ `0xb1` なので、末尾の一致箇所を順に
+調べると大幅に遅くなる。通常の分割、`read` の配列と名前付き変数で検証した。
+
 ## 2026-12-30 · Distant positional slices / 位置引数の末尾付近の切り出し
 
 [Ruby rb_str_subpos](https://github.com/ruby/ruby/blob/v3_4_0/string.c#L2885-L2923)
