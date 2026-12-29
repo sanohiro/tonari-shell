@@ -389,6 +389,14 @@ echo "$i"
         "d=; s='" + "東京-🚀-" * 512 + "'", 40),
     "literal-byte-array": eval_loop('d=("${a[@]//-/_}")', 'echo "${d[*]}"',
         " ".join(f"host_{i}_name" for i in range(128)), "a=(host-{0..127}-name)", 200),
+    **{f"literal-unicode-fields-{name}-{n}": eval_loop('d=("${a[@]//$p/X}")',
+        'echo "${#d[@]}/${d[0]}/${d[-1]}"', f"{n}/x0/x{n-1}",
+        f"shopt -s nocasematch; a=(x{{0..{n-1}}}); p='{pattern}'", 2)
+       for n in (1024, 2048, 4096)
+       for name, pattern in [("escape", "\\" + "a" * n), ("plain", "a" * n), ("short", "a")]},
+    "literal-unicode-fields-hit": eval_loop('d=("${a[@]//$p/<&>}")',
+        'echo "${#d[@]}/${d[0]}/${d[-1]}"', "1024/<A*>0/<A*>1023",
+        r"shopt -s nocasematch patsub_replacement; a=('A*'{0..1023}); p='a\*'", 10),
     "literal-dense": eval_loop('d=${s//ab/X}', 'echo "${#d}/${d: -3}"', "4096/XXX",
         "s=ab; for ((j=0;j<12;j++)); do s+=$s; done; d=", 30),
     "literal-spaced": eval_loop('d=${s//ab/X}', 'echo "${#d}/${d: -4}"', "8192/X_X_",
@@ -426,6 +434,8 @@ echo "$i"
            ("needle", "printf -v p '%04096d' 0; r=X", "item", 4),
            ("template", "p=none; printf -v r '%04096d' 0", "item", 4),
        ]},
+    "literal-unicode-fields-empty": eval_loop('d=("${@//$p/X}")', 'echo "${#d[@]}"', "0",
+        r"shopt -s nocasematch; set --; printf -v p '%04096d' 0; p='\'$p", 2000),
     "literal-unicode-array": eval_loop('d=("${a[@]//$p/X}")', 'echo "${#d[@]}/${d[0]}"',
         "64/雪雪雪雪雪", "shopt -s nocasematch; p=雪; for ((j=0;j<10;j++)); do p+=$p; done; "
         "a=(); for ((j=0;j<64;j++)); do a+=(雪雪雪雪雪); done", 10),

@@ -504,6 +504,17 @@ impl Modification {
                     Some(values) => values,
                     None => Values::read(name, env)?,
                 };
+                // The operands have been resolved. An empty field list
+                // never invokes a replacement mapper.
+                if let Values::Elements(ref elements, at) = values
+                    && elements.is_empty()
+                {
+                    return Ok(Part::Elements {
+                        values: Vec::new(),
+                        at,
+                        quoted,
+                    });
+                }
                 if literal
                     && matches!(values, Values::Elements(..))
                     && !crate::pattern::trailing_escape(&pattern)
@@ -519,15 +530,15 @@ impl Modification {
                         ),
                     ));
                 }
-                Ok(values.map(quoted, |v| {
-                    super::replace::substitute(
-                        v,
+                Ok(values.map(
+                    quoted,
+                    super::replace::substitution_mapper(
                         &compiled,
                         &replacement,
                         *mode,
                         env.session.shopt.patsub_replacement,
-                    )
-                }))
+                    ),
+                ))
             }
             Self::Case {
                 direction,

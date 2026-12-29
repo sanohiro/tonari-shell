@@ -1,5 +1,54 @@
 # Startup and execution / 起動と実行性能
 
+<a id="fold-array-1230"></a>
+## 2026-12-30 · Folded array literals / 大文字小文字を無視する配列置換
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, C.UTF-8 for Unicode cases.
+`cargo build --locked --release` with rustc 1.96.0. Isolated file / .text
+bytes on `102a081` 4,064,704 / 3,473,457, first tree `e0a6680b`
+4,065,752 / 3,474,545, revised tree `da5f3981` 4,065,880 / 3,474,673.
+Run two full substitutions over distinct fields `x0` through `x(N-1)`,
+using N copies of `a` with one leading backslash. Vary the pattern,
+exercise `&` on hits and compare the empty list for 2,000 iterations.
+Interleaved ms.
+
+```sh
+taskset -c 14 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case literal-unicode-fields-empty --case literal-unicode-fields-escape-1024 --case literal-unicode-fields-escape-2048 \
+  --case literal-unicode-fields-escape-4096 --case literal-unicode-fields-plain-4096 --case literal-unicode-fields-short-4096 \
+  --case literal-unicode-fields-hit --case literal-unicode-array --case literal-array-template \
+  --case literal-array-hit --case literal-unicode-short --case literal-folded-absent \
+  --case literal-folded-first
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `literal-unicode-fields-empty` | 18.107 / 16.510 (19.081) / 9.464 | 12.210 / 12.324 / 7.204 |
+| `literal-unicode-fields-escape-1024` | 3.884 / 1.122 (1.889) / 5.176 | 5.834 / 3.415 / 9.361 |
+| `literal-unicode-fields-escape-2048` | 10.515 / 1.462 (2.021) / 11.876 | 12.072 / 2.406 / 14.133 |
+| `literal-unicode-fields-escape-4096` | 38.448 / 2.941 (3.227) / 42.421 | 49.373 / 3.593 / 50.006 |
+| `literal-unicode-fields-plain-4096` | 6.568 / 2.320 (3.342) / 40.628 | 4.976 / 3.047 / 43.613 |
+| `literal-unicode-fields-short-4096` | 2.164 / 3.092 (3.645) / 13.411 | 3.951 / 3.354 / 11.638 |
+| `literal-unicode-fields-hit` | 2.504 / 2.333 (2.506) / 10.410 | 3.050 / 2.936 / 11.185 |
+| `literal-unicode-array` | 0.867 / 0.754 (0.848) / 5.976 | 2.035 / 1.784 / 7.815 |
+| `literal-array-template` | 1.132 / 1.089 (1.159) / 3.986 | 1.965 / 1.869 / 5.185 |
+| `literal-array-hit` | 8.238 / 8.475 (9.489) / 50.070 | 9.475 / 9.707 / 50.242 |
+| `literal-unicode-short` | 1.337 / 1.245 (1.591) / 1422.869 | 2.755 / 2.587 / 1529.493 |
+| `literal-folded-absent` | 1.374 / 1.280 (1.467) / 39.794 | 2.481 / 2.200 / 40.875 |
+| `literal-folded-first` | 3.071 / 2.831 (3.289) / 24.061 | 2.452 / 2.561 / 22.232 |
+
+Review caught eager preparation even with zero elements. On 11 interleaved
+runs, old / first / revised / Bash medians were 12.84 / 21.44 / 12.05 /
+6.81 ms for empty `"$@"` and 12.42 / 24.54 / 12.68 / 8.04 ms for an empty
+array under `set -u`. Both still missed the target. The fixed short pattern
+at N=4,096 gave 1.982 → 1.896 ms on the first trial, with mixed results
+under load on the revised trial.
+
+異なる N 要素と先頭にエスケープを置いた N 文字を使って 2 回置換する。
+初版は空の位置引数や配列でも準備していたため、レビュー後に省いた。
+空の場合の悪化は解消したが、Bash 比の目標には未達。短い固定パターンの
+差は負荷によって変動した。
+
 <a id="byte-map-1230"></a>
 ## 2026-12-30 · Global ASCII replacement / ASCII 文字の一括置換
 

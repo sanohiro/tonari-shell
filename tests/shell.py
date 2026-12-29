@@ -9440,6 +9440,26 @@ a=("$@"); printf '<%s>' "${a[@]//-/_}" "${@//-/_}"
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, "".join(f"<{s}>" for s in expected).encode(), b""))
 
+    def test_folded_literal_mapper_preserves_array_matches(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""shopt -s nocasematch
+set --; a=(); p='a\*'
+d=("${@//$p/X}" "${a[@]//$p/X}"); echo "${#d[@]}"
+""", 0, b"0\n", minimum=(5, 2))
+        self.compare(r"""shopt -s nocasematch patsub_replacement
+a=("" "A*" "a*bA*" "雪A*🍙" "miss"); p='a\*'; r='<&>'
+printf '[%s]' "${a[@]//$p/$r}"
+printf '[%s]' "${a[@]/$p/$r}"
+set -- "${a[@]}"; printf '[%s]' "${@/#$p/$r}" "${@/%$p/$r}"
+p='雪'; printf '[%s]' "${a[@]//$p/X}"
+p='a\*'; r='&'; printf '[%s]' "${a[@]//$p/$r}"
+""", 0, ("[][<A*>][<a*>b<A*>][雪<A*>🍙][miss]"
+         "[][<A*>][<a*>bA*][雪<A*>🍙][miss]"
+         "[][<A*>][<a*>bA*][雪A*🍙][miss]"
+         "[][<A*>][a*b<A*>][雪A*🍙][miss]"
+         "[][A*][a*bA*][XA*🍙][miss]"
+         "[][A*][a*bA*][雪A*🍙][miss]").encode(), minimum=(5, 2))
+
     def test_literal_replacement_with_adjacent_and_separated_matches(self):
         needle = "雪猫"
         subjects = ["", "absent", needle, needle * 15, (needle * 17 + "x") * 2,

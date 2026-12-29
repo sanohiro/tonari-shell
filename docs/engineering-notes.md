@@ -1,5 +1,35 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Case-insensitive array substitution / 大文字小文字を無視する配列置換
+
+[The memchr Finder](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/mod.rs#L411-L469)
+retains the prepared pattern. In Tonari the case-sensitive literal mapper
+already did this. With `nocasematch`, `substitute_inner` still removed
+escapes from the same pattern for each array element. An N-byte escaped
+pattern and N short fields caused N allocations and quadratic copying,
+even on misses. Prepare the literal, ASCII flag and replacement options
+once in `substitution_mapper`. A matched `&` still uses the spelling
+in each subject. Skip preparation on an empty list. Check
+`tests/shell.py -k folded_literal_mapper` with Bash 5.3.20 and
+[the size sweep](benchmarks.md#fold-array-1230).
+
+`nocasematch` でエスケープを含む N バイトのパターンを短い N 要素に適用すると、
+全て不一致でも要素ごとにエスケープを外し、コピー量が N の二乗で増えていた。
+パターンと置換書式を展開ごとに一度準備し、`&` は一致した元の文字を使う。
+空の要素列では置換の準備を省く。配列、位置引数、接頭・接尾の指定で照合した。
+
+Separate observations on Linux x86-64 with GNU Bash 5.3.20 and
+`/tmp/tonari-perf2.DSnkv8DT/short2` (`102a081`, `5.2.0(1)-tonari`).
+For `set --` and `x=0`, `d=("${@//$((x+=1))/$((x+=2))}")` leaves
+`x=3` instead of Bash's `0`. For `a=(aaa ab)`, `"${a[@]//a/$((a[0]=3))}"`
+gives `333` and `3b` versus `3` and `3b` in Bash. For `v=abcabc` and
+`pat='#a'`, `"${v/$pat/Z}"` gives `abcabc` versus `Zbcabc`. These
+differences reproduce before this optimization. Cause unconfirmed.
+
+別件。空の位置引数での算術式の副作用、置換中に配列を変更したときに
+使われる値、変数経由で指定した先頭の `#` の扱いは変更前から GNU Bash と
+異なる。上記の入力で再現。原因未確認。今回の最適化では扱いを変えていない。
+
 ## 2026-12-30 · One-byte substitutions / 1 バイトの一括置換
 
 Reading [Rust str::replace](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/str.rs#L703-L712)
