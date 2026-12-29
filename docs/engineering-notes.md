@@ -1,5 +1,17 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Finding fast implementations / 高速な実装の探し方
+
+The [OSS reading list](performance-references.md) groups sources by operation.
+Even within one project, results vary. Filtering by [required extension](benchmarks.md#required-glob-extension)
+helped selective globs, while [skipping a Ctrl-R recheck](benchmarks.md#ripgrep-16-trials)
+gave no repeatable gain. Both ideas came from ripgrep.
+
+[OSS 参考実装一覧](performance-references.md)を処理別に整理した。以前 ripgrep を参考にした時も、
+[必須拡張子での絞り込み](benchmarks.md#required-glob-extension)は一致率の低い glob に効いたが、
+[Ctrl-R の再照合省略](benchmarks.md#ripgrep-16-trials)では短縮が再現しなかった。
+効果は対象の操作ごとにリンク先の試験で確認できる。
+
 ## 2026-12-28 · Sampling QA proposals / QA の提案を生成する設定
 
 In OpenCode 2.6.7, naming the standard Qwen4 model for a QA batch
