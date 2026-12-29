@@ -2559,6 +2559,27 @@ unset 'a[800]' 'a[-1]'; a+=('four'); a[0]=zero; unset 'a[1]'; a+=(end)
 printf '<%s>' "${!a[@]}"; echo; printf '<%s>' "${a[@]}"; echo""",
                      0, b"<0><2><3>\n<zero><four><end>\n", minimum=4)
 
+    def test_positional_counts_follow_offsets_replacements_and_frames(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        (self.cwd / "counts").write_text('echo "source ${#1}"; shift; echo "shift ${#1}"\n')
+        self.compare(r"""set -- aaaa 🌊 éé
+f() { echo "fn ${#1}"; shift; echo "shift ${#1}"; }
+for v; do
+    echo "$v ${#1} ${#1}"
+    shift
+done
+for v in 1 2; do
+    set -- aaaa éé; n=${#1}; set -- 🌊 éé; m=${#1}; echo "$n $m"
+done
+echo "before ${#1}"
+f éé aaaa
+. ./counts aaaa éé
+echo "after ${#1}"
+shift 3 2>/dev/null || echo "failed ${#1}"
+shift; echo "last ${#1}"
+""", 0, ("aaaa 4 4\n🌊 1 1\néé 2 2\n4 1\n4 1\nbefore 1\nfn 2\nshift 4\n"
+         "source 4\nshift 2\nafter 1\nfailed 1\nlast 2\n").encode())
+
     def test_loop_positional_snapshot_survives_replacement_and_shift(self):
         self.compare(r"""set -- 'a b' '' z
 for p; do

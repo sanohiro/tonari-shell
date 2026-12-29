@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 use std::vec::IntoIter;
 
@@ -22,6 +23,9 @@ pub(crate) struct Arguments {
     // Size when installed or compacted. Consuming a single leading operand
     // must stay O(1), even when the original count is near a power of two.
     original: usize,
+    // Last physical index and character count plus one. Pinned traversals
+    // can refer to different offsets in the same immutable argument list.
+    char_count: Cell<(u32, u32)>,
 }
 
 impl Arguments {
@@ -29,10 +33,12 @@ impl Arguments {
         Self {
             original: values.len(),
             values,
+            char_count: Cell::default(),
         }
     }
 
     fn shift(&mut self, count: usize) {
+        self.char_count.set((0, 0));
         self.values.nth(count - 1);
         if self.original > 2048 && self.values.len() < self.original / 4 {
             let rest: Vec<_> = std::mem::take(&mut self.values).collect();
@@ -55,6 +61,23 @@ impl Positional {
 
     pub(crate) fn len(&self) -> usize {
         self.as_slice().len()
+    }
+
+    pub(crate) fn char_count(&self, index: usize) -> Option<usize> {
+        let (args, index) = match self {
+            Self::Owned(args) => (args, index),
+            Self::Shared(args, offset) => (args.as_ref(), offset.checked_add(index)?),
+        };
+        let (cached, count) = args.char_count.get();
+        if count != 0 && cached as usize == index {
+            return Some((count - 1) as usize);
+        }
+        let value = args.values.as_slice().get(index)?;
+        let n = crate::word::character_count(value);
+        if let (Ok(key), Ok(count)) = (u32::try_from(index), u32::try_from(n + 1)) {
+            args.char_count.set((key, count));
+        }
+        Some(n)
     }
 
     pub(crate) fn snapshot(&mut self) -> Self {
@@ -103,6 +126,7 @@ impl Positional {
             Self::Shared(args, _) => Rc::get_mut(args),
         };
         if let Some(args) = args {
+            args.char_count.set((0, 0));
             let overlap = args.values.len().min(values.len());
             for (slot, value) in args.values.as_mut_slice().iter_mut().zip(values) {
                 super::copy_text(slot, value);

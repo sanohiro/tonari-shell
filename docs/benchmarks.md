@@ -1,5 +1,50 @@
 # Startup and execution / 起動と実行性能
 
+<a id="argv-count-1230"></a>
+## 2026-12-30 · Positional character counts / 位置引数の文字数
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, C.UTF-8 for slice cases.
+GNU rustc 1.96.0 `cargo build --locked --release`, file / .text bytes
+`7fc40ef` 4,060,896 / 3,470,065 to tree `bceb434d` 4,061,216 / 3,470,385.
+512 assignments of `${#1}` for each size of emoji input. The change
+control alternates two literal arguments with the same byte length and
+different character counts for 5,000 iterations. Interleaved ms.
+
+```sh
+taskset -c 4,6,8,10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 13 --timing both --case scalar-slice-count-4096 --case scalar-slice-count-8192 --case scalar-slice-count-16384 \
+  --case scalar-slice-count-change --case scalar-slice-arg-length --case bindings-0-locals \
+  --case functions-0-call --case runtime-ifs --case scalar-slice-arg-count-short \
+  --case scalar-slice-arg-count-utf8 --case scalar-slice-arg-short --case scalar-slice-arg-utf8
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `scalar-slice-count-4096` | 1.784 / 1.116 (2.600) / 56.680 | 3.784 / 2.950 / 58.030 |
+| `scalar-slice-count-8192` | 2.691 / 1.105 (3.089) / 108.896 | 5.053 / 4.008 / 114.005 |
+| `scalar-slice-count-16384` | 3.845 / 1.387 (2.377) / 196.918 | 6.404 / 3.189 / 199.539 |
+| `scalar-slice-count-change` | 4.276 / 4.498 (8.593) / 39.331 | 6.833 / 6.954 / 45.388 |
+| `scalar-slice-arg-length` | 2.301 / 1.601 (2.700) / 29.667 | 4.219 / 3.471 / 36.861 |
+| `bindings-0-locals` | 7.331 / 7.315 (8.597) / 13.331 | 9.171 / 9.429 / 16.745 |
+| `functions-0-call` | 10.350 / 10.214 (15.212) / 43.295 | 10.739 / 11.733 / 40.157 |
+| `runtime-ifs` | 7.716 / 8.278 (14.064) / 18.978 | 10.057 / 10.683 / 22.184 |
+| `scalar-slice-arg-count-short` | 7.602 / 7.482 (10.161) / 68.918 | 10.629 / 9.907 / 80.821 |
+| `scalar-slice-arg-count-utf8` | 3.091 / 2.604 (3.135) / 57.289 | 4.192 / 3.343 / 61.902 |
+| `scalar-slice-arg-short` | 8.456 / 10.170 (12.399) / 104.541 | 11.713 / 9.737 / 102.984 |
+| `scalar-slice-arg-utf8` | 2.891 / 3.325 (4.832) / 99.019 | 4.739 / 5.963 / 87.056 |
+
+Concurrent work raised variance. The same cases on CPU 22 with nine
+runs gave 8.751 → 6.655 ms on 16,384 characters, 7.574 → 7.609 changing
+arguments and 3.787 → 3.777 for ordinary splitting. On tree `eff37caa`
+before reordering the assignment probes, 11 runs gave 1.751 → 0.621,
+1.945 → 1.885 and 3.584 → 3.504 respectively. Short control differences
+varied by run. Keep the single count with no separate heap allocation.
+
+絵文字の長さを 512 回代入し、同じバイト数で文字数の異なる値への変更、
+関数呼び出し、通常の分割も照合した。他のビルドで計測のばらつきが増えた。
+短い対照例では一貫した差がなく、同じ長い引数の反復で改善を再現したため、
+追加のヒープ割り当てなしで 1 件覚える案を採用した。
+
 <a id="borrowed-slices-1230"></a>
 ## 2026-12-30 · Slice assignment / 部分文字列の代入
 

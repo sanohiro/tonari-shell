@@ -1,5 +1,44 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Counting positional arguments / 位置引数の文字数
+
+A variable remembered its UTF-8 character count while every `${#1}`
+scanned the full operand again. For 4,096 reads of a 64 KiB argument,
+`word::character_count` visited 262,144 blocks instead of 64.
+[OpenJDK String](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/java.base/share/classes/java/lang/String.java#L2260-L2279)
+and [CPython Unicode](https://github.com/python/cpython/blob/v3.13.0/Objects/unicodeobject.c#L10764-L10779)
+keep a derived value with the immutable data. For Tonari, remember
+one count with the owning `Arguments`. Shared traversals include the
+physical offset. Clear the count on consuming a prefix or replacing
+literals in place. An alternating pair still scans each time.
+
+変数では文字数を再利用できたが、位置引数では同じ値を毎回数えていた。
+64 KiB を 4,096 回読む例で 1 KiB の処理回数が 262,144 回から 64 回になる。
+引数列の所有者が 1 件だけ記憶し、共有中の位置にはオフセットを含める。
+先頭を消費したり同じ領域に別の値を上書きしたりするときは無効にする。
+2 つの引数を交互に数えると引き続き毎回走査する。
+
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k positional`
+and the [count benchmarks](benchmarks.md#argv-count-1230). Review of
+`eff37caa` checked 10 tests and 15 further cases, including failed
+shifts, interrupted loops, nested snapshots and compaction.
+The same change on the selected assignment layout passed the frame checks.
+
+上記の試験で同じバイト数で文字数が違う値、関数、ファイル読み込み、
+`shift` の失敗、共有状態の解放を確認した。独立レビューは 10 試験と
+追加 15 件で問題なし。
+
+### Separate observation / 別件
+
+On Linux x86-64 WSL2, `/tmp/tonari-perf2.DSnkv8DT/base` (`6a1bd74`,
+Tonari 1.0.2, `5.2.0(1)-tonari`) with
+`-c 'set -u; echo "${00}"' shell first` reproducibly reports an unbound
+parameter and exits 127. GNU Bash 5.2.37 and 5.3.20 print `shell` and exit
+zero. The difference predates this change. Cause unconfirmed.
+
+上記の `${00}` は変更前にも再現した別件。Bash は `$0` として扱うが、
+Tonari は未設定と報告した。原因は未確認。
+
 ## 2026-12-30 · Borrowing a slice subject / 部分文字列の元の値を借りる
 
 Like the guarded [Luau indexed lookup](https://github.com/luau-lang/luau/blob/658989e5a686c2983fc47bbf28c20a4733aef232/VM/src/lvmexecute.cpp#L765-L792),

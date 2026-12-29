@@ -330,6 +330,10 @@ echo "$i"
         "printf -v s '%065536d' 0; set -- 雪$s", 1000),
     "scalar-slice-arg-length": eval_loop('x=${#1}', 'echo "$x"', "65537",
         "printf -v s '%065536d' 0; set -- 雪$s", 500),
+    **{f"scalar-slice-count-{n}": eval_loop('n=${#1}', 'echo "$n"', str(n),
+        "n=; set -- " + "🌊" * n, 512) for n in (4096, 8192, 16384)},
+    "scalar-slice-count-change": eval_loop('set -- aaaa; n=${#1}; set -- 🌊; m=${#1}',
+        'echo "$n $m"', "4 1", "n=; m=", 5000),
     **{f"scalar-slice-{label}-{kind}": eval_loop(
         'x=${' + expr + '}', 'echo "$x"', str(len(text)) if expr.startswith("#") else text[2:5],
         f"s='{text}'; set -- \"$s\"; a=(\"$s\"); j=0; k=2; l=3; x=", count)

@@ -3157,17 +3157,21 @@ impl Session {
         None
     }
 
-    pub(crate) fn positional_value(&self, name: &str) -> Option<&str> {
+    fn positional_index(name: &str) -> Option<usize> {
         if !name.as_bytes().first()?.is_ascii_digit() {
             return None;
         }
-        let index = name.parse::<usize>().ok()?.checked_sub(1)?;
+        name.parse::<usize>().ok()?.checked_sub(1)
+    }
+
+    pub(crate) fn positional_value(&self, name: &str) -> Option<&str> {
+        let index = Self::positional_index(name)?;
         self.positional.as_slice().get(index).map(String::as_str)
     }
 
     pub(crate) fn stored_char_count(&self, name: &str, follow_refs: bool) -> Option<usize> {
-        if let Some(value) = self.positional_value(name) {
-            return Some(crate::word::character_count(value));
+        if let Some(index) = Self::positional_index(name) {
+            return self.positional.char_count(index);
         }
         let name = if follow_refs && self.is_nameref(name) {
             self.scalar_reference_target(name)?
