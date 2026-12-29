@@ -458,12 +458,18 @@ impl Modification {
                 replacement,
                 mode,
             } => {
-                // Dynamic operands may change the subject while expanding.
+                // Dynamic operands can change the subject. Lists always
+                // need their fields, even with a fixed pattern.
                 let snapshot = match element_subject {
                     Some(s) => Some(Values::Scalar(s)),
-                    None => (!(pattern.fixed_parts() && replacement.fixed_parts()))
-                        .then(|| Values::read(name, env))
-                        .transpose()?,
+                    None if !pattern.fixed_parts()
+                        || !replacement.fixed_parts()
+                        || matches!(name, "@" | "*")
+                        || array_elements_name(name).is_some() =>
+                    {
+                        Some(Values::read(name, env)?)
+                    }
+                    None => None,
                 };
                 let pattern = env.pattern(std::mem::take(pattern))?;
                 replacement.resolve(env)?;
@@ -475,6 +481,17 @@ impl Modification {
                 } else {
                     replacement.scalar(&lookup, positional)
                 };
+                // The operands have been resolved. An empty field list
+                // never invokes a replacement mapper.
+                if let Some(Values::Elements(ref elements, at)) = snapshot
+                    && elements.is_empty()
+                {
+                    return Ok(Part::Elements {
+                        values: Vec::new(),
+                        at,
+                        quoted,
+                    });
+                }
                 let _locale = crate::pattern::parameter_locale(env.session, &pattern);
                 let compiled = crate::pattern::ParameterPattern::new(
                     &pattern,
@@ -519,15 +536,15 @@ impl Modification {
                         ),
                     ));
                 }
-                Ok(values.map(quoted, |v| {
-                    super::replace::substitute(
-                        v,
+                Ok(values.map(
+                    quoted,
+                    super::replace::substitution_mapper(
                         &compiled,
                         &replacement,
                         *mode,
                         env.session.shopt.patsub_replacement,
-                    )
-                }))
+                    ),
+                ))
             }
             Self::Case {
                 direction,
@@ -692,8 +709,11 @@ impl Modification {
                     .or_else(|| env.session.positional_value(name))
                 {
                     let part = stored_slice(text, start, len, || {
-                        if env.shadows(name) || name.starts_with(|c: char| c.is_ascii_digit()) {
+                        if env.shadows(name) {
                             return None;
+                        }
+                        if name.starts_with(|c: char| c.is_ascii_digit()) {
+                            return env.session.positional_slice_count(name);
                         }
                         env.session
                             .stored_char_count(name, !env.has_pending_assignments())

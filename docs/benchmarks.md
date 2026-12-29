@@ -1,5 +1,1040 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pr150-ifs-review"></a>
+## 2026-12-30 · Long IFS review / 長い IFS の再検証
+
+Linux x86-64 WSL2, Ryzen 9 5950X, rustc 1.96.0,
+`cargo build --release --locked`, GNU Bash 5.3.20. The draft
+(`8a35c85`, `$old`) and revised PR (`$new`) use the same tools from the
+revised tree. Seven interleaved runs, milliseconds, medians and the
+revised p95. Mixed cases use C.UTF-8. The host was shared during these
+runs, so small changes within the spread are inconclusive.
+
+```sh
+taskset -c 14 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case mixed-ifs-final-budget --case mixed-ifs-early-triple-85 --case mixed-ifs-early-triple-170 \
+  --case mixed-ifs-early-triple-341 --case mixed-ifs-early-four --case mixed-ifs-miss-four \
+  --case mixed-ifs-evict-small-22 --case mixed-ifs-evict-4096 --case mixed-ifs-middle-four \
+  --case mixed-ifs-evict-late --case mixed-ifs-many-keys-4096 --case mixed-ifs-emoji-many \
+  --case mixed-ifs-alternating-4096 --case mixed-ifs-long --case runtime-ifs
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-final-budget` | 15.185 / 8.818 (9.683) / 31.974 | 16.722 / 10.283 / 41.456 |
+| `mixed-ifs-early-triple-85` | 9.972 / 6.518 (7.916) / 159.717 | 10.592 / 5.219 / 146.846 |
+| `mixed-ifs-early-triple-170` | 16.945 / 6.983 (12.371) / 313.576 | 21.011 / 8.371 / 304.431 |
+| `mixed-ifs-early-triple-341` | 34.478 / 14.113 (20.206) / 675.118 | 36.493 / 14.449 / 684.759 |
+| `mixed-ifs-early-four` | 35.260 / 20.904 (21.834) / 673.280 | 43.462 / 23.906 / 703.801 |
+| `mixed-ifs-miss-four` | 7.418 / 7.476 (12.614) / 46.855 | 8.829 / 9.136 / 54.804 |
+| `mixed-ifs-evict-small-22` | 8.841 / 8.578 (30.593) / 41.384 | 9.574 / 10.526 / 42.515 |
+| `mixed-ifs-evict-4096` | 1.873 / 0.585 (0.911) / 3.461 | 2.969 / 1.853 / 5.428 |
+| `mixed-ifs-middle-four` | 2.548 / 1.096 (1.702) / 4.389 | 3.587 / 2.148 / 5.779 |
+| `mixed-ifs-evict-late` | 2.269 / 0.857 (1.560) / 76.731 | 3.660 / 2.119 / 77.922 |
+| `mixed-ifs-many-keys-4096` | 1.043 / 0.896 (1.197) / 10.829 | 1.962 / 1.970 / 17.207 |
+| `mixed-ifs-emoji-many` | 4.099 / 1.181 (1.858) / 15.112 | 5.264 / 2.332 / 16.677 |
+| `mixed-ifs-alternating-4096` | 0.851 / 0.783 (0.949) / 8.332 | 1.774 / 1.648 / 9.665 |
+| `mixed-ifs-long` | 0.798 / 0.804 (0.830) / 5.653 | 2.603 / 2.282 / 11.240 |
+| `runtime-ifs` | 3.597 / 3.539 (3.808) / 9.916 | 6.598 / 6.600 / 15.790 |
+
+On CPU 6, use `--noprofile --norc -c` and the `mixed-ifs-final-budget`
+values, C.UTF-8. Run `for ((i=0;i<5000;i++)); do OP; done`. Check
+`echo "$#:${#1}"` for `set`, `echo "${#a[@]}:${#a[0]}"` for `read -a`
+(both `1:128`), and `echo "${#x}:${#y}"` for `read` (`128:0`).
+Rotate the four programs for ten launches and discard the first each.
+Whole-script medians in ms with the revised range.
+
+| Operation | Main 15e8240 | Draft | Revised (min–max) | Bash |
+|---|---:|---:|---:|---:|
+| `set -- $v` | 9.811 | 17.349 | 9.918 (9.581–30.052) | 34.574 |
+| `read -ra a <<< "$v"` | 42.271 | 52.418 | 40.722 (38.049–52.105) | 671.482 |
+| `read -r x y <<< "$v"` | 39.580 | 47.346 | 39.073 (37.614–57.058) | 644.960 |
+
+Keeping two displaced keys alone still left `mixed-ifs-early-four`
+at 46.062 ms versus main's 32.246 in the CPU 6 launch test
+(1,200 splits, nine measured launches). A 32-byte tail cutoff with
+the ranked finder kept for long records also missed it at 43.743 ms.
+Checking the prefix after hits gave 22.811 versus 26.413 on main
+and 39.012 on the draft in the repeat. Using `str::find(char)` for
+all charged Unicode probes up to 512 bytes instead slowed
+`mixed-ifs-miss-four` to 79.320 versus 14.259 on main (CPU 10,
+five already-started trials). Retain the suffix filter on misses.
+GNU draft and revised file / .text bytes were 4,069,464 / 3,477,809
+and 4,070,192 / 3,478,513.
+
+共有ホスト上で起動後と起動込みを交互に測定した。表の単位はミリ秒。
+末尾の1文字で表を作らず、`set` と `read` の2形式とも変更前に近い時間に
+戻った。退避を2件に増やすだけでは4文字の衝突で遅く、直前が一致なら
+先頭8文字を先に調べる方式を採用した。512 B 以下を一律に `find` で探すと、
+末尾バイトだけ共通する不一致で遅くなる。小差は測定のばらつきに注意。
+
+<a id="pr150-pipe-control"></a>
+## 2026-12-30 · Multiline command substitution control / 複数行のコマンド置換の対照試験
+
+PR #150 review, Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8. Pipe
+`if false; then\n`, then `x=$(\n: i)\n` with `i` replaced by 0 through
+N−1, followed by `fi\necho OK\n`. Launch without arguments, pass the
+whole input to `subprocess.run`, and check only `OK` plus a newline,
+status 0 and empty stderr. Rotate the order for eight launches per
+program and discard the first. GNU builds use `cargo build --release --locked`.
+
+| Assignments | Main 15e8240, ms | Proposed 8a35c85, ms | GNU Bash 5.3.20, ms |
+|---:|---:|---:|---:|
+| 96 | 10.104 | 10.647 | 2.614 |
+| 192 | 32.706 | 32.732 | 3.273 |
+| 384 | 140.520 | 133.376 | 4.800 |
+
+This separate input still scales poorly on both revisions. The PR
+optimizes standalone array, subshell and function headers.
+パイプで複数行のコマンド置換を含む代入を繰り返した。新旧ともに文数を
+倍にすると処理時間は約4倍に近づいた。配列・サブシェル・関数の開始行を
+短縮した今回の処理とは別の入力で、未解決の対照例として記録する。
+
+<a id="perf-loop-1230"></a>
+## 2026-12-30 · Combined native release check / 一連の改善後の配布版
+
+Compared the merged #149 source (`6a1bd74`, same tree as `15e8240`) to
+the combined candidate (review tree `539c8a33`, matching source, tests
+and tools). Linux x86-64 WSL2 on Ryzen 9 5950X, GNU Bash 5.3.20.
+Run `sh tools/build-release.sh` separately in each tree, using
+`nightly-2026-11-20` and native PGO. Both passed the static PIE and
+dependency checks. Sizes in decimal bytes before compression. The GNU
+development builds use rustc 1.96.0 and `cargo build --locked --release`.
+
+| Build | File, old → new | .text, old → new |
+|---|---:|---:|
+| Linux x86-64 musl distribution | 3,067,864 → 3,078,904 (+11,040) | 2,826,123 → 2,837,170 (+11,047) |
+| Linux x86-64 GNU test executable | 4,056,664 → 4,069,464 (+12,800) | 3,466,673 → 3,477,809 (+11,136) |
+
+Selected scripts and controls on the musl builds. Interleaved medians
+in ms with the new p95 in parentheses. The runner uses C.UTF-8 for
+`mixed-ifs-`, `scalar-slice-` and `literal-unicode-` cases and C for
+the other selected scripts. Use the proposed tools with both binaries.
+
+```sh
+taskset -c 20 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case mixed-ifs-alternating-4096 --case mixed-ifs-tiny-repeat-31 --case mixed-ifs-evict-4096 \
+  --case mixed-ifs-middle-three --case mixed-ifs-emoji-many --case scalar-slice-arg-short \
+  --case scalar-slice-element-short --case scalar-slice-count-16384 --case scalar-slice-far-mixed-16384 \
+  --case source-argv-256 --case literal-byte-csv --case literal-byte-gaps \
+  --case literal-unicode-fields-escape-4096 --case literal-unicode-fields-empty --case literal-unicode-probe-mixed \
+  --case literal-unicode-probe-kelvin --case literal-unicode-probe-short --case runtime-ifs \
+  --case functions-0-call --case syntax-control --case mapfile-origin-packed \
+  --case mapfile-origin-dense --case mapfile-batch-ascii --case mapfile-batch-nul \
+  --case mapfile-batch-utf8 --case mapfile-batch-63 --case mapfile-batch-64 \
+  --case mapfile-lines --case mapfile-wide --case mapfile-edit-100000-once \
+  --case mapfile-edit-100000-equal --case mapfile-edit-100000-twice
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-alternating-4096` | 43.611 / 0.832 (1.050) / 9.001 | 41.920 / 1.321 / 8.408 |
+| `mixed-ifs-tiny-repeat-31` | 15.741 / 0.855 (0.918) / 8.903 | 17.056 / 1.416 / 12.140 |
+| `mixed-ifs-evict-4096` | 3.191 / 1.720 (1.835) / 3.252 | 3.640 / 2.005 / 4.766 |
+| `mixed-ifs-middle-three` | 14.767 / 1.995 (2.065) / 3.264 | 15.560 / 2.361 / 4.451 |
+| `mixed-ifs-emoji-many` | 19.577 / 3.194 (3.362) / 14.358 | 20.272 / 3.716 / 15.743 |
+| `scalar-slice-arg-short` | 20.757 / 6.009 (8.900) / 69.569 | 14.342 / 6.024 / 60.259 |
+| `scalar-slice-element-short` | 17.065 / 6.501 (6.583) / 69.426 | 17.505 / 7.119 / 70.503 |
+| `scalar-slice-count-16384` | 2.744 / 0.605 (0.744) / 110.828 | 3.309 / 1.024 / 112.490 |
+| `scalar-slice-far-mixed-16384` | 2.238 / 0.718 (0.882) / 290.742 | 3.169 / 1.136 / 407.338 |
+| `source-argv-256` | 8.840 / 5.783 (6.252) / 52.780 | 9.004 / 6.162 / 52.234 |
+| `literal-byte-csv` | 2.834 / 0.587 (0.641) / 11.187 | 3.178 / 0.930 / 12.341 |
+| `literal-byte-gaps` | 2.152 / 0.386 (0.472) / 7.727 | 2.352 / 0.646 / 8.406 |
+| `literal-unicode-fields-escape-4096` | 128.302 / 2.141 (8.659) / 32.749 | 180.680 / 3.167 / 51.545 |
+| `literal-unicode-fields-empty` | 14.946 / 1.836 (1.895) / 4.435 | 15.180 / 2.119 / 5.787 |
+| `literal-unicode-probe-mixed` | 10.080 / 4.330 (4.438) / 38.681 | 10.239 / 4.695 / 37.557 |
+| `literal-unicode-probe-kelvin` | 9.908 / 4.290 (4.524) / 46.069 | 10.186 / 4.800 / 45.531 |
+| `literal-unicode-probe-short` | 2.676 / 2.682 (2.715) / 9.930 | 2.976 / 2.940 / 11.079 |
+| `runtime-ifs` | 2.380 / 2.342 (2.563) / 8.863 | 2.617 / 2.628 / 9.560 |
+| `functions-0-call` | 3.643 / 3.584 (3.642) / 21.742 | 3.950 / 3.857 / 22.665 |
+| `syntax-control` | 0.193 / 0.196 (0.218) / 0.237 | 0.430 / 0.443 / 0.936 |
+| `mapfile-origin-packed` | 5.559 / 3.435 (3.507) / 11.511 | 5.812 / 3.798 / 12.284 |
+| `mapfile-origin-dense` | 4.378 / 3.174 (3.407) / 12.162 | 4.594 / 3.532 / 13.206 |
+| `mapfile-batch-ascii` | 5.194 / 4.517 (4.801) / 15.790 | 5.571 / 4.803 / 16.488 |
+| `mapfile-batch-nul` | 5.126 / 4.645 (4.702) / 15.663 | 5.548 / 5.062 / 16.819 |
+| `mapfile-batch-utf8` | 5.823 / 5.807 (6.008) / 19.503 | 6.061 / 6.079 / 20.391 |
+| `mapfile-batch-63` | 26.001 / 25.458 (33.224) / 96.375 | 24.932 / 24.686 / 87.370 |
+| `mapfile-batch-64` | 38.313 / 39.701 (40.774) / 139.946 | 25.658 / 25.236 / 91.513 |
+| `mapfile-lines` | 1.962 / 1.658 (1.887) / 5.109 | 2.387 / 2.074 / 6.533 |
+| `mapfile-wide` | 17.989 / 19.334 (80.462) / 92.397 | 20.272 / 21.679 / 103.310 |
+| `mapfile-edit-100000-once` | 50.319 / 19.243 (19.885) / 71.229 | 50.596 / 19.503 / 71.895 |
+| `mapfile-edit-100000-equal` | 38.156 / 29.026 (30.050) / 135.723 | 22.831 / 19.711 / 72.093 |
+| `mapfile-edit-100000-twice` | 50.060 / 46.895 (48.357) / 72.894 | 50.742 / 48.684 / 72.421 |
+
+Wide input varied substantially in the first run. With the order reversed
+on CPU 24 over 17 started samples it took 13.977 / 14.162 / 60.876 ms
+(old / new / Bash). On CPU 22 it took 14.741 / 14.691 / 61.741 ms.
+There is no clear gain on wide records. Short ASCII and NUL-separated
+rows still improved from 5.188 to 4.611 and 5.133 to 4.545 ms on CPU 22.
+For 64-byte UTF-8 lines the medians were 24.483 and 24.407 ms, with p95
+68.729 and 106.695 ms respectively. Bash p95 also rose to 279.046 ms.
+
+```sh
+taskset -c 22 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 21 --timing started --case mapfile-wide --case mapfile-lines --case mapfile-batch-64 \
+  --case mapfile-batch-utf8 --case mapfile-batch-ascii --case mapfile-batch-nul
+```
+
+長い行は CPU と実行順を変えた追試で差の向きが変わり、改善とは判断しなかった。
+短い ASCII 行と NUL 区切りの短縮は追試でも確認した。UTF-8 の64 B 行は
+中央値がほぼ同じで、上位の所要時間は Bash を含めばらついた。
+
+Piped input in LC_ALL=C. Each result must print only `END` with status 0.
+The middle range is the minimum and maximum for the new running shell.
+
+```sh
+taskset -c 18 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$new" "$bash53"
+```
+
+| Input and count | Running, old / new [range] / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| array 64 | 4.169 / 2.040 [2.025, 2.325] / 2.195 | 4.661 / 2.611 / 3.274 |
+| subshell 64 | 3.788 / 1.901 [1.829, 2.172] / 2.056 | 4.067 / 2.260 / 3.012 |
+| function 64 | 4.782 / 2.148 [2.103, 2.162] / 2.277 | 5.286 / 2.670 / 3.537 |
+| array 128 | 10.984 / 2.765 [1.831, 2.917] / 2.898 | 10.670 / 3.354 / 4.105 |
+| subshell 128 | 9.010 / 2.432 [2.234, 2.513] / 2.340 | 8.648 / 3.031 / 3.448 |
+| function 128 | 11.857 / 2.701 [1.662, 3.052] / 2.783 | 11.584 / 3.375 / 3.997 |
+| array 256 | 46.399 / 3.882 [3.618, 4.692] / 4.267 | 33.141 / 4.375 / 3.770 |
+| subshell 256 | 30.446 / 3.034 [2.950, 3.215] / 3.017 | 31.683 / 3.588 / 3.946 |
+| function 256 | 38.920 / 4.039 [3.973, 4.299] / 4.250 | 39.266 / 4.332 / 4.122 |
+| single-line 256 | 3.558 / 3.526 [2.414, 3.619] / 3.546 | 3.975 / 3.926 / 3.639 |
+| nested 256 | 6.177 / 5.321 [5.156, 6.606] / 4.143 | 5.574 / 5.491 / 4.452 |
+
+The multiline inputs no longer show the same quadratic climb. Pipe
+delivery and process exit still matter for these short commands. The
+nested control remains slower than Bash. The optimized header handling
+is intentionally limited to fragments whose depth and diagnostic timing
+can be checked. See the individual sections for isolated comparisons,
+adverse cases and rejected changes.
+
+配布対象の Linux x86-64 静的 PIE を同じ実機で比較した。ファイル全体は
+11,040 B 増え、維持目安の 3,300,000 B 以内。表は個別の処理を繰り返した
+中央値で、起動後と起動込みを分けた。パイプの複数行入力で反復解析は減ったが、
+入れ子の対照例は Bash より遅い。構文エラーの通知と深さの上限を守るため、
+短い開始行の判定を広げなかった。
+
+<a id="map-edit-1230"></a>
+## 2026-12-30 · A single change of record width / 途中の1行の長さを変更
+
+Linux x86-64 WSL2, Ryzen 9 5950X, LC_ALL=C, rustc 1.96.0,
+`cargo build --locked --release`, GNU Bash 5.3.20. Compared `ff7dd43`
+(4,068,904 / 3,477,425 B file / .text) and review tree `539c8a33`
+(4,069,464 / 3,477,809 B). Medians in ms. Load eight-digit numbers,
+overwrite row zero with seven or eight bytes using `mapfile -tO0`, or
+assign one byte to each of the first two rows. Repeat the whole load
+and edit eight times.
+
+```sh
+taskset -c 16 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case mapfile-edit-25000-once --case mapfile-edit-25000-equal --case mapfile-edit-25000-twice \
+  --case mapfile-edit-50000-once --case mapfile-edit-50000-equal --case mapfile-edit-50000-twice \
+  --case mapfile-edit-100000-once --case mapfile-edit-100000-equal --case mapfile-edit-100000-twice \
+  --case mapfile-lines --case mapfile-origin-packed --case mapfile-origin-dense \
+  --case mapfile-batch-utf8
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mapfile-edit-25000-once` | 9.621 / 4.731 (6.162) / 21.736 | 11.907 / 6.008 / 23.371 |
+| `mapfile-edit-25000-equal` | 4.043 / 4.114 (5.628) / 20.256 | 4.998 / 5.015 / 20.800 |
+| `mapfile-edit-25000-twice` | 8.721 / 8.551 (14.233) / 18.685 | 9.698 / 9.793 / 20.090 |
+| `mapfile-edit-50000-once` | 17.376 / 7.473 (7.773) / 39.003 | 17.813 / 7.868 / 38.244 |
+| `mapfile-edit-50000-equal` | 7.025 / 7.022 (7.676) / 37.248 | 8.624 / 8.099 / 42.595 |
+| `mapfile-edit-50000-twice` | 17.175 / 17.714 (18.832) / 38.521 | 17.485 / 17.478 / 37.192 |
+| `mapfile-edit-100000-once` | 42.681 / 17.414 (22.068) / 96.568 | 41.014 / 15.962 / 107.939 |
+| `mapfile-edit-100000-equal` | 12.595 / 12.654 (13.234) / 71.754 | 15.014 / 16.268 / 81.476 |
+| `mapfile-edit-100000-twice` | 37.414 / 36.742 (53.265) / 86.162 | 34.107 / 34.104 / 74.159 |
+| `mapfile-lines` | 0.994 / 0.983 (1.523) / 3.696 | 1.905 / 1.880 / 4.975 |
+| `mapfile-origin-packed` | 2.560 / 2.605 (3.075) / 12.924 | 3.603 / 3.527 / 13.675 |
+| `mapfile-origin-dense` | 2.315 / 2.350 (2.659) / 13.691 | 3.565 / 3.425 / 14.732 |
+| `mapfile-batch-utf8` | 4.566 / 4.441 (4.754) / 20.402 | 5.590 / 5.341 / 21.584 |
+
+To isolate the edit on CPU 22 with C.UTF-8, fill `rows` with N copies of
+`00000000` plus newline, and `row` with `changed` plus newline.
+Rotate three programs over three launches, discarding the first of four
+iterations per launch. Subtract the timestamps in integer microseconds.
+Repeat with `pos` set to N/2 and then with `changedX`.
+
+```sh
+for ((i=0;i<4;i++)); do
+    mapfile -t a <rows
+    before=$EPOCHREALTIME
+    mapfile -tO"$pos" a <row
+    after=$EPOCHREALTIME
+    echo "$before $after ${#a[@]} ${a[pos]} ${a[-1]}"
+done
+```
+
+The timings used literal indices in both places. Median µs for 25k,
+50k, 100k rows, old / new / Bash at index zero were 368 / 31 / 29,
+763 / 57 / 28 and 1,688 / 98 / 38. The final 100k case ranged from
+71 to 186 µs. At the midpoint it took 1,481 / 45 / 639 µs. With equal
+width at index zero, 23 / 26 / 39 µs. Shifting existing data still
+costs O(N) and exceeds the Bash target for the isolated first-row edit.
+Keep the one-shift limit. The load plus one edit is consistently faster
+and the second edit returns to the previous representation.
+
+For the memory control below, the first trial `9a904b91` allocated
+another 16,776,962 B and aborted. The base and corrected build print
+`16776960/x/y`. Also replace the `printf` with `mapfile -tO0 -n1 a`
+or `mapfile -tO0 a` on a file of 16,776,960 bytes of `x` followed by
+`\nabc\n`. The latter prints `16776960/abc/y`. Review measured
+53,672 to 37,320 KiB peak RSS on two rows and 26.67 to 12.67 ms
+with an 8 MiB `printf -v` (original 12.58 ms).
+
+```sh
+(ulimit -c 0; ulimit -v 45056; "$new" -c "mapfile -t a <<< \$'w\\nx\\ny'
+printf -v 'a[0]' '%16776960s' q
+echo \"\${#a[0]}/\${a[1]}/\${a[2]}\"")
+```
+
+8桁の行を読み込んでから先頭行を1 B 短くする一連の処理が、各行数で短縮した。
+1行の変更だけでも大幅に改善したが、後続の位置を更新するため先頭行の単独変更は
+Bash より遅い。同じ長さや2行の編集は同程度だった。大きい値のコピーを防ぐため
+既存の空き容量と64 KiB の両方に収まる場合に限った。
+
+<a id="map-block-1230"></a>
+## 2026-12-30 · Validating short records / 短い行の一括検証
+
+Linux x86-64 WSL2, Ryzen 9 5950X, LC_ALL=C, rustc 1.96.0,
+`cargo build --locked --release`, Bash 5.3.20. Isolated trees
+`b19a7660` (4,069,360 / 3,477,809 B file / .text) and
+`c03d0391` (4,068,456 / 3,477,041 B). Medians in ms. CPU 10
+had high variation under concurrent load, so repeat in reverse order
+on CPU 24. Each batch has 8,192 lines read 24 times, except that the
+63 and 64 B cases use 2,080 lines read 160 times.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing both --case mapfile-batch-utf8 --case mapfile-batch-ascii --case mapfile-batch-nul \
+  --case mapfile-lines --case mapfile-wide --case mapfile-trapped-pipe \
+  --case mapfile-batch-63 --case mapfile-batch-64
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mapfile-batch-utf8` | 10.808 / 11.961 (14.781) / 41.855 | 14.181 / 9.921 / 46.293 |
+| `mapfile-batch-ascii` | 8.688 / 7.028 (9.500) / 37.912 | 8.942 / 7.717 / 33.427 |
+| `mapfile-batch-nul` | 8.333 / 8.139 (10.563) / 34.255 | 8.986 / 7.763 / 38.682 |
+| `mapfile-lines` | 5.450 / 4.327 (6.988) / 7.885 | 6.282 / 4.977 / 9.250 |
+| `mapfile-wide` | 13.346 / 12.929 (13.746) / 70.348 | 28.866 / 28.999 / 137.921 |
+| `mapfile-trapped-pipe` | 10.922 / 11.039 (11.436) / 11.311 | 12.111 / 12.099 / 13.292 |
+| `mapfile-batch-63` | 44.237 / 44.611 (56.293) / 208.490 | 23.122 / 22.776 / 105.514 |
+| `mapfile-batch-64` | 20.511 / 20.705 (41.196) / 103.329 | 22.445 / 22.302 / 105.178 |
+
+```sh
+taskset -c 24 python3 tools/bench_scripts.py "$old" --previous "$new" --bash "$bash53" \
+  --runs 15 --timing started --case mapfile-batch-utf8 --case mapfile-batch-ascii --case mapfile-batch-nul \
+  --case mapfile-lines --case mapfile-wide --case mapfile-trapped-pipe \
+  --case mapfile-batch-63 --case mapfile-batch-64
+```
+
+| Case | Running, old / new (p95) / Bash |
+|---|---:|
+| `mapfile-batch-utf8` | 5.097 / 5.232 (9.350) / 23.020 |
+| `mapfile-batch-ascii` | 4.298 / 3.043 (3.925) / 17.808 |
+| `mapfile-batch-nul` | 4.539 / 3.022 (3.711) / 19.061 |
+| `mapfile-lines` | 1.344 / 1.079 (1.625) / 4.103 |
+| `mapfile-wide` | 13.013 / 13.412 (15.200) / 70.709 |
+| `mapfile-trapped-pipe` | 10.545 / 10.548 (11.856) / 11.351 |
+| `mapfile-batch-63` | 20.981 / 20.705 (24.841) / 100.674 |
+| `mapfile-batch-64` | 17.665 / 17.679 (18.288) / 89.792 |
+
+The initial full-block trial `fb84e419` slowed 63-byte lines
+(`雪` × 20 followed by `xx` and newline) from 20.30 to 29.40 ms in
+review. Capping validation at the final complete line (`deb7cf7b`)
+gave 19.42 to 21.25 ms and the aligned 64-byte case 18.05 to
+19.81. Sampling for ASCII first kept both close and preserved the
+short ASCII and NUL gains. The USR1 trap case bypasses this code
+and remains above the two-thirds target. Verify with `tests/shell.py
+-k mapfile`. Review checked 204 additional boundary inputs.
+
+短い ASCII 行と NUL 区切りの効果を、CPU を変えて新旧逆順でも確認した。
+63 B の行では読み込み末尾で文字が分断され、初案は検証済みの行まで
+再度検証した。最後の区切りまでに限定し、冒頭が ASCII のときだけ
+まとめて検証する。USR1 の処理が必要な経路は今回の対象外で目標を上回る。
+
+<a id="map-origin-1230"></a>
+## 2026-12-30 · Overwrite existing rows / mapfile の既存行を上書き
+
+Linux x86-64 WSL2, Ryzen 9 5950X, rustc 1.96.0, `cargo build --release --locked`,
+GNU Bash 5.3.20. Compared `b19a7660` (4,069,360 / 3,477,809 B file / .text)
+to `798b4015` (4,069,744 / 3,478,065 B) in isolation. Medians in ms.
+Load 2,000 lines or set up `table=({0..1999})`, then repeat
+`mapfile -O 0 -t table <rows` 64 times. Other rows omit `-O`.
+
+```sh
+taskset -c 14 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing both --case mapfile-origin-packed --case mapfile-origin-dense --case mapfile-lines \
+  --case mapfile-wide --case review-mapfile --case mapfile-here
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mapfile-origin-packed` | 5.191 / 3.559 (5.664) / 13.348 | 9.434 / 6.154 / 17.174 |
+| `mapfile-origin-dense` | 4.706 / 3.098 (3.940) / 13.464 | 5.885 / 4.145 / 15.023 |
+| `mapfile-lines` | 1.243 / 1.202 (1.337) / 3.794 | 2.107 / 2.022 / 4.811 |
+| `mapfile-wide` | 13.927 / 14.399 (19.593) / 80.643 | 16.103 / 16.349 / 74.145 |
+| `review-mapfile` | 15.198 / 15.136 (19.542) / 35.388 | 14.896 / 14.776 / 31.246 |
+| `mapfile-here` | 8.374 / 8.318 (8.781) / 26.688 | 9.869 / 9.565 / 28.051 |
+
+The original borrowed trial `df9fe71c` used 3.171 and 3.385 ms in the
+two running-shell cases, but failed both memory checks below. Each input
+file is named for its row length. With `ulimit -v 102400` and core dumps
+disabled, each command should finish, printing `1024/64001` and
+`1024/1/64000` respectively. Peak RSS in the review reproduction returned
+to 68,936 KiB from 68,960 KiB on the base. `tests/shell.py -k mapfile`
+and `cargo test bulk_overwrites` cover record boundaries and capacity.
+
+```sh
+python3 - <<'PY'
+for n in (64000, 64001, 1):
+    with open(str(n), "wb") as out:
+        for _ in range(1024):
+            out.write(b"x"*n + b"\n")
+PY
+(ulimit -c 0; ulimit -v 102400; "$new" -c 'a=(); mapfile -tO0 a <64000; mapfile -tO0 a <64001; echo "${#a[@]}/${#a[0]}"')
+(ulimit -c 0; ulimit -v 102400; "$new" -c 'a=(); mapfile -tO0 a <64000; mapfile -tO0 a <1; mapfile -tO0 b <64000; echo "${#a[@]}/${#a[0]}/${#b[0]}"')
+```
+
+同じ2,000行を64回上書きし、両方の格納形式で起動後と起動込みを比較。
+旧領域を無条件に再利用する案はメモリ制限試験で異常終了した。容量が
+一致する行だけを再利用すると、速度改善を保ったまま両方の試験を通過した。
+
+<a id="ifs-suffix-1230"></a>
+## 2026-12-30 · Displaced UTF-8 separators / 衝突で追い出した区切り文字の再検索
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8, rustc 1.96.0,
+`cargo build --locked --release`, Bash 5.3.20. Interleaved medians in ms.
+The earlier `102a081` build (`short2`, 4,064,704 file / 3,473,457 .text B)
+has the same separator implementation as `cbdf1e1`. The reviewed candidate
+`674a7980` also includes the intervening substitution work, 4,069,488 /
+3,477,937 B. Cases split unquoted words, check the result and exclude
+filename expansion. The long collision cases use 64 iterations, the emoji
+prefix case 280 and the small sets 2,500.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case mixed-ifs-evict-small-22 --case mixed-ifs-evict-small-44 --case mixed-ifs-evict-small-88 \
+  --case mixed-ifs-evict-small-176 --case mixed-ifs-middle-three --case mixed-ifs-middle-four \
+  --case mixed-ifs-evict-late --case mixed-ifs-emoji-many --case mixed-ifs-evict-4096 \
+  --case mixed-ifs-last-byte --case mixed-ifs-unicode-keys-4096 --case mixed-ifs-long \
+  --case mixed-ifs-evict-early
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-evict-small-22` | 8.961 / 7.878 (9.318) / 40.808 | 10.355 / 9.231 / 41.306 |
+| `mixed-ifs-evict-small-44` | 7.877 / 6.131 (6.389) / 39.799 | 9.278 / 7.155 / 40.311 |
+| `mixed-ifs-evict-small-88` | 7.401 / 5.305 (5.702) / 40.893 | 8.517 / 6.562 / 41.892 |
+| `mixed-ifs-evict-small-176` | 7.037 / 6.507 (9.094) / 45.327 | 8.082 / 7.381 / 44.732 |
+| `mixed-ifs-middle-three` | 66.358 / 1.863 (2.008) / 3.327 | 67.256 / 2.938 / 4.833 |
+| `mixed-ifs-middle-four` | 38.117 / 2.127 (2.346) / 3.902 | 40.555 / 3.135 / 5.309 |
+| `mixed-ifs-evict-late` | 38.906 / 1.573 (1.639) / 62.974 | 39.647 / 2.446 / 64.465 |
+| `mixed-ifs-emoji-many` | 5.064 / 3.548 (3.696) / 13.928 | 5.831 / 4.242 / 15.276 |
+| `mixed-ifs-evict-4096` | 37.424 / 1.518 (1.718) / 3.084 | 38.043 / 2.415 / 4.286 |
+| `mixed-ifs-last-byte` | 1.255 / 1.009 (1.023) / 12.376 | 1.964 / 1.664 / 13.440 |
+| `mixed-ifs-unicode-keys-4096` | 0.587 / 0.591 (0.623) / 12.034 | 1.216 / 1.169 / 13.076 |
+| `mixed-ifs-long` | 0.695 / 0.667 (0.688) / 5.193 | 1.346 / 1.248 / 6.075 |
+| `mixed-ifs-evict-early` | 1.076 / 1.013 (1.221) / 498.314 | 1.910 / 1.914 / 498.986 |
+
+A default substring finder improved `mixed-ifs-evict-4096` from 42.06 to
+1.79 ms but slowed `mixed-ifs-emoji-4096` from 6.94 to 20.64 ms.
+Checking for the last byte alone missed the problem when `あ` was also
+present (7.80 to 26.33 ms). Searching again on a hit made late matches
+expensive. Ranking both suffix bytes helped the three- and four-byte
+controls. For `月` repeated 4,096 times and `眈蜈霈` repeated 14 times
+followed by `xx`, even both suffix bytes match. This remains a hard
+case at 10.21 ms for `b19a7660` versus 43.84 before and Bash 6.10.
+The first ranked implementation also regressed on small sets. A final-byte
+miss check up to 512 B brought 22 copies of `東` from 12.45 to 8.11 ms
+in review (original 9.65 ms). Independent checks matched 2,695 boundary
+records including 512 and 513 B, both forms of `read` and partial reads.
+
+起動後と起動込みの中央値はミリ秒。従来の区切り検索を持つ版と比較し、
+サイズ差には置換処理の変更も含む。既定のバイト選択では絵文字が遅く、
+ヒット時に再検索すると末尾にある区切りで時間が増えた。末尾側の2バイトを
+優先し、512 B 以下では末尾バイトがないときの準備も省いた。末尾2バイト
+まで同じ文字列は改善後も Bash より遅い例がある。
+
+<a id="empty-replace-1230"></a>
+## 2026-12-30 · Skip matcher setup on empty lists / 空の一覧で照合の準備を省く
+
+Follow-up to [the array comparison](#fold-array-1230) on Linux x86-64
+WSL2, Ryzen 9 5950X, GNU Bash 5.3.20, C.UTF-8 for Unicode cases.
+`cargo build --release --locked` with rustc 1.96.0. The comparison
+includes the same experimental IFS code `32ec4d93` on both sides.
+File / .text bytes `4a2d8aec` 4,068,512 / 3,476,721 to `bf9d7b27`
+4,068,960 / 3,477,169. Interleaved ms.
+
+```sh
+taskset -c 12 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case literal-unicode-fields-empty --case literal-unicode-fields-hit --case literal-unicode-fields-short-4096 \
+  --case literal-unicode-fields-escape-4096 --case literal-array-hit --case literal-byte-array \
+  --case literal-byte-short --case literal-unicode-probe-short --case literal-unicode-probe-mixed \
+  --case literal-folded-absent
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `literal-unicode-fields-empty` | 19.316 / 2.489 (4.192) / 5.472 | 17.650 / 3.628 / 7.352 |
+| `literal-unicode-fields-hit` | 2.600 / 2.410 (2.857) / 10.667 | 3.757 / 3.759 / 13.397 |
+| `literal-unicode-fields-short-4096` | 2.498 / 2.377 (3.794) / 11.902 | 4.163 / 4.374 / 16.653 |
+| `literal-unicode-fields-escape-4096` | 3.120 / 2.725 (3.581) / 47.166 | 4.125 / 3.845 / 48.246 |
+| `literal-array-hit` | 9.371 / 8.722 (9.855) / 54.558 | 9.818 / 10.293 / 53.075 |
+| `literal-byte-array` | 3.584 / 3.430 (3.594) / 19.461 | 4.617 / 4.783 / 20.562 |
+| `literal-byte-short` | 2.524 / 2.629 (2.752) / 24.192 | 3.469 / 3.534 / 25.762 |
+| `literal-unicode-probe-short` | 4.241 / 4.340 (4.471) / 10.791 | 5.303 / 5.198 / 12.246 |
+| `literal-unicode-probe-mixed` | 2.745 / 2.743 (3.077) / 40.652 | 3.836 / 3.665 / 39.750 |
+| `literal-folded-absent` | 1.315 / 1.232 (1.602) / 38.579 | 2.260 / 2.163 / 39.996 |
+
+Keeping operand resolution but skipping the matcher for empty lists
+brought 2,000 expansions below half the Bash median here. In a second
+11-run comparison the reviewer measured 16.85 → 4.30 ms (Bash 7.46).
+No consistent loss on the populated and scalar controls.
+
+前の試験では空のときに変換処理だけを省いても目標に届かなかった。
+照合の準備も省くと、この 9 回の比較では Bash の半分以内、独立レビューの
+11 回の比較でも 2/3 以内になった。値がある対照例で一貫した悪化はなかった。
+
+<a id="single-fold-1230"></a>
+## 2026-12-30 · Single-character folded matches / 大文字小文字を無視する 1 文字の照合
+
+Linux x86-64 WSL2, Ryzen 9 5950X, GNU Bash 5.3.20, C.UTF-8.
+`cargo build --release --locked`, rustc 1.96.0. The two trial trees
+include the same provisional IFS change `e6cbf574`. File / .text bytes
+`4d99a7f2` 4,066,928 / 3,475,569 to `f534831d` 4,068,080 / 3,476,593.
+Replace `k` under `nocasematch` 48 times in a string of 32,768 letters,
+then replace only the final letter of the input by `🍙` or `K`.
+Compare 256 pairs of `KK` (20 iterations), short fields (4,000)
+and a two-character pattern. Interleaved ms.
+
+```sh
+taskset -c 12 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case literal-unicode-probe-ascii --case literal-unicode-probe-mixed --case literal-unicode-probe-kelvin \
+  --case literal-unicode-probe-dense --case literal-unicode-probe-short --case literal-unicode-probe-near \
+  --case literal-unicode-array --case literal-unicode-short --case literal-unicode-fields-hit \
+  --case literal-unicode-fields-escape-4096 --case literal-unicode-absent --case literal-unicode-first
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `literal-unicode-probe-ascii` | 0.908 / 0.880 (1.248) / 12.062 | 2.029 / 1.811 / 13.107 |
+| `literal-unicode-probe-mixed` | 17.361 / 3.594 (5.256) / 56.840 | 12.739 / 4.751 / 42.583 |
+| `literal-unicode-probe-kelvin` | 13.768 / 3.572 (5.167) / 67.682 | 19.406 / 8.830 / 83.557 |
+| `literal-unicode-probe-dense` | 0.958 / 0.895 (1.271) / 51.829 | 2.108 / 1.831 / 46.843 |
+| `literal-unicode-probe-short` | 4.685 / 5.335 (12.060) / 12.268 | 5.953 / 5.775 / 13.156 |
+| `literal-unicode-probe-near` | 3.521 / 3.518 (5.815) / 16.683 | 6.070 / 5.669 / 21.901 |
+| `literal-unicode-array` | 0.956 / 0.877 (0.952) / 6.831 | 2.156 / 2.069 / 8.556 |
+| `literal-unicode-short` | 1.241 / 1.577 (1.802) / 1264.736 | 3.445 / 3.631 / 1694.475 |
+| `literal-unicode-fields-hit` | 2.113 / 2.115 (2.313) / 9.467 | 3.154 / 3.101 / 11.472 |
+| `literal-unicode-fields-escape-4096` | 2.082 / 2.017 (2.337) / 32.820 | 2.958 / 2.847 / 35.624 |
+| `literal-unicode-absent` | 0.964 / 0.889 (1.047) / 4.997 | 1.804 / 1.740 / 6.375 |
+| `literal-unicode-first` | 0.625 / 0.594 (0.697) / 4.695 | 1.517 / 1.457 / 5.862 |
+
+Reverse order on CPU 24 for the short controls and primary cases.
+
+```sh
+taskset -c 24 python3 tools/bench_scripts.py "$old" --previous "$new" --bash "$bash53" \
+  --runs 13 --timing started --case literal-unicode-probe-short --case literal-unicode-probe-ascii --case literal-unicode-probe-kelvin \
+  --case literal-unicode-probe-mixed --case literal-unicode-probe-dense --case literal-unicode-probe-near
+```
+
+| Case | Running, old / new (p95) / Bash |
+|---|---:|
+| `literal-unicode-probe-short` | 5.033 / 4.798 (7.126) / 12.743 |
+| `literal-unicode-probe-ascii` | 0.823 / 0.921 (1.388) / 12.987 |
+| `literal-unicode-probe-kelvin` | 14.145 / 4.890 (10.160) / 64.038 |
+| `literal-unicode-probe-mixed` | 13.097 / 3.655 (6.948) / 52.687 |
+| `literal-unicode-probe-dense` | 0.886 / 0.870 (1.130) / 49.967 |
+| `literal-unicode-probe-near` | 4.075 / 4.364 (6.486) / 20.144 |
+
+Tree `c9238bc7` used `folded_starts` on all short Unicode literals,
+improving the mixed miss (12.784 → 3.196 ms) but slowing the larger
+dense control (2,048 pairs, 20 iterations, 2.018 → 2.346 ms). The
+single-character specialization retained the mixed-input improvement.
+Independent review checked 116,952 bytes against GNU Bash.
+
+ASCII の末尾 1 文字を絵文字またはケルビン記号に変え、全体の結果を比較した。
+最初の案は 2,048 組の連続一致で悪化。1 文字の照合に絞った案は順序を逆に
+しても混在入力で改善した。独立レビューで 116,952 バイトを比較した。
+
+<a id="fold-array-1230"></a>
+## 2026-12-30 · Folded array literals / 大文字小文字を無視する配列置換
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, C.UTF-8 for Unicode cases.
+`cargo build --locked --release` with rustc 1.96.0. Isolated file / .text
+bytes on `102a081` 4,064,704 / 3,473,457, first tree `e0a6680b`
+4,065,752 / 3,474,545, revised tree `da5f3981` 4,065,880 / 3,474,673.
+Run two full substitutions over distinct fields `x0` through `x(N-1)`,
+using N copies of `a` with one leading backslash. Vary the pattern,
+exercise `&` on hits and compare the empty list for 2,000 iterations.
+Interleaved ms.
+
+```sh
+taskset -c 14 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case literal-unicode-fields-empty --case literal-unicode-fields-escape-1024 --case literal-unicode-fields-escape-2048 \
+  --case literal-unicode-fields-escape-4096 --case literal-unicode-fields-plain-4096 --case literal-unicode-fields-short-4096 \
+  --case literal-unicode-fields-hit --case literal-unicode-array --case literal-array-template \
+  --case literal-array-hit --case literal-unicode-short --case literal-folded-absent \
+  --case literal-folded-first
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `literal-unicode-fields-empty` | 18.107 / 16.510 (19.081) / 9.464 | 12.210 / 12.324 / 7.204 |
+| `literal-unicode-fields-escape-1024` | 3.884 / 1.122 (1.889) / 5.176 | 5.834 / 3.415 / 9.361 |
+| `literal-unicode-fields-escape-2048` | 10.515 / 1.462 (2.021) / 11.876 | 12.072 / 2.406 / 14.133 |
+| `literal-unicode-fields-escape-4096` | 38.448 / 2.941 (3.227) / 42.421 | 49.373 / 3.593 / 50.006 |
+| `literal-unicode-fields-plain-4096` | 6.568 / 2.320 (3.342) / 40.628 | 4.976 / 3.047 / 43.613 |
+| `literal-unicode-fields-short-4096` | 2.164 / 3.092 (3.645) / 13.411 | 3.951 / 3.354 / 11.638 |
+| `literal-unicode-fields-hit` | 2.504 / 2.333 (2.506) / 10.410 | 3.050 / 2.936 / 11.185 |
+| `literal-unicode-array` | 0.867 / 0.754 (0.848) / 5.976 | 2.035 / 1.784 / 7.815 |
+| `literal-array-template` | 1.132 / 1.089 (1.159) / 3.986 | 1.965 / 1.869 / 5.185 |
+| `literal-array-hit` | 8.238 / 8.475 (9.489) / 50.070 | 9.475 / 9.707 / 50.242 |
+| `literal-unicode-short` | 1.337 / 1.245 (1.591) / 1422.869 | 2.755 / 2.587 / 1529.493 |
+| `literal-folded-absent` | 1.374 / 1.280 (1.467) / 39.794 | 2.481 / 2.200 / 40.875 |
+| `literal-folded-first` | 3.071 / 2.831 (3.289) / 24.061 | 2.452 / 2.561 / 22.232 |
+
+Review caught eager preparation even with zero elements. On 11 interleaved
+runs, old / first / revised / Bash medians were 12.84 / 21.44 / 12.05 /
+6.81 ms for empty `"$@"` and 12.42 / 24.54 / 12.68 / 8.04 ms for an empty
+array under `set -u`. Both still missed the target. The fixed short pattern
+at N=4,096 gave 1.982 → 1.896 ms on the first trial, with mixed results
+under load on the revised trial.
+
+異なる N 要素と先頭にエスケープを置いた N 文字を使って 2 回置換する。
+初版は空の位置引数や配列でも準備していたため、レビュー後に省いた。
+空の場合の悪化は解消したが、Bash 比の目標には未達。短い固定パターンの
+差は負荷によって変動した。
+
+<a id="byte-map-1230"></a>
+## 2026-12-30 · Global ASCII replacement / ASCII 文字の一括置換
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, C locale and C.UTF-8
+for `literal-unicode-byte`. `cargo build --locked --release` with rustc
+1.96.0. File / .text bytes `102a081` 4,064,704 / 3,473,457,
+`c293b128` 4,065,408 / 3,474,161, final `729fe476` 4,065,800 / 3,474,225.
+Time `d=${s//-/_}` on a short hostname, 512 copies of `entry-`,
+separated or adjacent hits, and single hits at either end of a
+32 KiB string. Check the whole output, including 128 array elements
+and UTF-8 fields. Interleaved ms.
+
+```sh
+taskset -c 8 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case literal-byte-short --case literal-byte-csv --case literal-byte-gaps \
+  --case literal-byte-runs --case literal-byte-early --case literal-byte-late \
+  --case literal-byte-absent --case literal-byte-array --case literal-unicode-byte \
+  --case literal-spaced --case literal-dense --case literal-sparse-delete
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `literal-byte-short` | 3.645 / 2.796 (6.597) / 27.179 | 4.338 / 3.924 / 25.828 |
+| `literal-byte-csv` | 1.676 / 0.560 (0.751) / 12.795 | 2.734 / 1.585 / 13.872 |
+| `literal-byte-gaps` | 1.467 / 0.498 (0.721) / 8.491 | 2.518 / 1.566 / 10.416 |
+| `literal-byte-runs` | 0.526 / 0.520 (0.643) / 9.245 | 1.508 / 1.453 / 10.254 |
+| `literal-byte-early` | 0.774 / 0.774 (1.114) / 23.217 | 1.834 / 1.855 / 24.980 |
+| `literal-byte-late` | 1.004 / 0.936 (1.143) / 41.500 | 1.920 / 2.083 / 40.805 |
+| `literal-byte-absent` | 0.942 / 0.826 (0.982) / 23.720 | 2.019 / 2.010 / 24.543 |
+| `literal-byte-array` | 4.462 / 3.808 (6.515) / 24.797 | 6.347 / 5.795 / 25.716 |
+| `literal-unicode-byte` | 1.002 / 0.490 (0.982) / 874.483 | 2.079 / 1.470 / 870.636 |
+| `literal-spaced` | 2.076 / 2.128 (3.405) / 19.686 | 3.201 / 3.594 / 22.754 |
+| `literal-dense` | 0.558 / 0.553 (0.729) / 15.372 | 1.830 / 1.528 / 18.006 |
+| `literal-sparse-delete` | 1.155 / 1.154 (1.693) / 51.105 | 1.969 / 1.893 / 44.514 |
+
+A byte iterator capturing references cost 5.321 ms for an early match
+against 1.153 before. Copying then mutating in place cost 6.258 vs
+1.204 ms for 500 early hits. Allocating a fresh `str::replace` result
+passed small controls but raised peak RSS for 8 MiB ×20 to 29,024 KiB.
+Mapping the suffix with byte values into reserved space used 20,888 KiB.
+For 64 KiB ×500, penultimate match, the reviewer measured CPU medians
+of 0.949 / 1.378 / 1.001 ms for old / allocating / final. To reproduce
+in a running shell use `printf -v s '%65536s' -a` and 500 iterations
+of the assignment above. Use `-` instead of `-a` for a final match.
+
+参照を捕捉する案とコピー後に書き換える案では先頭だけ一致する場合に悪化。
+標準の `str::replace` を直接使うと大きな代入でメモリ使用量が増えた。
+バイトを値で渡し、確保済みの領域に書き込む案を採用した。起動後と
+起動を含む両方で結果全体を確認し、末尾近くでの一致は CPU 時間も比較した。
+
+<a id="short-ifs-1230"></a>
+## 2026-12-30 · Short records and long IFS / 短い入力と長い IFS
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8, GNU Bash 5.3.20.
+`cargo build --locked --release` with rustc 1.96.0, file / .text bytes
+`8e7ef35` 4,064,448 / 3,473,137, first tree `245aaa6a`
+4,064,512 / 3,473,201, final tree `b18d99ec` 4,064,704 / 3,473,457.
+For each length, split a run of `x` or distinct letters and digits
+800 times. Compare 1,600 misses on `山` with `東` repeated in `IFS`,
+and 200 splits with ten distinct characters sharing its final byte.
+Interleaved medians in ms. Each case checks the final fields.
+
+```sh
+taskset -c 22 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case mixed-ifs-tiny-repeat-1 --case mixed-ifs-tiny-repeat-8 --case mixed-ifs-tiny-repeat-16 \
+  --case mixed-ifs-tiny-repeat-31 --case mixed-ifs-tiny-repeat-32 --case mixed-ifs-tiny-distinct-1 \
+  --case mixed-ifs-tiny-distinct-8 --case mixed-ifs-tiny-distinct-16 --case mixed-ifs-tiny-distinct-31 \
+  --case mixed-ifs-tiny-distinct-32 --case mixed-ifs-long-ascii --case mixed-ifs-ascii \
+  --case mixed-ifs-shared --case mixed-ifs-long --case mixed-ifs-early \
+  --case mixed-ifs-short --case mixed-ifs-tiny-shared-1024 --case mixed-ifs-tiny-shared-2048 \
+  --case mixed-ifs-tiny-shared-4096 --case mixed-ifs-tiny-shared-many --case mixed-ifs-unicode-keys-4096 \
+  --case mixed-ifs-same-width --case mixed-ifs-last-byte --case mixed-ifs-alternating-4096
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-tiny-repeat-1` | 1.579 / 1.205 (1.806) / 8.535 | 2.588 / 1.968 / 9.591 |
+| `mixed-ifs-tiny-repeat-8` | 5.246 / 1.224 (1.629) / 8.519 | 6.515 / 2.168 / 9.894 |
+| `mixed-ifs-tiny-repeat-16` | 9.192 / 1.158 (1.614) / 8.630 | 10.837 / 2.335 / 10.567 |
+| `mixed-ifs-tiny-repeat-31` | 17.679 / 1.234 (1.714) / 10.268 | 18.525 / 2.376 / 11.531 |
+| `mixed-ifs-tiny-repeat-32` | 1.530 / 1.310 (1.782) / 11.044 | 2.687 / 2.535 / 13.584 |
+| `mixed-ifs-tiny-distinct-1` | 1.387 / 1.163 (1.637) / 5.707 | 2.527 / 2.402 / 7.389 |
+| `mixed-ifs-tiny-distinct-8` | 4.252 / 1.900 (3.135) / 5.860 | 5.946 / 3.652 / 10.074 |
+| `mixed-ifs-tiny-distinct-16` | 6.797 / 2.950 (4.161) / 6.755 | 8.060 / 4.118 / 8.642 |
+| `mixed-ifs-tiny-distinct-31` | 12.462 / 4.057 (6.169) / 7.346 | 13.880 / 5.219 / 9.019 |
+| `mixed-ifs-tiny-distinct-32` | 4.925 / 4.847 (6.229) / 8.751 | 6.959 / 5.894 / 10.182 |
+| `mixed-ifs-long-ascii` | 4.115 / 3.531 (6.015) / 8.218 | 5.714 / 6.528 / 13.924 |
+| `mixed-ifs-ascii` | 3.118 / 3.286 (6.634) / 18.703 | 5.442 / 6.719 / 23.398 |
+| `mixed-ifs-shared` | 3.428 / 3.952 (7.230) / 74.419 | 4.768 / 5.462 / 75.964 |
+| `mixed-ifs-long` | 0.859 / 0.948 (1.651) / 6.457 | 2.101 / 2.119 / 9.381 |
+| `mixed-ifs-early` | 1.387 / 1.467 (2.615) / 569.207 | 2.577 / 2.354 / 603.843 |
+| `mixed-ifs-short` | 1.802 / 1.776 (3.425) / 494.322 | 3.364 / 3.117 / 575.164 |
+| `mixed-ifs-tiny-shared-1024` | 1.522 / 1.719 (2.287) / 16.872 | 2.662 / 2.466 / 18.333 |
+| `mixed-ifs-tiny-shared-2048` | 1.653 / 1.659 (2.207) / 29.270 | 3.042 / 3.085 / 32.509 |
+| `mixed-ifs-tiny-shared-4096` | 1.969 / 1.999 (2.144) / 54.013 | 4.298 / 3.463 / 61.718 |
+| `mixed-ifs-tiny-shared-many` | 1.412 / 1.297 (1.532) / 7.956 | 2.340 / 2.116 / 9.312 |
+| `mixed-ifs-unicode-keys-4096` | 0.757 / 0.801 (1.129) / 14.407 | 1.821 / 1.718 / 15.045 |
+| `mixed-ifs-same-width` | 1.382 / 1.414 (1.513) / 13.115 | 2.424 / 2.398 / 15.328 |
+| `mixed-ifs-last-byte` | 1.451 / 1.564 (2.593) / 14.471 | 2.514 / 2.716 / 20.783 |
+| `mixed-ifs-alternating-4096` | 0.709 / 0.682 (0.951) / 7.566 | 1.655 / 1.643 / 8.983 |
+
+Independent review found that simply moving the long-IFS branch ahead
+of the short text case raised the 4,096-character shared-byte cost
+from 2.93 to 32.85 ms. In a separate run, the first trial → final tree
+gave 36.16 → 4.06 ms, array `read` 54.23 → 16.02 ms and named `read`
+53.41 → 14.56 ms. The revised path passed 846 differential records.
+
+同じ文字と異なる文字の両方で、31 バイトから 32 バイトに増やすと速くなる
+逆転を解消した。単純に分岐を移動した初版は末尾バイトを共有する文字で悪化。
+文字全体で照合できる場合を分けると、通常の分割と 2 種類の `read` で解消。
+独立レビューの比較 846 件が通過した。
+
+<a id="arg-far-1230"></a>
+## 2026-12-30 · Distant positional slices / 位置引数の末尾付近の切り出し
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8, GNU Bash 5.3.20.
+`cargo build --release --locked` with rustc 1.96.0. File / .text bytes
+`13f721d` 4,062,976 / 3,471,857 to tree `ef1a5011` 4,064,448 / 3,473,137.
+Read four characters 512 times starting eight characters before the end,
+or at the midpoint. The cold case replaces the argument on each of 300
+visits. The last three cases run 256 pairs of expansions. Interleaved ms.
+
+```sh
+taskset -c 12 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case scalar-slice-far-mixed-4096 --case scalar-slice-far-mixed-8192 --case scalar-slice-far-mixed-16384 \
+  --case scalar-slice-far-ascii-16384 --case scalar-slice-far-middle-16384 --case scalar-slice-far-cold \
+  --case scalar-slice-variable-short --case scalar-slice-arg-short --case scalar-slice-arg-utf8 \
+  --case scalar-slice-element-short --case scalar-slice-fallback-end --case scalar-slice-array-write \
+  --case scalar-slice-far-tails --case scalar-slice-far-count --case scalar-slice-far-joined
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `scalar-slice-far-mixed-4096` | 0.912 / 0.582 (0.777) / 69.748 | 2.867 / 1.811 / 82.650 |
+| `scalar-slice-far-mixed-8192` | 1.163 / 0.666 (0.861) / 162.741 | 2.052 / 1.370 / 145.426 |
+| `scalar-slice-far-mixed-16384` | 1.698 / 0.615 (0.716) / 279.429 | 2.627 / 1.562 / 262.446 |
+| `scalar-slice-far-ascii-16384` | 0.823 / 0.638 (0.780) / 55.658 | 1.654 / 1.353 / 50.722 |
+| `scalar-slice-far-middle-16384` | 1.206 / 1.189 (1.598) / 220.133 | 2.318 / 2.309 / 226.586 |
+| `scalar-slice-far-cold` | 1.806 / 1.736 (2.005) / 419.877 | 3.136 / 2.913 / 433.705 |
+| `scalar-slice-variable-short` | 6.257 / 6.399 (6.607) / 61.369 | 7.060 / 7.080 / 61.228 |
+| `scalar-slice-arg-short` | 5.745 / 5.806 (6.010) / 59.520 | 6.728 / 6.859 / 60.448 |
+| `scalar-slice-arg-utf8` | 2.148 / 2.102 (2.549) / 58.947 | 2.954 / 2.817 / 60.547 |
+| `scalar-slice-element-short` | 6.712 / 6.967 (7.598) / 70.830 | 7.613 / 7.781 / 71.208 |
+| `scalar-slice-fallback-end` | 1.922 / 1.592 (7.804) / 154.721 | 2.810 / 2.042 / 154.902 |
+| `scalar-slice-array-write` | 5.732 / 6.162 (13.527) / 138.691 | 6.325 / 7.790 / 144.676 |
+| `scalar-slice-far-tails` | 5.588 / 5.404 (7.109) / 344.809 | 6.375 / 7.106 / 333.190 |
+| `scalar-slice-far-count` | 4.012 / 5.880 (7.182) / 193.997 | 7.741 / 7.097 / 189.619 |
+| `scalar-slice-far-joined` | 3.362 / 5.085 (17.755) / 399.243 | 8.353 / 6.049 / 422.264 |
+
+Build load raised the spread in the last rows. Swap the two Tonari
+executables for a second comparison. Values below remain in old / new order.
+
+```sh
+taskset -c 20 python3 tools/bench_scripts.py "$old" --previous "$new" --bash "$bash53" \
+  --runs 9 --timing started --case scalar-slice-far-count --case scalar-slice-far-joined --case scalar-slice-far-tails \
+  --case scalar-slice-array-write --case scalar-slice-far-mixed-16384
+```
+
+| Case | Running, old / new (p95) / Bash |
+|---|---:|
+| `scalar-slice-far-count` | 0.951 / 1.002 (1.597) / 89.735 |
+| `scalar-slice-far-joined` | 1.646 / 1.029 (1.881) / 225.973 |
+| `scalar-slice-far-tails` | 0.717 / 0.763 (1.111) / 141.204 |
+| `scalar-slice-array-write` | 0.862 / 0.952 (1.109) / 53.684 |
+| `scalar-slice-far-mixed-16384` | 1.822 / 0.746 (1.099) / 317.146 |
+
+Independent review rejected immediate counting. With two 32,768-character
+arguments (`a雪é🌊` and `b川ñ🐼` repeated), 1,600 pairs of
+`x=${1:k:m}` and `y=${2:k:m}` with `k=-4` and `m=100000` went from
+1.13 to 12.36 ms. After delaying the count, seven interleaved runs gave
+0.93 → 0.93 ms. A midpoint slice followed by `${#2}` took 4.24 → 3.80 ms.
+Repeating the distant slice on one argument took 14.40 → 1.03 ms.
+
+末尾の 8 文字手前または中央から 4 文字ずつ 512 回切り出した。変更のたび
+引数を設定し直す場合と交互に使う場合も比較した。ビルド負荷の変動が
+大きかったので順序を逆にして再測定した。初回から数える案は交互の参照で
+遅くなるため棄却。繰り返しが分かるまで待つ案ではこの遅延が解消した。
+
+<a id="source-argv-1230"></a>
+## 2026-12-30 · Source arguments / source の引数
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, GNU
+`cargo build --release --locked` with rustc 1.96.0. File / .text bytes
+`7f97ce9` 4,061,216 / 3,470,385, iterator trial `fd4a4496`
+4,062,480 / 3,471,537, final `e250312c` 4,062,976 / 3,471,857.
+Pass distinct 65-byte strings to `source ./source-args.sh "$@"` 400 times.
+Check the argument count inside and outside, caller's first operand,
+`$_`, status and stderr. Compare a literal template with 128 arguments
+and 100 failed opens with one 128 KiB operand.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case source-argv-3 --case source-argv-64 --case source-argv-128 \
+  --case source-argv-256 --case source-argv-cached --case source-argv-absent
+```
+```sh
+taskset -c 24 python3 tests/compat/source_review.py "$bash53" "$new" --first "$old" \
+  --runs 21 --case source-trap-frame --case source-args --case source-path --case source-fullpath
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `source-argv-3` | 3.439 / 3.523 (4.203) / 5.280 | 5.206 / 5.567 / 7.185 |
+| `source-argv-64` | 5.571 / 5.163 (6.865) / 22.402 | 7.010 / 5.360 / 20.137 |
+| `source-argv-128` | 10.174 / 8.307 (9.669) / 55.441 | 10.215 / 8.184 / 52.722 |
+| `source-argv-256` | 12.112 / 7.779 (12.074) / 72.243 | 13.953 / 10.756 / 86.404 |
+| `source-argv-cached` | 4.933 / 4.789 (6.825) / 31.540 | 6.516 / 6.417 / 39.552 |
+| `source-argv-absent` | 1.363 / 1.364 (1.660) / 64.497 | 2.334 / 2.260 / 63.944 |
+
+The compatibility driver passed 196 witnesses. With 1,000 failed opens
+the first trial cost 12.75 → 16.34 ms on CPU 20. Deferring the last
+operand copy brought this to 11.44 [9.32, 15.00] ms. For 1,000 calls
+with 256 distinct 65-byte command-line arguments, a C.UTF-8 shell
+with a one-line `got=$#` script took 22.834 → 15.603 ms
+(Bash 142.787). Three 5-byte arguments over 6,000 calls took
+39.670 → 39.463 (Bash 56.228). The small case remains above two thirds.
+
+展開した 65 バイトの引数を 400 回渡した。引数が多いほど差が大きい。
+ループで再利用する固定引数や失敗する場合も比較した。互換性の照合は
+196 件が通過した。5 バイトの引数 3 個を渡す短い例は Bash 比 2/3 を超える。
+
+<a id="argv-count-1230"></a>
+## 2026-12-30 · Positional character counts / 位置引数の文字数
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, C.UTF-8 for slice cases.
+GNU rustc 1.96.0 `cargo build --locked --release`, file / .text bytes
+`7fc40ef` 4,060,896 / 3,470,065 to tree `bceb434d` 4,061,216 / 3,470,385.
+512 assignments of `${#1}` for each size of emoji input. The change
+control alternates two literal arguments with the same byte length and
+different character counts for 5,000 iterations. Interleaved ms.
+
+```sh
+taskset -c 4,6,8,10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 13 --timing both --case scalar-slice-count-4096 --case scalar-slice-count-8192 --case scalar-slice-count-16384 \
+  --case scalar-slice-count-change --case scalar-slice-arg-length --case bindings-0-locals \
+  --case functions-0-call --case runtime-ifs --case scalar-slice-arg-count-short \
+  --case scalar-slice-arg-count-utf8 --case scalar-slice-arg-short --case scalar-slice-arg-utf8
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `scalar-slice-count-4096` | 1.784 / 1.116 (2.600) / 56.680 | 3.784 / 2.950 / 58.030 |
+| `scalar-slice-count-8192` | 2.691 / 1.105 (3.089) / 108.896 | 5.053 / 4.008 / 114.005 |
+| `scalar-slice-count-16384` | 3.845 / 1.387 (2.377) / 196.918 | 6.404 / 3.189 / 199.539 |
+| `scalar-slice-count-change` | 4.276 / 4.498 (8.593) / 39.331 | 6.833 / 6.954 / 45.388 |
+| `scalar-slice-arg-length` | 2.301 / 1.601 (2.700) / 29.667 | 4.219 / 3.471 / 36.861 |
+| `bindings-0-locals` | 7.331 / 7.315 (8.597) / 13.331 | 9.171 / 9.429 / 16.745 |
+| `functions-0-call` | 10.350 / 10.214 (15.212) / 43.295 | 10.739 / 11.733 / 40.157 |
+| `runtime-ifs` | 7.716 / 8.278 (14.064) / 18.978 | 10.057 / 10.683 / 22.184 |
+| `scalar-slice-arg-count-short` | 7.602 / 7.482 (10.161) / 68.918 | 10.629 / 9.907 / 80.821 |
+| `scalar-slice-arg-count-utf8` | 3.091 / 2.604 (3.135) / 57.289 | 4.192 / 3.343 / 61.902 |
+| `scalar-slice-arg-short` | 8.456 / 10.170 (12.399) / 104.541 | 11.713 / 9.737 / 102.984 |
+| `scalar-slice-arg-utf8` | 2.891 / 3.325 (4.832) / 99.019 | 4.739 / 5.963 / 87.056 |
+
+Concurrent work raised variance. The same cases on CPU 22 with nine
+runs gave 8.751 → 6.655 ms on 16,384 characters, 7.574 → 7.609 changing
+arguments and 3.787 → 3.777 for ordinary splitting. On tree `eff37caa`
+before reordering the assignment probes, 11 runs gave 1.751 → 0.621,
+1.945 → 1.885 and 3.584 → 3.504 respectively. Short control differences
+varied by run. Keep the single count with no separate heap allocation.
+
+絵文字の長さを 512 回代入し、同じバイト数で文字数の異なる値への変更、
+関数呼び出し、通常の分割も照合した。他のビルドで計測のばらつきが増えた。
+短い対照例では一貫した差がなく、同じ長い引数の反復で改善を再現したため、
+追加のヒープ割り当てなしで 1 件覚える案を採用した。
+
+<a id="borrowed-slices-1230"></a>
+## 2026-12-30 · Slice assignment / 部分文字列の代入
+
+Linux x86-64 WSL2, Ryzen 9 5950X, GNU Bash 5.3.20, C.UTF-8.
+`cargo build --locked --release`, rustc 1.96.0. GNU file / .text bytes,
+`e636b21` 4,059,424 / 3,468,849, tree `5e2b3364` 4,061,024 / 3,470,193,
+tree `1f660912` 4,060,896 / 3,470,065. Use a 64-character ASCII value
+for 30,000 assignments, 256 mixed characters for 8,000 or 262,144
+bytes for 100 fallback and indexed-write checks. Interleaved medians in ms.
+Check the final result of every loop.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing both --case scalar-slice-variable-short --case scalar-slice-variable-utf8 --case scalar-slice-arg-count-short \
+  --case scalar-slice-element-short --case scalar-slice-arg-short --case scalar-slice-element-count-short \
+  --case scalar-slice-array-write --case scalar-slice-fallback-length --case scalar-slice-fallback-end
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `scalar-slice-variable-short` | 6.612 / 6.416 (6.939) / 65.757 | 7.631 / 7.824 / 69.827 |
+| `scalar-slice-variable-utf8` | 2.456 / 2.313 (3.593) / 64.392 | 4.581 / 4.122 / 63.697 |
+| `scalar-slice-arg-count-short` | 4.521 / 4.671 (9.231) / 48.826 | 5.938 / 5.667 / 46.941 |
+| `scalar-slice-element-short` | 27.963 / 7.093 (13.124) / 72.142 | 28.182 / 9.063 / 79.584 |
+| `scalar-slice-arg-short` | 20.824 / 5.963 (9.483) / 61.113 | 21.830 / 7.060 / 62.163 |
+| `scalar-slice-element-count-short` | 21.604 / 5.171 (6.396) / 48.741 | 22.213 / 6.262 / 50.546 |
+| `scalar-slice-array-write` | 6.146 / 2.587 (9.317) / 126.040 | 7.509 / 2.564 / 121.140 |
+| `scalar-slice-fallback-length` | 5.247 / 6.659 (12.213) / 42.802 | 7.412 / 7.786 / 50.983 |
+| `scalar-slice-fallback-end` | 2.282 / 2.410 (3.265) / 188.864 | 4.847 / 5.110 / 213.943 |
+
+In the first guarded version, short scalar cuts rose from 5.870 to
+6.216 ms on CPU 8 and from 5.899 to 6.201 in 21 reversed runs on CPU 10.
+Reading simple bounds first lets the scalar case return immediately.
+Independent review matched 31 additional probes against both the first
+guarded version and Bash. Reverse the order and repeat on CPU 6.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$old" --previous "$new" --bash "$bash53" \
+  --runs 15 --timing started --case scalar-slice-variable-short --case scalar-slice-arg-count-short --case scalar-slice-element-utf8 \
+  --case scalar-slice-arg-utf8 --case scalar-slice-element-count-utf8 --case scalar-slice-array-write \
+  --case scalar-slice-fallback-length --case scalar-slice-fallback-end
+```
+
+| Case | Running, old / new (p95) / Bash |
+|---|---:|
+| `scalar-slice-variable-short` | 7.101 / 6.632 (12.504) / 79.836 |
+| `scalar-slice-arg-count-short` | 5.926 / 5.173 (9.033) / 55.170 |
+| `scalar-slice-element-utf8` | 14.116 / 3.482 (5.600) / 98.614 |
+| `scalar-slice-arg-utf8` | 12.377 / 4.008 (4.673) / 100.957 |
+| `scalar-slice-element-count-utf8` | 11.947 / 4.199 (6.445) / 60.916 |
+| `scalar-slice-array-write` | 2.336 / 1.402 (1.672) / 73.313 |
+| `scalar-slice-fallback-length` | 1.941 / 2.252 (3.511) / 22.069 |
+| `scalar-slice-fallback-end` | 1.714 / 1.835 (2.604) / 168.433 |
+
+With 21 started runs in the original order on CPU 16, fallback length
+was 2.243 → 2.054 ms, fallback end 1.944 → 1.874 and the short variable
+15.241 → 15.451. The small differences change sign across runs.
+
+添字付き配列と位置引数では、切り出し前の全文複製を省いた。通常変数の短い
+切り出しが遅くなったため、副作用のない範囲指定を先に読み、通常変数は
+すぐに結果を返す形にした。順序を逆にして再測定した。別ビルド中でばらつきが
+大きい。代入先の属性で通常展開に戻る例と通常変数の小さな差は CPU 16 で
+21 回測り直すと逆転した。
+
+<a id="pipe-fragments-1230"></a>
+## 2026-12-30 · Body fragments on stdin / パイプ内の複合コマンド
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, C locale. rustc 1.96.0
+GNU `cargo build --release --locked`. `74072cd` → tree `75579b19`,
+file / .text 4,058,592 / 3,468,017 → 4,059,424 / 3,468,849 bytes.
+Interleave processes and check `END`, empty stderr and status zero.
+The first column starts after a readiness marker. Both timings include
+EOF and exit. Median ms with candidate range. Other builds were active.
+
+```sh
+taskset -c 18 python3 tools/bench_input_followups.py --fragments --runs 9 "$old" "$new" "$bash53"
+```
+
+| Body | Started, old / new [min, max] / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| array 64 | 4.617 / 2.309 [2.149, 3.073] / 2.328 | 5.428 / 3.394 / 3.825 |
+| subshell 64 | 4.719 / 2.136 [1.957, 2.310] / 1.982 | 4.967 / 3.028 / 3.385 |
+| function 64 | 5.220 / 2.251 [2.216, 2.859] / 2.297 | 5.367 / 3.448 / 3.683 |
+| array 128 | 12.889 / 3.234 [2.883, 4.098] / 3.014 | 12.505 / 3.996 / 4.621 |
+| subshell 128 | 11.942 / 2.684 [2.411, 3.113] / 2.729 | 12.430 / 3.807 / 3.842 |
+| function 128 | 14.119 / 3.202 [2.943, 4.163] / 2.990 | 15.384 / 3.635 / 4.445 |
+| array 256 | 37.029 / 4.398 [4.208, 5.120] / 4.266 | 39.898 / 5.684 / 4.992 |
+| subshell 256 | 36.284 / 3.702 [3.488, 4.210] / 3.417 | 36.617 / 4.043 / 3.638 |
+| function 256 | 44.758 / 4.737 [4.395, 4.891] / 4.637 | 46.918 / 5.815 / 5.353 |
+| single-line 256 | 4.315 / 4.097 [4.025, 5.039] / 4.003 | 5.095 / 4.357 / 4.509 |
+| nested 256 | 11.947 / 10.920 [8.587, 17.248] / 7.695 | 7.968 / 7.699 / 5.438 |
+
+For the visible response, keep each shell open, write the same 256-command
+payload after `echo READY` and time the write through the `END` line.
+After one warm-up, 11 rotated samples gave 35.931 / 2.761 / 2.765 for
+arrays, 32.720 / 1.817 / 1.760 for subshells and 42.360 / 2.780 / 3.031
+for functions. In the initial trial, `rchar` and `syscr` in
+`/proc/PID/io` increased by the same number in both shells and both
+Tonari builds, 4,635 / 2,843 / 4,891 respectively. Keep the parser
+change. One read per byte still limits throughput compared to Bash.
+The nested control remains above target. No `perf` or `strace` available.
+
+最初の列は起動済みのシェルに入力を渡して終了まで、次の列は起動込み。
+別途 256 件で次の出力までを測った。読み込み回数はバイト数と同じで変わらず、
+短いコマンドの集まりでは外側の再解析を省く効果が大きかった。Bash と同様、
+1 バイトずつの読み取りが残り、入れ子の対照例も目標に届かない。
+
+<a id="long-ifs-1230"></a>
+## 2026-12-30 · Repeated IFS lookups / 長い IFS の再検索
+
+Linux x86-64 WSL2 on a Ryzen 9 5950X, ext4, rustc 1.96.0, GNU
+`cargo build --release --locked`. Whole file / .text bytes were
+4,056,664 / 3,466,673 at `6a1bd74` and 4,058,592 / 3,468,017 at tree
+`bf04a1c8`. Bash 5.3.20, C.UTF-8 for mixed IFS. Interleaved medians
+in ms with field counts and lengths checked. At N=1024, 2048 and 4096
+use N copies of `う` for IFS and N alternating characters for 16 splits.
+
+```sh
+taskset -c 12 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing both --case mixed-ifs-alternating-1024 --case mixed-ifs-alternating-2048 --case mixed-ifs-alternating-4096 \
+  --case mixed-ifs-adjacent-4096 --case mixed-ifs-unicode-keys-4096 --case mixed-ifs-many-keys-4096 \
+  --case mixed-ifs-long --case mixed-ifs-collision --case mixed-ifs-ascii \
+  --case mixed-ifs-shared --case mixed-ifs-unicode --case mixed-ifs-last-byte \
+  --case mixed-ifs-distinct-33 --case mixed-ifs-distinct-132 --case mixed-ifs-long-ascii \
+  --case runtime-ifs-5 --case mixed-ifs-final-collision
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-alternating-1024` | 2.842 / 0.387 (0.462) / 1.052 | 3.830 / 1.286 / 2.417 |
+| `mixed-ifs-alternating-2048` | 10.328 / 0.591 (0.680) / 2.471 | 11.605 / 1.791 / 4.127 |
+| `mixed-ifs-alternating-4096` | 39.871 / 0.739 (1.090) / 7.231 | 39.971 / 1.562 / 8.402 |
+| `mixed-ifs-adjacent-4096` | 0.576 / 0.548 (0.799) / 6.748 | 1.702 / 1.567 / 8.392 |
+| `mixed-ifs-unicode-keys-4096` | 20.267 / 0.907 (1.322) / 14.082 | 20.667 / 2.022 / 15.559 |
+| `mixed-ifs-many-keys-4096` | 30.252 / 1.106 (1.381) / 10.647 | 30.017 / 1.945 / 11.708 |
+| `mixed-ifs-long` | 0.800 / 0.780 (0.932) / 5.743 | 2.151 / 1.918 / 7.511 |
+| `mixed-ifs-collision` | 1.332 / 1.320 (2.221) / 15.764 | 2.014 / 1.924 / 16.395 |
+| `mixed-ifs-ascii` | 2.944 / 2.749 (4.263) / 18.075 | 3.621 / 3.512 / 18.137 |
+| `mixed-ifs-shared` | 2.681 / 2.678 (3.025) / 57.782 | 4.210 / 3.821 / 60.502 |
+| `mixed-ifs-unicode` | 2.722 / 2.669 (2.837) / 17.951 | 4.264 / 4.022 / 20.181 |
+| `mixed-ifs-last-byte` | 1.249 / 1.151 (1.273) / 13.051 | 2.620 / 2.234 / 14.739 |
+| `mixed-ifs-distinct-33` | 11.273 / 3.600 (3.901) / 6.483 | 12.179 / 4.833 / 7.960 |
+| `mixed-ifs-distinct-132` | 11.277 / 3.802 (4.150) / 11.152 | 12.629 / 5.044 / 12.819 |
+| `mixed-ifs-long-ascii` | 2.702 / 2.668 (2.826) / 6.363 | 3.718 / 3.665 / 7.752 |
+| `runtime-ifs-5` | 2.453 / 2.398 (2.519) / 16.508 | 3.670 / 3.435 / 18.092 |
+| `mixed-ifs-final-collision` | 9.631 / 6.007 (6.581) / 17.334 | 11.050 / 6.983 / 20.405 |
+
+The first adaptive version (`89494d59`) raised the cost of 33 distinct
+keys from 11.97 to 16.98 ms. Requiring one collision (`92b85c38`)
+still paid to index U+10FFFD on the final byte, 12.53 → 24.66 ms on
+CPU 4. Its shared callback also slowed short sets. In 19 reversed
+samples on CPU 6, `mixed-ifs-shared` went from 2.714 to 3.539 ms.
+Keep the cold generic helper, charge replacements only and use memchr
+for ASCII probes. The second key in a pair can use one displaced entry.
+The two rare launch cases at 1,024 and 2,048 characters include startup.
+
+33 文字がすべて異なる場合や最後だけ衝突する場合の索引作成は割に合わない。
+コールバックを共通化すると短い IFS でも低下を再現した。長い IFS は別関数に
+分け、置換時の探索だけを数え、ASCII には memchr を使う。表は同じ端末で
+交互に実行し、分割数と長さを照合した結果。短い入力の起動込みの差は小さい。
+
 <a id="simple-joined-1230"></a>
 ## 2026-12-30 · Simple names across lines / 行をまたぐ単純な変数名
 

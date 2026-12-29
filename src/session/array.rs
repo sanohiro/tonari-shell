@@ -140,6 +140,7 @@ impl ArrayItems {
 pub(super) struct Records {
     text: String,
     ends: Vec<usize>,
+    shifted: bool,
 }
 
 impl Records {
@@ -198,7 +199,25 @@ impl Records {
             return true;
         }
         if i + 1 != self.ends.len() {
-            return false;
+            // Moving a compact suffix once costs less than allocating a
+            // string per record. Switch to dense storage on a second shift
+            // so repeated edits cannot move the same suffix quadratically.
+            // Keep large new strings movable, and never reallocate the
+            // packed buffer just to accommodate an interior edit.
+            let width = end - start;
+            let spare = self.text.capacity() - self.text.len();
+            if self.shifted || value.len() > 64 * 1024 || value.len() > width + spare {
+                return false;
+            }
+            self.shifted = true;
+            self.text.replace_range(start..end, value);
+            for offset in &mut self.ends[i..] {
+                *offset = *offset - width + value.len();
+            }
+            if width > value.len() {
+                self.trim_large_slack();
+            }
+            return true;
         }
         self.text.truncate(start);
         self.text.push_str(value);
@@ -340,17 +359,34 @@ impl Elements {
         self.insert_text(index, Cow::Owned(value));
     }
 
-    fn insert_text(&mut self, index: i64, value: Cow<'_, str>) {
-        if let Self::Records(rows) = self
+    // A bulk overwrite can resize thousands of strings at once. Only
+    // reuse exact fits, so growing or shrinking a row retains no slack.
+    pub(super) fn insert_record(&mut self, index: i64, line: &str) {
+        if let Self::Dense(values) = self
             && let Ok(i) = usize::try_from(index)
+            && let Some(slot) = values.get_mut(i)
+            && slot.capacity() == line.len()
         {
-            if i == rows.ends.len() {
-                rows.push(&value, None);
-                return;
-            }
-            if rows.overwrite(i, &value) {
-                return;
-            }
+            line.clone_into(slot);
+        } else if !self.write_packed(index, line) {
+            self.insert(index, line.to_owned());
+        }
+    }
+
+    fn write_packed(&mut self, index: i64, value: &str) -> bool {
+        let (Self::Records(rows), Ok(i)) = (self, usize::try_from(index)) else {
+            return false;
+        };
+        if i == rows.ends.len() {
+            rows.push(value, None);
+            return true;
+        }
+        rows.overwrite(i, value)
+    }
+
+    fn insert_text(&mut self, index: i64, value: Cow<'_, str>) {
+        if self.write_packed(index, &value) {
+            return;
         }
         self.make_writable();
         if let Self::Associative(map) = self {
@@ -2124,6 +2160,35 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_edits_move_the_suffix_at_most_once_and_keep_large_strings_movable() {
+        let mut rows = Records::default();
+        rows.push("abc", None);
+        rows.push("tail", None);
+        rows.text.shrink_to_fit();
+        assert!(!rows.overwrite(0, "longer"));
+        rows.text.reserve(128 * 1024);
+        assert!(!rows.overwrite(0, &"x".repeat(65537)));
+        assert!(rows.overwrite(0, "🌸"));
+        assert_eq!(rows.get(1), Some("tail"));
+        assert!(rows.overwrite(0, "abcd"));
+        assert!(!rows.overwrite(0, ""));
+        assert_eq!(rows.get(0), Some("abcd"));
+    }
+
+    #[test]
+    fn bulk_overwrites_reuse_only_exact_fits() {
+        let mut rows = Elements::Dense(vec!["a".repeat(64000)]);
+        for size in [64001, 1, 1] {
+            rows.insert_record(0, &"b".repeat(size));
+            let Elements::Dense(values) = &rows else {
+                panic!();
+            };
+            assert_eq!(values[0].len(), size);
+            assert_eq!(values[0].capacity(), size);
+        }
+    }
 
     #[test]
     fn overwriting_a_large_final_record_releases_its_excess_capacity() {

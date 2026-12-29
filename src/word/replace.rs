@@ -132,6 +132,16 @@ pub(super) fn literal_mapper<'a>(
     }
 }
 
+// Passing the two bytes by value lets LLVM vectorize the map.
+#[inline(never)]
+fn append_ascii_replacement(out: &mut String, text: &str, from: u8, to: u8) {
+    assert!(from.is_ascii() && to.is_ascii());
+    out.reserve(text.len());
+    // SAFETY: Neither byte can be part of a multibyte character. The
+    // infallible map appends a complete UTF-8 string to the reserved space.
+    unsafe { out.as_mut_vec() }.extend(text.bytes().map(|b| if b == from { to } else { b }));
+}
+
 fn write_literal(
     out: &mut String,
     text: &str,
@@ -140,6 +150,14 @@ fn write_literal(
     replacement: &str,
     all: Option<&memchr::memmem::Finder<'_>>,
 ) {
+    if all.is_some()
+        && let ([from], [to]) = (needle.as_bytes(), replacement.as_bytes())
+    {
+        out.reserve(text.len());
+        out.push_str(&text[..index]);
+        append_ascii_replacement(out, &text[index..], *from, *to);
+        return;
+    }
     // Deleting repeated matches can leave a tiny result in a long-lived variable.
     if all.is_none() || replacement.len() >= needle.len() {
         out.reserve(text.len() - needle.len() + replacement.len());
@@ -249,7 +267,40 @@ pub(crate) fn substitute(
     mode: ReplaceMode,
     expand_amp: bool,
 ) -> String {
-    trim_string(substitute_inner(text, compiled, template, mode, expand_amp))
+    substitution_mapper(compiled, template, mode, expand_amp)(text)
+}
+
+pub(super) fn substitution_mapper<'a>(
+    compiled: &'a crate::pattern::ParameterPattern<'_>,
+    template: &'a str,
+    mode: ReplaceMode,
+    expand_amp: bool,
+) -> impl Fn(String) -> String + 'a {
+    let expand_amp = expand_amp && template.contains(['\\', '&']);
+    let identity = expand_amp && template == "&";
+    let pattern = compiled.text;
+    let trailing = !identity && crate::pattern::trailing_escape(pattern);
+    // ParameterPattern has already compiled every folded glob and extglob.
+    // The remaining literal and its encoding are shared by all the fields.
+    let literal = compiled
+        .fold
+        .filter(|_| !identity && !trailing && !pattern.is_empty() && compiled.group.is_none())
+        .map(|locale| {
+            let needle = crate::pattern::unescape(pattern);
+            let ascii = needle.is_ascii();
+            (locale, needle, ascii)
+        });
+    move |text| {
+        if identity {
+            return trim_string(text);
+        }
+        let folded = literal
+            .as_ref()
+            .map(|(locale, needle, ascii)| (*locale, needle.as_ref(), *ascii));
+        trim_string(substitute_inner(
+            text, compiled, template, mode, expand_amp, trailing, folded,
+        ))
+    }
 }
 
 fn substitute_inner(
@@ -258,16 +309,14 @@ fn substitute_inner(
     template: &str,
     mode: ReplaceMode,
     expand_amp: bool,
+    trailing: bool,
+    folded: Option<(crate::session::CharacterLocale, &str, bool)>,
 ) -> String {
     let pattern = compiled.text;
     let fold = compiled.fold;
     let extglob = compiled.extended;
     use ReplaceMode::*;
-    let expand_amp = expand_amp && template.contains(['\\', '&']);
-    if expand_amp && template == "&" {
-        return text;
-    }
-    if crate::pattern::trailing_escape(pattern) {
+    if trailing {
         if mode == Suffix
             && !pattern[..pattern.len() - 1].bytes().all(|c| c == b'?')
             && let Some(cut) = crate::pattern::trim_boundary(&text, compiled, false, true)
@@ -339,14 +388,9 @@ fn substitute_inner(
         }
         return out;
     }
-    if let Some(locale) = fold
-        && !pattern.is_empty()
-        // ParameterPattern already compiled every folded glob and extglob.
-        && compiled.group.is_none()
-    {
-        let needle = crate::pattern::unescape(pattern);
+    if let Some((locale, needle, ascii)) = folded {
         if mode == Suffix {
-            if let Some(prefix) = crate::pattern::strip_folded_suffix(&text, &needle, locale) {
+            if let Some(prefix) = crate::pattern::strip_folded_suffix(&text, needle, locale) {
                 let cut = prefix.len();
                 let replacement = literal_replacement(template, &text[cut..], expand_amp);
                 let replacement = replacement.into_owned();
@@ -361,7 +405,7 @@ fn substitute_inner(
                 return false;
             }
             let Some(n) =
-                width.or_else(|| crate::pattern::folded_prefix(&text[start..], &needle, locale))
+                width.or_else(|| crate::pattern::folded_prefix(&text[start..], needle, locale))
             else {
                 return false;
             };
@@ -373,10 +417,7 @@ fn substitute_inner(
         let mut replace_at = |start| emit(start, None);
         if mode == Prefix {
             replace_at(0);
-        } else if locale != crate::session::CharacterLocale::Turkic
-            && text.is_ascii()
-            && needle.is_ascii()
-        {
+        } else if locale != crate::session::CharacterLocale::Turkic && text.is_ascii() && ascii {
             if needle.len() > text.len() {
                 return text;
             }
@@ -396,10 +437,23 @@ fn substitute_inner(
                 memchr::memmem::find_iter(lower.as_bytes(), pattern.as_bytes())
                     .any(&mut replace_at);
             }
+        } else if let Some(first) = needle.chars().next()
+            && first.len_utf8() == needle.len()
+        {
+            // A folded scalar may have a different UTF-8 width. Emit the
+            // original span directly, including for ampersand expansion.
+            let folded = crate::pattern::lower_char(first, locale);
+            for (at, c) in text.char_indices() {
+                if (c == first || crate::pattern::lower_char(c, locale) == folded)
+                    && emit(at, Some(c.len_utf8()))
+                {
+                    break;
+                }
+            }
         } else if needle.len() <= 32 {
             text.char_indices().any(|(start, _)| replace_at(start));
         } else {
-            folded_starts(&text, &needle, locale, |start, n| emit(start, Some(n)));
+            folded_starts(&text, needle, locale, |start, n| emit(start, Some(n)));
         }
         if copied == 0 {
             return text;
@@ -662,6 +716,26 @@ fn substitute_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_replacement_reuses_the_assignment_buffer() {
+        let text = format!("{}-a", "雪".repeat(32768));
+        let mut out = String::with_capacity(text.len());
+        let start = out.as_ptr();
+        for _ in 0..2 {
+            out.clear();
+            assert!(literal_into(
+                &mut out,
+                &text,
+                "-",
+                "_",
+                ReplaceMode::All,
+                false
+            ));
+            assert_eq!(out.as_ptr(), start);
+            assert_eq!(out.strip_suffix("_a"), text.strip_suffix("-a"));
+        }
+    }
 
     #[test]
     fn shrinking_large_text_releases_excess_capacity() {

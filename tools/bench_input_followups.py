@@ -5,6 +5,47 @@ import statistics
 import subprocess
 import time
 
+from bench_io import expect_line, sample_process
+
+
+def fragments(args):
+    """Keep stdin a pipe and compare the same payload before and after startup."""
+    for n in (64, 128, 256):
+        for name, unit in (
+            ("array", "aNN=(\n'x y' z\n)\n"),
+            ("subshell", "(\n: NN\n)\n"),
+            ("function", "fNN() {\n: NN\n}\n"),
+            ("single-line", "aNN=('x y' z)\n"),
+            ("nested", "if false; then\n:\nfi\n"),
+        ):
+            body = "".join(unit.replace("NN", f"{i:04d}") for i in range(n))
+            if name == "nested":
+                body = "(\n" + body + ")\n"
+            source = f"if false; then\n{body}fi\necho END\n".encode()
+            for started in (False, True):
+                samples = {shell: [] for shell in args.shell}
+                for i in range(args.runs + 1):
+                    offset = i % len(args.shell)
+                    for shell in args.shell[offset:] + args.shell[:offset]:
+                        start = time.monotonic_ns()
+                        with sample_process([shell, "--noprofile", "--norc"], stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}) as proc:
+                            if started:
+                                proc.stdin.write(b"echo READY\n")
+                                proc.stdin.flush()
+                                expect_line(proc.stdout, b"READY\n")
+                                start = time.monotonic_ns()
+                            out, err = proc.communicate(source, timeout=15)
+                            elapsed = (time.monotonic_ns() - start) / 1e6
+                            if (proc.returncode, out, err) != (0, b"END\n", b""):
+                                raise ValueError((shell, name, proc.returncode, out, err))
+                        if i:
+                            samples[shell].append(elapsed)
+                print(name, n, "started" if started else "whole",
+                      *(f"{statistics.median(v):.3f} [{min(v):.3f}, {max(v):.3f}]"
+                        for v in samples.values()), flush=True)
+
 
 def workloads(n):
     yield "elif", ("x=z; if false; then :\n" + "".join(
@@ -56,6 +97,15 @@ def compare(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--count", action="store_true", help="compare Cachegrind I refs for short controls")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--count", action="store_true", help="compare Cachegrind I refs for short controls")
+    mode.add_argument("--fragments", action="store_true", help="time compound bodies read from a pipe")
+    parser.add_argument("--runs", type=int, default=9, help="measured rounds for --fragments")
     parser.add_argument("shell", nargs="+", help="shell executables in output column order")
-    compare(parser.parse_args())
+    args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be positive")
+    if args.fragments:
+        fragments(args)
+    else:
+        compare(args)

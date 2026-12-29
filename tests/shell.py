@@ -336,11 +336,30 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                     p = subprocess.run([sh], input=source.encode(), env=self.env, capture_output=True, timeout=5)
                     self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
 
+    def test_pipe_body_fragments_return_stdin_to_read(self):
+        for body, show, expected in (
+            ("a=(\n'fi' 'x y'\n)\na+=(\n')'\n)", 'printf "<%s>" "${a[@]}"; ', b"<fi><x y><)>"),
+            ("(\ncat <<'END'\nfi )\nEND\n)", "", b"fi )\n"),
+            ("f() {\nprintf fn\n}", "f; ", b"fn"),
+            ("function f {\nprintf fn\n}", "f; ", b"fn"),
+            ("f()\n{\nprintf fn\n}", "f; ", b"fn"),
+        ):
+            script = (f"if :; then\n{body}; fi; {show}IFS= read -r data\n"
+                      "echo BAD\nprintf '[%s]\\n' \"$data\"\n")
+            for shell in self.shells_for():
+                with self.subTest(shell=shell, body=body):
+                    p = subprocess.run([shell], input=script.encode(), env=self.env, cwd=self.cwd,
+                                       capture_output=True, timeout=5)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected + b"[echo BAD]\n", b""))
+
     def test_piped_compound_commands_are_read_once(self):
         # A pipe is parsed line by line. Rereading the whole command for every
         # command in parentheses or escaped quote took minutes at these sizes.
         n = 12000
         cases = (
+            ("if false; then\n" + "a=(\n'x y' z\n)\n(\n:\n)\nf() {\n:\n}\n" * 3000 + "fi\necho end\n", b"end\n"),
+            ("if false; then\n(\n" + "if false; then\n:\nfi\n" * n + ")\nfi\necho end\n", b"end\n"),
+            ("{ " * 510 + "\n" + ":\n" * n + "}; " * 510 + "\necho end\n", b"end\n"),
             *((opening + "\n" + f"if [ $x = a ]; then\n echo b\nfi\n" * n + "echo end\n" + closing + "\n", b"end\n")
               for opening, closing in (("(", ")"), ("y=$(", ")\necho $y"), ("cat <(", ")"), ("f() (", ")\nf"))),
             ('y="' + "".join(f'"\\"{i}\\" $x ${{x}}\n'[1:] for i in range(n)) + '"\necho ${#y}\n', None),
@@ -353,10 +372,29 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                 stdout = b"%d\n" % sum(len(f'"{i}" z z\n') for i in range(n))
             self.assertEqual(r.stdout, stdout)
 
+    def test_piped_openers_check_outer_syntax_depth(self):
+        # The final header reaches Tonari's nesting limit before EOF.
+        for depth, header in ((511, b"("), (511, b"f() {"), (511, b"f()"),
+                              (509, b"f() {\n("), (509, b"(\n(\n(")):
+            with self.subTest(depth=depth, header=header):
+                p = subprocess.Popen([TONARI], env=self.env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    p.stdin.write(b"{ " * depth + b"\n" + header + b"\n")
+                    p.stdin.flush()
+                    self.assertEqual(p.wait(timeout=5), 2)
+                finally:
+                    p.kill()
+                    out, err = p.communicate()
+                self.assertEqual(out, b"")
+                self.assertIn(b"shell syntax nesting limit exceeded", err)
+
     def test_piped_syntax_errors_do_not_wait_for_more_input(self):
         for source in (b"if true; then :\nelse :\nelif true\n", b"if true; then\nelif true; then\n",
                        b"if false; then :\nelif true; then :\nelse :\nelif true; then\n",
                        b"if false; then :\nelif true; then\nelif true; then\n",
+                       b"if :; then\na=(\nx\n); fi; )\n", b"if :; then\n(\nfi\n",
+                       b"if :; then\nf() {\n;\n", b"if :; then\nf()\n:\n",
                        b"case x in\na) case y in\n b) :;;\n esac\n fi\n", b'echo "a\n\\\0x\n'):
             for shell in self.shells_for() if b"\0" not in source else (TONARI,):
                 with self.subTest(shell=shell, source=source):
@@ -2520,6 +2558,38 @@ printf '%s\n' "${m[@]: -2:1}" """, 0, b"1\n0:1\n0:2\nb:1\n0:1\n0:1\nb:1\n0\nyes\
 unset 'a[800]' 'a[-1]'; a+=('four'); a[0]=zero; unset 'a[1]'; a+=(end)
 printf '<%s>' "${!a[@]}"; echo; printf '<%s>' "${a[@]}"; echo""",
                      0, b"<0><2><3>\n<zero><four><end>\n", minimum=4)
+
+    def test_positional_counts_follow_offsets_replacements_and_frames(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        (self.cwd / "counts").write_text('echo "source ${#1}"; shift; echo "shift ${#1}"\n')
+        self.compare(r"""set -- aaaa 🌊 éé
+f() { echo "fn ${#1}"; shift; echo "shift ${#1}"; }
+for v; do
+    echo "$v ${#1} ${#1}"
+    shift
+done
+for v in 1 2; do
+    set -- aaaa éé; n=${#1}; set -- 🌊 éé; m=${#1}; echo "$n $m"
+done
+echo "before ${#1}"
+f éé aaaa
+. ./counts aaaa éé
+echo "after ${#1}"
+shift 3 2>/dev/null || echo "failed ${#1}"
+shift; echo "last ${#1}"
+""", 0, ("aaaa 4 4\n🌊 1 1\néé 2 2\n4 1\n4 1\nbefore 1\nfn 2\nshift 4\n"
+         "source 4\nshift 2\nafter 1\nfailed 1\nlast 2\n").encode())
+
+    def test_positional_slice_uses_current_character_count(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare("""s=a雪é🌊; for ((i=0;i<9;++i)); do s+=$s; done
+set -- "$s" "x$s"
+x=; k=2044
+for arg; do
+    x=${1:k:4}; echo "${#1}/$x/${1:k:4}/${1: -2044:4}"
+    shift
+done
+""", 0, "2048/a雪é🌊/a雪é🌊/a雪é🌊\n2049/🌊a雪é/🌊a雪é/a雪é🌊\n".encode())
 
     def test_loop_positional_snapshot_survives_replacement_and_shift(self):
         self.compare(r"""set -- 'a b' '' z
@@ -5676,6 +5746,24 @@ done""", 0, b"<AB><CD><2><5>\n<BEFORE><AB><CD><99><2><102>\n<AB><CD><2><5>\n<AB>
                 self.assertEqual((result.returncode, result.stdout), (1, b"2\n"))
                 self.assertTrue(result.stderr)
 
+    def test_mapfile_keeps_records_across_buffer_boundaries(self):
+        for n in (65532, 65533, 65534, 65535, 65536):
+            text = "x\n" * (n // 2) + "y" * (n % 2) + "🌸\n" + "雪\n" * 100 + "tail"
+            (self.cwd / "rows").write_text(text)
+            for opt in ("-t", ""):
+                items = text.splitlines(keepends=not opt)
+                self.compare(f"mapfile {opt} a <rows; " +
+                             r"""printf '<%s>' "${#a[@]}" "${a[-102]}" "${a[-2]}" "${a[-1]}" """,
+                             0, f"<{len(items)}><{items[-102]}><{items[-2]}><tail>".encode(), minimum=5)
+
+    def test_mapfile_bad_batch_leaves_file_suffix(self):
+        (self.cwd / "rows").write_bytes(b"ok\n" * 300 + b"\xff\ntail\n")
+        p = self.command(TONARI, r"""exec 3<rows; mapfile -tu3 a
+printf '%s/%s/%s' "$?" "${#a[@]}" "${a[-1]}"
+IFS= read -ru3 next; printf '/%s/%s' "$?" "$next" """)
+        self.assertEqual((p.returncode, p.stdout), (0, b"1/300/ok/0/tail"))
+        self.assertTrue(p.stderr)
+
     def test_invalid_utf8_mapfile_keeps_completed_records(self):
         for opts in ("", "-n 8", "-O 0", "-C : -c 1"):
             src = f"mapfile -t {opts} a; echo \"$?:${{a[*]}}\""
@@ -6333,6 +6421,37 @@ printf '%(%B)T\n' 0""")
             self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\nJanuary\n"), shell)
             self.assertEqual(result.stderr.count(b"unavailable_locale"), 2, (shell, result))
 
+    def test_source_arguments_preserve_loop_templates_and_last_operand(self):
+        (self.cwd / "args").write_text('printf "<%s>" "$@"; shift; return 4\n')
+        self.compare("""set -- outer caller
+for i in 1 2 3 4; do
+    . ./args one '' 'two words'
+    echo "|$?|$_|$*"
+    source ./args "$@" "end $i"
+    echo "|$?|$_|$*"
+done
+. ./args
+echo "|$?|$_|$*"
+""", 0, b"""<one><><two words>|4|two words|outer caller
+<outer><caller><end 1>|4|end 1|outer caller
+<one><><two words>|4|two words|outer caller
+<outer><caller><end 2>|4|end 2|outer caller
+<one><><two words>|4|two words|outer caller
+<outer><caller><end 3>|4|end 3|outer caller
+<one><><two words>|4|two words|outer caller
+<outer><caller><end 4>|4|end 4|outer caller
+<outer><caller>|4|./args|caller
+""", minimum=5)
+
+    def test_source_arguments_follow_path_options_and_set_scope(self):
+        (self.cwd / "change").write_text('set -- changed "$1"\n')
+        self.compare("""set -- outer caller
+f(){ source -p . -- change "$@" end; echo "$_|$*"; }
+f from function
+. -p. change "$@" tail
+echo "$_|$*"
+""", 0, b"end|from function\ntail|changed outer\n", minimum=(5, 3))
+
     def test_source_captures_top_level_debug_arguments(self):
         for content, args, expected in ((":", "", b"2|end top"), (":", " X Y", b"2|end top"),
                                         ("", " X Y", b"1|changed")):
@@ -6843,6 +6962,19 @@ r[-1]=''; r[1]=x; r[2]=more; unset 'r[0]'; r+=(fresh)
 printf '<%s>' "${!r[@]}"; echo; printf '<%s>' "${r[@]}"; echo
 """, 0, "<xy><ü><><終わり>\n<1><2><3><4>\n<x><more><><fresh>\n".encode(), minimum=4)
 
+    def test_mapfile_interior_edits_keep_following_record_boundaries(self):
+        self.compare(r"""mapfile -t a <<< $'one\n\n雪\n\nlast'
+a[1]=🌸; a[2]=abc; a[-1]+=Z
+printf '<%s>' "${a[@]}" "${a[@]:1:3}"
+IFS=; printf '<%s>' "${a[*]}"
+unset 'a[-1]'; a[2]=''; a+=(末)
+printf '<%s>' "${a[@]}"
+readarray -t a <<< $'雪\n\nlast'
+mapfile -tO0 a <<< ''
+printf '<%s>' "${a[@]}"
+""", 0, ("<one><🌸><abc><><lastZ><🌸><abc><><one🌸abclastZ>"
+         "<one><🌸><><><末><><><last>").encode(), minimum=5)
+
     def test_appends_and_arithmetic_at_the_end_of_packed_records(self):
         self.compare("""mapfile -t r < <(printf '%s\\n' '' 9 '')
 for ((i=0;i<800;i++)); do r[2]+=x; done
@@ -7223,6 +7355,24 @@ n=; n=${#1}; printf '%s/%s/%s/%s\n' "$n" "${1:0:2}" "${#10}" "${10:0:2}"
 shift; echo "${#1}/${1:0:1}"
 """, 0, "<>\n<>\n<>\n65537/雪0/65537/🚀0\n1/2\n".encode(), minimum=5)
         self.compare('set -- ""; echo "${1:0:-1}"', 1)
+
+    def test_indexed_and_positional_slice_assignments(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""a=(a雪é😃 xyz); k=1; l=2; x=; n=
+for i in 0 1 -2; do
+    x=${a[i]:k:l}; n=${#a[i]}; printf '%s/%s/%s\n' "$x" "$n" "${a[i]:k:l}"
+done
+i=0; a[i]=${a[i]: -3:-1}; n=${#a[i++]}; echo "${a[0]}/$n/$i"
+x=${a[i]:9:i++}; x=${a[9]:i++:2}; echo "<$x>/$i"
+set -- a雪é😃 xyz 3 4 5 6 7 8 9 雪猫🚀
+x=${10:1:2}; echo "$x"
+for i in 1 2; do x=${1:k:l}; echo "$x"; shift; done
+""", 0, "雪é/4/雪é\nyz/3/yz\n雪é/4/雪é\n雪é/2/1\n<>/1\n猫🚀\n雪é\nyz\n".encode(), minimum=5)
+        self.compare('set -u; a=(x); i=1; n=; n=${#a[i]}; echo "$n"; x=; x=${a[i]:1:2}',
+                     127, b"0\n", minimum=(5, 2))
+        # Bash 5.2 can lose the original element when a bound assigns to it.
+        self.compare('a=(a雪é😃); i=0; x=; x=${a[i]:(a[0]=1):2}; echo "$x/${a[0]}"',
+                     0, "雪é/1\n".encode(), minimum=(5, 3))
 
     def test_array_slice_at_greatest_representable_index(self):
         # GNU Bash 5.3 wraps the exclusive endpoint of this valid sparse array.
@@ -9301,6 +9451,66 @@ printf '[%s]' "${a[@]//$p/$r}"
          "[:miss:猫end:a**b:x * y][:miss:猫*:a**b:x * y]"
          "[][miss][猫*][a**b][x * y]").encode(), minimum=(5, 2))
 
+    def test_ascii_replacement_preserves_utf8_and_reuses_destination(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        values = ["a--b", "-雪🌊-" * 25, "", "é", "z" * 1023 + "-", "-" * 512, "a-b-c"]
+        code = r"""d=; p=-; r=_
+for s do
+    d=${s//-/_}
+    printf '<%s>' "$d" "${s/-/_}" "${s//$p/$r}" "${s//-/}" "${s//-/雪}"
+done
+a=("$@"); printf '<%s>' "${a[@]//-/_}" "${@//-/_}"
+"""
+        expected = []
+        for s in values:
+            expected.extend((s.replace("-", "_"), s.replace("-", "_", 1), s.replace("-", "_"),
+                             s.replace("-", ""), s.replace("-", "雪")))
+        expected.extend([s.replace("-", "_") for s in values] * 2)
+        for shell in self.shells_for():
+            result = self.command(shell, code, "probe", *values)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, "".join(f"<{s}>" for s in expected).encode(), b""))
+
+    def test_folded_single_character_replacement_uses_original_span(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""shopt -s nocasematch patsub_replacement
+a=("LKkK雪" "k" "ç" "" "Kk"); p=k; r='<&>'
+printf '[%s]' "${a[@]//$p/$r}" "${a[@]/$p/$r}"
+p=K; printf '[%s]' "${a[@]//$p/$r}"
+""", 0, ("[L<K><k><K>雪][<k>][ç][][<K><k>]"
+         "[L<K>kK雪][<k>][ç][][<K>k]"
+         "[L<K><k><K>雪][<k>][ç][][<K><k>]").encode(), minimum=(5, 2))
+
+    def test_empty_replacement_does_not_read_the_match_locale(self):
+        self.compare(r"""unset LC_ALL
+shopt -s nocasematch
+names=(C C)
+declare -n LC_CTYPE='names[RANDOM%2]'
+set -u; set --; a=()
+RANDOM=1; d=("${@//x/X}"); echo "${#d[@]}/$RANDOM"
+RANDOM=1; d=("${a[@]//[0-9]/X}"); echo "${#d[@]}/$RANDOM"
+""", 0, b"0/16807\n0/16807\n", minimum=(5, 2))
+
+    def test_folded_literal_mapper_preserves_array_matches(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""shopt -s nocasematch
+set --; a=(); p='a\*'
+d=("${@//$p/X}" "${a[@]//$p/X}"); echo "${#d[@]}"
+""", 0, b"0\n", minimum=(5, 2))
+        self.compare(r"""shopt -s nocasematch patsub_replacement
+a=("" "A*" "a*bA*" "雪A*🍙" "miss"); p='a\*'; r='<&>'
+printf '[%s]' "${a[@]//$p/$r}"
+printf '[%s]' "${a[@]/$p/$r}"
+set -- "${a[@]}"; printf '[%s]' "${@/#$p/$r}" "${@/%$p/$r}"
+p='雪'; printf '[%s]' "${a[@]//$p/X}"
+p='a\*'; r='&'; printf '[%s]' "${a[@]//$p/$r}"
+""", 0, ("[][<A*>][<a*>b<A*>][雪<A*>🍙][miss]"
+         "[][<A*>][<a*>bA*][雪<A*>🍙][miss]"
+         "[][<A*>][<a*>bA*][雪A*🍙][miss]"
+         "[][<A*>][a*b<A*>][雪A*🍙][miss]"
+         "[][A*][a*bA*][XA*🍙][miss]"
+         "[][A*][a*bA*][雪A*🍙][miss]").encode(), minimum=(5, 2))
+
     def test_literal_replacement_with_adjacent_and_separated_matches(self):
         needle = "雪猫"
         subjects = ["", "absent", needle, needle * 15, (needle * 17 + "x") * 2,
@@ -9891,6 +10101,69 @@ read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y" """)
                   r"""set -- $v; printf '<%s>' "$@"
 read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
         self.compare(source, 0, (f"<{left}><ab><cd><ef>" * 2).encode(), minimum=(5, 3))
+
+    def test_long_ifs_short_records_preserve_field_boundaries(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare("IFS='" + "東" * 100 + "'; v=山東山; " +
+                     r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """,
+                     0, ("<山><山>" * 2).encode(), minimum=(5, 3))
+        for size in (8, 16, 30, 31, 32, 33):
+            row = "x" * (size - 7) + "月雪:"
+            self.assertEqual(len(row.encode()), size)
+            source = (f"IFS='{'う' * 100}月:'; v='{row}'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
+            self.compare(source, 0, (f"<{'x' * (size - 7)}><雪>" * 2).encode(), minimum=(5, 3))
+
+    def test_long_ifs_shared_bytes_preserve_late_delimiters(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for left, sep, prefix in [("山岱峱" * 16, "山", "東" * 100),
+                                  ("A😁B😂" * 16, "😂", "あ" + "😀" * 100)]:
+            text = left + "tail"
+            source = (f"set -f; IFS='{prefix}{sep}'; v='{text}'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
+            fields = "".join(f"<{field}>" for field in text.split(sep))
+            self.compare(source, 0, (fields * 2).encode(), minimum=(5, 3))
+
+    def test_long_ifs_collisions_at_the_scan_budget_boundary(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        # Cycling four misses exhausts the budget after 127 characters.
+        # Nine bytes remain then, plus the padding around the 128-byte cutoff.
+        left = "!aġš" * 32
+        sep = "\U0010fffd"
+        for tail in ("", "x" * 118, "x" * 119, "x" * 120):
+            row = left + tail + sep + "end"
+            source = (f"set -f; IFS='{':' * 127}{sep}'; v='{row}'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -ra a <<< "$v"; printf '<%s>' "${a[@]}"
+read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y" """)
+            self.compare(source, 0, (f"<{left}{tail}><end>" * 3).encode(), minimum=(5, 3))
+        # Three colliding keys must retain both hits and misses.
+        source = (f"set -f; IFS='山峱{'東' * 22}'; v='{'山岱峱' * 40}end'; " +
+                  r"""set -- $v; printf '<%s>' "$@"
+read -ra a <<< "$v"; printf '<%s>' "${a[@]}" """)
+        self.compare(source, 0, (("<><岱>" * 40 + "<end>") * 2).encode(), minimum=(5, 3))
+        # With more keys than the cache can keep, mix early hits, late hits and misses.
+        source = (f"set -f; IFS='山岱{'東' * 22}崱'; v='{'山岱峱崱' * 40}end'; " +
+                  r"""set -- $v; printf '<%s>' "$@"
+read -ra a <<< "$v"; printf '<%s>' "${a[@]}" """)
+        self.compare(source, 0, (("<><><峱>" * 40 + "<end>") * 2).encode(), minimum=(5, 3))
+
+    def test_long_ifs_repeated_collisions_and_record_changes(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        # These four distinct characters have the same low six bits.
+        left = "!aġš" * 48
+        for sep in ("月", "😀", "\U0010fffd"):
+            row = left + sep + "尾:fin"
+            source = (f"set -f; v='{row}'; IFS='{'う' * 512}{sep}:'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}"
+read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y"
+IFS=:; set -- $v; printf '<%s>' "$@" """)
+            expected = (f"<{left}><尾><fin>" * 2 + f"<{left}><尾:fin><{left}{sep}尾><fin>")
+            self.compare(source, 0, expected.encode(), minimum=(5, 3))
 
     def test_count_pipeline(self):
         for name in ["alpha", "beta", "count"]:
@@ -12587,6 +12860,17 @@ printf '%s/%s/%s' "$0" "${private-unset}" "$2"; exit 19; fi
         chain.chmod(0o755)
         self.compare('private=parent; ./chain 40', 19, b"./chain/unset/")
         self.compare('private=parent; ./chain 0 "two words"', 19, b"./chain/unset/two words")
+
+    def test_mapfile_origin_reuses_records_and_appends(self):
+        self.compare(r"""mapfile -t a <<< $'head\nabc\n\ntail'
+readarray -tO1 a <<< $'雪\n'
+printf '<%s>' "${a[@]}"
+mapfile -tO3 a <<< $'x\ny\nz'
+printf '<%s>' "${a[@]}"
+mapfile -tO1 a <<< $'longer\n新'
+printf '<%s>' "${a[@]}" """, 0,
+                     "<head><雪><><tail><head><雪><><x><y><z><head><longer><新><x><y><z>".encode(),
+                     minimum=4)
 
     def test_mapfile_origin_keeps_surrounding_and_sparse_indices(self):
         self.compare("""a=([0]=keep [2]=previous [4]=tail [81]=sparse)

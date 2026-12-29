@@ -2646,7 +2646,7 @@ fn scan(
             Some(Token::EndArm(_))
         )
     {
-        return Err(Error::Incomplete(Incomplete::CompoundEnd("esac")));
+        return Err(Error::Incomplete(Incomplete::CompoundEnd("esac", 0)));
     }
     if substitution || brace_substitution {
         return Err(Error::incomplete_message(

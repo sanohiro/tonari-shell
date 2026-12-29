@@ -24,6 +24,15 @@ def eval_loop(body, check, expected, setup="", count=2000):
     return (f'{setup}\nfor ((i=0; i<{count}; i++)); do {body}; done\n{check}', expected)
 
 
+def source_arguments(n, cached=False):
+    values = [f"{i:04}-" + "q" * 60 for i in range(n)]
+    caller = ["outer", "caller"] if cached else values
+    args = " ".join(values) if cached else '"$@"'
+    return eval_loop(f"source ./source-args.sh {args}", 'echo "$got/$#/$1/$_"',
+                     f"{n}/{len(caller)}/{caller[0]}/{values[-1]}",
+                     "set -- " + " ".join(caller), 400)
+
+
 # The last command prints a result that the driver checks on every run.
 def late_case(count, mode):
     misses = [f"no{i}" for i in range(count)]
@@ -330,10 +339,64 @@ echo "$i"
         "printf -v s '%065536d' 0; set -- 雪$s", 1000),
     "scalar-slice-arg-length": eval_loop('x=${#1}', 'echo "$x"', "65537",
         "printf -v s '%065536d' 0; set -- 雪$s", 500),
+    **{f"scalar-slice-count-{n}": eval_loop('n=${#1}', 'echo "$n"', str(n),
+        "n=; set -- " + "🌊" * n, 512) for n in (4096, 8192, 16384)},
+    "scalar-slice-count-change": eval_loop('set -- aaaa; n=${#1}; set -- 🌊; m=${#1}',
+        'echo "$n $m"', "4 1", "n=; m=", 5000),
+    **{f"scalar-slice-far-{kind}-{n}": eval_loop('x=${1:k:4}', 'echo "$x"', text[k:k+4],
+        f"x=; k={k}; set -- {text}", 512)
+       for n in (4096, 8192, 16384)
+       for kind, text, k in [("ascii", "abcd" * (n // 4), n - 8),
+                             ("mixed", "a雪é🌊" * (n // 4), n - 8),
+                             ("middle", "a雪é🌊" * (n // 4), n // 2)]},
+    "scalar-slice-far-cold": eval_loop('set -- "$s"; x=${1:16376:4}', 'echo "$x"', "a雪é🌊",
+        "x=; s=" + "a雪é🌊" * 4096, 300),
+    **{f"scalar-slice-far-{label}": eval_loop(body, 'echo "$x/$y"', expected,
+        "x=; y=; set -- " + "a雪é🌊" * 2048 + " " + "b川ñ🐼" * 2048, 256)
+       for label, body, expected in [
+           ("tails", "x=${1: -4:100000}; y=${2: -4:100000}", "a雪é🌊/b川ñ🐼"),
+           ("count", "x=${1:4096:4}; y=${#2}", "a雪é🌊/8192"),
+           ("joined", 'x="[${1:8184:4}]"; y="${1:8188:4}"', "[a雪é🌊]/a雪é🌊")
+       ]},
+    **{f"scalar-slice-{label}-{kind}": eval_loop(
+        'x=${' + expr + '}', 'echo "$x"', str(len(text)) if expr.startswith("#") else text[2:5],
+        f"s='{text}'; set -- \"$s\"; a=(\"$s\"); j=0; k=2; l=3; x=", count)
+       for label, expr in [("arg", "1:k:l"), ("element", "a[j]:k:l"), ("element-count", "#a[j]"),
+                           ("arg-count", "#1"), ("variable", "s:k:l")]
+       for kind, text, count in [("short", "abcd" * 16, 30000), ("utf8", "a雪é😃" * 64, 8000)]},
+    **{f"scalar-slice-fallback-{label}": eval_loop(
+        'n=${' + expr + '}', 'echo "$n"', expected,
+        "printf -v t '%0262144d' 0; a=(\"$t\"); set -- \"$t\"; n=(0); k=262143", 100)
+       for label, expr, expected in [("length", "#a[0]", "262144"), ("end", "1:k:1", "0")]},
+    "scalar-slice-array-write": eval_loop('n[0]=${a[0]:1:1}', 'echo "${n[0]}"', "0",
+        "printf -v t '%0262144d' 0; a=(\"$t\"); n=(x)", 100),
     "scalar-slice-cold": eval_loop('v=$s; x=${v:128:1}', 'echo "$x"', "0",
         "printf -v s '%065536d' 0; v=; x=", 500),
     "scalar-slice-array": eval_loop('b=("${a[@]:1:2}")', 'echo "${b[*]}"', "one two",
         "a=(zero one two three)", 3000),
+    **{f"literal-byte-{name}": eval_loop('d=${s//-/_}', 'echo "$d"', s.replace("-", "_"),
+        f"d=; s='{s}'", reps)
+       for name, s, reps in [
+           ("short", "some-host-name", 12000),
+           ("csv", "entry-" * 512, 200),
+           ("gaps", "a-" * 2048, 40),
+           ("runs", "-" * 2048 + "a" * 2048, 40),
+           ("early", "-" + "a" * 32767, 200),
+           ("late", "a" * 32767 + "-", 200),
+           ("absent", "a" * 32768, 200),
+       ]},
+    "literal-unicode-byte": eval_loop('d=${s//-/_}', 'echo "$d"', "東京_🚀_" * 512,
+        "d=; s='" + "東京-🚀-" * 512 + "'", 40),
+    "literal-byte-array": eval_loop('d=("${a[@]//-/_}")', 'echo "${d[*]}"',
+        " ".join(f"host_{i}_name" for i in range(128)), "a=(host-{0..127}-name)", 200),
+    **{f"literal-unicode-fields-{name}-{n}": eval_loop('d=("${a[@]//$p/X}")',
+        'echo "${#d[@]}/${d[0]}/${d[-1]}"', f"{n}/x0/x{n-1}",
+        f"shopt -s nocasematch; a=(x{{0..{n-1}}}); p='{pattern}'", 2)
+       for n in (1024, 2048, 4096)
+       for name, pattern in [("escape", "\\" + "a" * n), ("plain", "a" * n), ("short", "a")]},
+    "literal-unicode-fields-hit": eval_loop('d=("${a[@]//$p/<&>}")',
+        'echo "${#d[@]}/${d[0]}/${d[-1]}"', "1024/<A*>0/<A*>1023",
+        r"shopt -s nocasematch patsub_replacement; a=('A*'{0..1023}); p='a\*'", 10),
     "literal-dense": eval_loop('d=${s//ab/X}', 'echo "${#d}/${d: -3}"', "4096/XXX",
         "s=ab; for ((j=0;j<12;j++)); do s+=$s; done; d=", 30),
     "literal-spaced": eval_loop('d=${s//ab/X}', 'echo "${#d}/${d: -4}"', "8192/X_X_",
@@ -371,6 +434,19 @@ echo "$i"
            ("needle", "printf -v p '%04096d' 0; r=X", "item", 4),
            ("template", "p=none; printf -v r '%04096d' 0", "item", 4),
        ]},
+    "literal-unicode-fields-empty": eval_loop('d=("${@//$p/X}")', 'echo "${#d[@]}"', "0",
+        r"shopt -s nocasematch; set --; printf -v p '%04096d' 0; p='\'$p", 2000),
+    **{f"literal-unicode-probe-{label}": eval_loop('d=${s//k/Q}', 'echo "$d"', expected,
+        "shopt -s nocasematch; s='" + s + "'", count)
+       for label, s, expected, count in [
+           ("ascii", "a" * 32768, "a" * 32768, 48),
+           ("mixed", "a" * 32767 + "🍙", "a" * 32767 + "🍙", 48),
+           ("kelvin", "a" * 32767 + "K", "a" * 32767 + "Q", 48),
+           ("dense", "KK" * 256, "QQ" * 256, 20),
+           ("short", "KIK🍙雪", "QIQ🍙雪", 4000),
+       ]},
+    "literal-unicode-probe-near": eval_loop('d=${s//kg/Q}', 'echo "${#d}"', "4097",
+        "shopt -s nocasematch; s='" + "K" * 4096 + "雪'", 80),
     "literal-unicode-array": eval_loop('d=("${a[@]//$p/X}")', 'echo "${#d[@]}/${d[0]}"',
         "64/雪雪雪雪雪", "shopt -s nocasematch; p=雪; for ((j=0;j<10;j++)); do p+=$p; done; "
         "a=(); for ((j=0;j<64;j++)); do a+=(雪雪雪雪雪); done", 10),
@@ -437,6 +513,56 @@ echo "$i"
        ]},
     "mixed-ifs-long-ascii": eval_loop('set -- $v', 'echo "$# $1 $4"', "4 a z",
         "IFS='" + ":" * 2048 + ";/'; v='a:b;c/z'", 2000),
+    **{f"mixed-ifs-{label}-{n}": eval_loop(
+        'set -- $v', 'echo "$# ${#1}"', f"1 {n}",
+        "set -f; IFS='" + "う" * n + "'; v='" + pattern * (n // len(pattern)) + "'", 16)
+       for label, pattern in [("alternating", "!a"), ("adjacent", "ab"),
+                              ("unicode-keys", "丂乂"), ("many-keys", "!aġš")]
+       for n in (1024, 2048, 4096)},
+    **{f"mixed-ifs-distinct-{n}": eval_loop('set -- $v', 'echo "$# ${#1}"', f"1 {n}",
+        "set -f; IFS='" + ":" * 8192 + "月'; v='" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456" * (n // 33) + "'", 800)
+       for n in (33, 132)},
+    "mixed-ifs-final-collision": eval_loop('set -- $v', 'echo "$# ${#1}"', "1 132",
+        "set -f; IFS='" + "う" * 200 + "\U0010fffd'; v='" +
+        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456" * 4)[:-1] + "p'", 5000),
+    "mixed-ifs-final-budget": eval_loop('set -- $v', 'echo "$# ${#1}"', "1 128",
+        "set -f; IFS='" + ":" * 127 + "\U0010fffd'; v='" + "!aġš" * 32 + "'", 5000),
+    **{f"mixed-ifs-early-triple-{n}": eval_loop('set -- $v', 'echo "$#:${#1}"', f"{n * 3}:0",
+        "set -f; IFS='山岱峱" + "東" * 22 + "'; v='" + "山岱峱" * n + "'", 1200)
+       for n in (85, 170, 341)},
+    "mixed-ifs-early-four": eval_loop('set -- $v', 'echo "$#:${#1}"', "1020:0",
+        "set -f; IFS='山岱峱崱" + "東" * 22 + "'; v='" + "山岱峱崱" * 255 + "'", 1200),
+    "mixed-ifs-miss-four": eval_loop('set -- $v', 'echo "$#:${#1}"', "1:240",
+        "set -f; IFS='" + "東" * 170 + "'; v='" + "山岱峱崱" * 60 + "'", 2500),
+    **{f"mixed-ifs-tiny-{label}-{n}": eval_loop(
+        'set -- $v', 'echo "$# ${#1}"', f"1 {n}",
+        f"set -f; IFS='{chars}'; v='{text[:n]}'", 800)
+       for label, chars, text in [("repeat", "う" * 4096 + "月", "x" * 32),
+                                  ("distinct", ":" * 8192 + "月", "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345")]
+       for n in (1, 8, 16, 31, 32)},
+    **{f"mixed-ifs-tiny-shared-{n}": eval_loop('set -- $v', 'echo "$#:$1"', "1:山",
+        f"set -f; IFS='{'東' * n}'; v=山", 1600) for n in (1024, 2048, 4096)},
+    "mixed-ifs-tiny-shared-many": eval_loop('set -- $v', 'echo "$#:$1"', "1:山岱峱崱嵱嶱己帱幱庱",
+        "set -f; IFS='" + "東" * 4096 + "'; v=山岱峱崱嵱嶱己帱幱庱", 200),
+    **{f"mixed-ifs-evict-{n}": eval_loop('set -- $v', 'echo "$#:${#1}"', "1:44",
+        f"set -f; IFS='{'東' * n}'; v='{'山岱峱' * 14}xx'", 64)
+       for n in (1024, 2048, 4096)},
+    **{f"mixed-ifs-evict-small-{n}": eval_loop('set -- $v', 'echo "$#:${#1}"', "1:240",
+        f"set -f; IFS='{'東' * n}'; v='{'月眈蜈霈' * 60}'", 2500)
+       for n in (22, 44, 88, 176)},
+    "mixed-ifs-evict-early": eval_loop('set -- $v', 'echo "$#"', "108",
+        "set -f; IFS='山岱峱" + "東" * 4096 + "'; v='" + "山岱峱" * 36 + "'", 200),
+    **{f"mixed-ifs-emoji-{n}": eval_loop('set -- $v', 'echo "$#:$1"', "1:" + "A😁B😂" * 16,
+        f"set -f; IFS='{'😀' * n}'; v='{'A😁B😂' * 16}'", 280) for n in (1024, 2048, 4096)},
+    **{f"mixed-ifs-emoji-{label}": eval_loop('set -- $v', 'echo "$#:$1"', "1:" + "A😁B😂" * 16,
+        f"set -f; IFS='{chars}'; v='{'A😁B😂' * 16}'", 280)
+       for label, chars in [("front", "あ" + "😀" * 4096), ("end", "😀" * 4096 + "あ"),
+                            ("many", "あ" * 5 + "😀" * 4096)]},
+    **{f"mixed-ifs-middle-{label}": eval_loop('set -- $v', 'echo "$#:$1"', "1:" + seq * 14 + "xx",
+        f"set -f; IFS='{sep * 4096}'; v='{seq * 14}xx'", 64)
+       for label, sep, seq in [("three", "山", "岱峱崱"), ("four", "😀", "🌀🍀🎀")]},
+    "mixed-ifs-evict-late": eval_loop('set -- $v', 'echo "$#:${43}"', "43:xx",
+        "set -f; IFS='" + "東" * 4096 + "山岱峱'; v='" + "山岱峱" * 14 + "xx'", 64),
     "mixed-ifs-short": eval_loop('set -- $v', 'echo "$# ${#1}"', "12 0",
         "IFS='月" + "雪" * 4096 + "'; v='" + "月" * 12 + "'", 1600),
     "mixed-ifs-early": eval_loop('set -- $v', 'echo "$# ${#1}"', "22 0",
@@ -493,6 +619,10 @@ echo "$i"
     "review-pwd": ("for ((i=0;i<5000;i++)); do pwd || exit; done >/dev/null\n"
                    '[[ $(pwd) == "$PWD" ]] && echo ok', "ok"),
 
+    **{f"source-argv-{n}": source_arguments(n) for n in (3, 64, 128, 256)},
+    "source-argv-cached": source_arguments(128, cached=True),
+    "source-argv-absent": eval_loop('. ./absent "$arg"', 'echo "$?/${#_}"', "1/131072",
+        "exec 2>/dev/null; printf -v arg '%131072s' ''", 100),
     "source-functions-repeat": eval_loop(". ./source-definitions.sh", 'echo "$v"', "199", count=25),
     "source-literal-wrappers": ("".join(f"fn{k}() {{\n echo ok\n}}\n" for k in range(400))
                                 + "fn399", "ok"),
@@ -724,6 +854,13 @@ echo "$#"
     "glob-utf8-mixed-40k": ('set -- unstructured/*.txt; echo "$#"', "40000"),
     "glob-utf8-100k": ('set -- numbered/*.txt; echo "$# $1 ${100000}"',
                       "100000 numbered/記録-000000.txt numbered/記録-099999.txt"),
+    **{f"mapfile-batch-{label}": eval_loop(f"mapfile -t {option} a <batch-{label}",
+        'echo "${#a[@]}/${a[0]}/${a[8191]}"', f"8192/{row}/{row}", count=24)
+       for label, row, option in [("utf8", "雪だるま", ""), ("ascii", "abcdef", ""),
+                                  ("nul", "abcdef", "-d ''")]},
+    **{f"mapfile-batch-{n}": eval_loop(f"mapfile -t a <batch-{n}",
+        'echo "${#a[@]}/${a[1040]}"', "2080/" + "雪" * 20 + "x" * (n - 61), count=160)
+       for n in (63, 64)},
     "mapfile-wide": ('mapfile -t records <wide; echo "${#records[@]} ${#records[4095]}"', "4096 4095"),
     "external-monitored": (
         'set -m; for ((i=0; i<16; i++)); do /usr/bin/true || exit 1; done; echo "$i"', "16",
@@ -760,6 +897,18 @@ echo "$value"
         'trap : USR1; mapfile -t table < <(cat rows); echo "${#table[@]}:${table[1999]}"',
         "2000:record 1999",
     ),
+    **{f"mapfile-origin-{label}": eval_loop('mapfile -O 0 -t table <rows',
+        'echo "${#table[@]}/${table[0]}/${table[1999]}/${table[2000]-end}"',
+        "2000/record 0/record 1999/end", setup, 64)
+       for label, setup in [("packed", "mapfile -t table <rows"), ("dense", "table=({0..1999})")]},
+    **{f"mapfile-edit-{n}-{label}": eval_loop(
+        f'mapfile -t a <edit-{n}; {edit}', 'echo "${#a[@]}/${a[0]}/${a[1]}/${a[-1]}"',
+        f"{n}/{first}/{second}/{n - 1:08}", count=8)
+       for n in (25000, 50000, 100000)
+       for label, edit, first, second in [
+           ("once", "mapfile -tO0 a <<<changed", "changed", "00000001"),
+           ("equal", "mapfile -tO0 a <<<changedX", "changedX", "00000001"),
+           ("twice", "a[0]=x; a[1]=y", "x", "y")]},
     "mapfile-lines": ("""
 for ((i=0; i<16; i++)); do mapfile -t table <rows; done
 echo "${#table[@]}:${table[1999]}"
@@ -1144,6 +1293,8 @@ def main():
         (home / "rows").write_text("".join(f"record {i}\n" for i in range(2000)))
         if not args.case or "source-functions-repeat" in args.case:
             (home / "source-definitions.sh").write_text(function_source())
+        if not args.case or any(case.startswith("source-argv-") for case in args.case):
+            (home / "source-args.sh").write_text("got=$#\n")
         if not args.case or {"size-source-group", "size-source-footer"}.intersection(args.case):
             # Cross the whole-file parser threshold with identical executable bodies.
             body = "{\n" + "".join(
@@ -1179,6 +1330,15 @@ def main():
             numbered.mkdir()
             for i in range(100000):
                 (numbered / f"記録-{i:06}.txt").touch()
+        if not args.case or any(c.startswith("mapfile-batch-") for c in args.case):
+            for label, line in [("utf8", "雪だるま\n"), ("ascii", "abcdef\n"), ("nul", "abcdef\0")]:
+                (home / f"batch-{label}").write_bytes(line.encode() * 8192)
+            for n in (63, 64):
+                line = "雪" * 20 + "x" * (n - 61) + "\n"
+                (home / f"batch-{n}").write_bytes(line.encode() * 2080)
+        if not args.case or any(c.startswith("mapfile-edit-") for c in args.case):
+            for n in (25000, 50000, 100000):
+                (home / f"edit-{n}").write_text("".join(f"{i:08}\n" for i in range(n)))
         if not args.case or "mapfile-wide" in args.case:
             (home / "wide").write_bytes((b"x" * 4095 + b"\n") * 4096)
         if not args.case or "glob-subdirs" in args.case:

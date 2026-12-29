@@ -20,6 +20,7 @@ pub(crate) struct PreparedCommand {
     pub(super) empty_status: u8,
     pub(super) environment: external::ChildEnvironment,
     pub(super) read_redirect_word: bool,
+    pub(super) reusable_words: bool,
     pub(super) literal_has_keywords: bool,
     pub(super) literal_has_braces: bool,
     refresh: std::ops::Range<usize>,
@@ -58,7 +59,7 @@ fn loop_argument<'a>(word: &'a Word, session: &'a Session) -> Option<&'a str> {
         [Part::Alternative(a)] if a.quoted && plain_word_text(&a.word).is_some() => {}
         _ => return None,
     }
-    resolve_simple_rhs(session, word, &mut [0; 128])
+    resolve_simple_rhs(session, word, &mut [0; 128], None)
 }
 
 // A concatenation of literal text and quoted scalars produces one field.
@@ -224,6 +225,7 @@ impl PreparedCommand {
         Some(Box::new(Self {
             line_sizes,
             read_redirect_word: expands_read_redirect(raw_redirects),
+            reusable_words: true,
             literal_has_keywords: has_keywords,
             literal_has_braces,
             refresh,
@@ -991,6 +993,7 @@ pub(super) fn prepare_expanded(
         missing_hook: false,
         missing_path: false,
         read_redirect_word: session.prefix_ifs.is_some() && expands_read_redirect(&raw.redirects),
+        reusable_words: false,
         literal_has_keywords: false,
         literal_has_braces: false,
         refresh: 0..0,

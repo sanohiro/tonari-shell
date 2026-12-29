@@ -1,5 +1,627 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Long IFS near the end of a field / 長い IFS と入力の末尾
+
+PR #150 review of `8a35c85` found two costs in `word::long_separators`.
+With 127 colons and U+10FFFD in `IFS`, 126 evictions scan 16,506 bytes.
+For `!aġš` repeated 32 times this leaves one character. Building a
+139,264-byte bitmap for it costs more than another search. Use the
+remaining byte count to gate construction and keep using an existing
+bitmap to the end. Keep two displaced results so a cycle of three keys
+can reuse hits and misses. With more colliding keys, a previous hit
+justifies checking the first eight scalars before preparing a finder.
+Always search the full set on a prefix miss. The callback still stops
+the scan on request.
+
+PR #150 の初版で、`IFS` にコロン127個と U+10FFFD、入力に `!aġš` を
+32回指定すると、最後の1文字の直前で探索量が上限を超え、139,264 B の表を
+作っていた。残りのバイト数で作成を判断し、作成済みなら末尾まで使う。
+同じ場所に入る3文字には、追い出された2件の一致・不一致を再利用する。
+さらに多くの文字が衝突する場合、前回一致していれば先頭8文字を先に調べる。
+そこになければ全体を検索し、呼び出し側が終了を指示したら走査を止める。
+
+Check both sides of the cutoff and the late match with
+`REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k long_ifs`.
+`set --` と `read` の2形式で境界前後と末尾の区切りを照合した。
+[Timing and controls / 計測と対照例](benchmarks.md#pr150-ifs-review)
+
+## 2026-12-30 · Separate observations during PR #150 review / PR #150 のレビューで確認した別件
+
+Reproduced with both `/tmp/tonari-merge.AAllJdQs/base-release` (`15e8240`)
+and `head-release` (`8a35c85` in the same directory), `5.2.0(1)-tonari`
+on Linux x86-64 WSL2, C.UTF-8. Reference GNU Bash 5.3.20. Both
+revisions exhibit these differences. Causes remain unconfirmed.
+
+- `a=1; printf '<%s>' "${a[@]}$((a++))" "$a"` prints `<21><2>`
+  instead of `<11><2>`. With `unset a` and
+  `printf '<%s>' "${a[@]}${a:=new}" "$a"` it prints `<newnew><new>`
+  instead of `<new><new>`. The first expansion appears to see the later
+  write. With `check` as `$0`, `"${00}" "${#00}" "${00:0:2}"` also
+  gives `<><0><>` instead of `<check><5><ch>` without `set -u`.
+- Feed the script below on stdin, first through a pipe and then from a
+  regular file. Bash prints `1:E` with a here-document warning both
+  times. Tonari does the same on the pipe and prints `2:z` without a
+  warning on the file.
+- For the quoted form, send `a="$(cat <<E\nx\nE)"\nread x\n:\necho "got $x $a"\n`
+  with actual newlines through either input. Bash prints `got : x` and
+  Tonari prints `got  x`. The line containing `:` should reach `read`.
+- With `sep=:; declare -n IFS=sep; f(){ sep=Y; }; g(){ printf "<%s>" "$*"; }`,
+  run `sep=, msg=$(f <<< x; g left right) eval 'printf "%s\n" "$msg"'`
+  twice in a loop. Both Tonari versions print `<leftYright>` twice.
+  GNU Bash prints `<left:right>` twice.
+- A piped `if false; then` containing repeated multiline `x=$(` assignments
+  still shows increasing work per statement. See the
+  [separate control](benchmarks.md#pr150-pipe-control).
+
+```sh
+{
+a=$(cat <<E
+a
+E)
+read x
+echo "1:$x"
+exit
+}
+E
+)
+read y
+echo "2:$y"
+exit
+}
+z
+```
+
+Linux x86-64 WSL2、C.UTF-8 で変更前後の両方に再現した。引用した
+`${a[@]}` に続けて同じ変数を書き換えると、スカラーや未設定の変数では
+先の展開にも変更後の値が現れた。`${00}` とその長さ・部分文字列は
+`set -u` なしでも `$0` と異なる。上の入力は通常ファイルを標準入力にした
+ときだけ、パイプなら `read` に渡る `E` が渡らず、後の `z` まで進んだ。
+引用付きの短縮終端ではどちらの入力でも `:` の行が `read` に渡らなかった。
+`IFS` を名前参照にした上記の例では、結合に使われた文字が Bash の
+`:` に対して `Y` だった。パイプで複数行のコマンド置換を繰り返す場合も、
+変更前後ともに文あたりの時間が増えた。
+いずれも原因未確認で、今回の変更とは別に記録する。
+
+## 2026-12-30 · Combined verification after #149 / #149 後のまとめての検証
+
+Compared the code at `6a1bd74` and review tree `539c8a33` on Linux
+x86-64 WSL2. [Native distribution measurements](benchmarks.md#perf-loop-1230)
+include the controls, file size and .text. No new dependency. Formatting,
+174 Rust tests, Clippy with warnings denied and `cargo check --locked`
+for `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin` passed.
+No native arm64 or macOS timings. Docker was unavailable.
+
+`REFERENCE_BASH=/path/to/bash53 taskset -c 26,28,30 python3 tests/shell.py /path/to/tonari`
+on the GNU builds gave 1,124 tests, 12 failures, 1 error and 10 skips
+on the base. The final run gave 1,142 tests, 13 failures, 2 errors and
+10 skips. The two extra names also failed on the base in separate reruns.
+See the CHLD and export completion observations below. Rerunning 13
+affected methods with the same final test driver gave 12 failures and
+2 errors on the original executable and 12 failures and 1 error on the
+candidate. Outstanding results include login profile output from Pengwin
+and `rbenv` in `/etc/profile.d/ruby.sh`, Alt-Enter, completion, reverse
+search and prompt editing. The complete local suite remains red.
+
+Focused coverage of field splitting, replacement, slices, source arguments,
+pipe input and array reads passed 125 tests on each of GNU and static musl
+with Bash 5.3.20. Repeated on musl with Bash 5.2.37. An extra 600 scripts
+(seed 20261230, eight edits each) compared assignment, append, `unset`,
+`read`, `printf -v`, `mapfile` and `readarray` with mixed UTF-8 and empty
+rows. Status, indices, contents, joins and slices matched Bash and the
+base across both builds. Both memory-limit checks for array growth and
+the 44 MiB replacement checks passed on the final builds.
+
+Linux x86-64 WSL2 で配布版を含めて測定した。Rust の174件と関連する
+シェル試験125件、4,800回の配列操作が通った。Linux arm64 と macOS arm64 は
+コンパイル検査のみ。GNU 版の全体試験は1,142件中、失敗13・エラー2・スキップ10。
+変更前の全体試験と比べて増えた2件も、変更前の実行ファイルで再現した。
+ログイン設定・対話操作・子プロセス待機に関する既存の失敗は解消していない。
+
+## 2026-12-30 · One interior record edit / 配列の途中の1行を編集する
+
+Update to [the packed array measurements](benchmarks.md#retained-shell-memory).
+The first change of byte length in the middle of `Records` previously
+allocated one string per row. [Arrow's variable-length views](https://github.com/apache/arrow-rs/blob/57.0.0/arrow-array/src/array/byte_view_array.rs#L326-L338)
+can refer to separate buffers, but a 16-byte view would double the
+per-row offset storage on 64-bit systems. Keep the single end offset
+and use [String::replace_range](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/string.rs#L2075-L2092)
+once when the new row fits the allocation and is at most 64 KiB.
+Adjust all following offsets. A second width change inside the array
+uses the general representation to bound the cumulative work. Equal
+width writes and last-row changes still take the original paths.
+[Timing, memory and behavior checks](benchmarks.md#map-edit-1230)
+
+On Linux x86-64 with `ulimit -v 45056`, `mapfile -t a <<< $'w\nx\ny'`
+then `printf -v 'a[0]' '%16776960s' q` should leave `16776960/x/y`
+for `echo "${#a[0]}/${a[1]}/${a[2]}"`. Rejected trial
+`/tmp/tonari-perf2.DSnkv8DT/shift1` (`9a904b91`, `5.2.0(1)-tonari`)
+aborted on an extra copy of the large value. The revised writer and the
+base passed, including bounded and bulk reads. GNU Bash 5.3.20 needed
+more memory under that limit. Compare normal behavior without the cap.
+
+従来は配列の途中で1行の長さが変わるだけで全行を個別に確保した。全行に
+16 B の参照を持つ案ではオフセットの領域が倍になる。既存の領域に収まる
+64 KiB 以下の値なら、一度だけ後続の文字列と位置をずらす。2回目は通常の
+配列に移して連続編集の計算量を抑える。同じ長さや末尾行の書き込みは従来どおり。
+初案は上記の44 MiB制限で巨大な値を余分にコピーして異常終了した。修正版は
+`printf -v` と行数制限の有無を変えた `mapfile` のすべてで成功した。
+
+## 2026-12-30 · Intermittent suite results / 全体試験の非定常な結果
+
+On Linux x86-64 WSL2, `tests/shell.py` against GNU Bash 5.3.20.
+The executables below are `5.2.0(1)-tonari` under
+`/tmp/tonari-perf2.DSnkv8DT/`.
+
+- `last` (tree `49a8be90`), `test_process_substitution_wait_visible_to_inner_and_outer_wait`.
+  Let a gated job exit 3, release a process substitution from the CHLD trap,
+  `wait "$slow"` there and `wait -n -p got` outside. Reproduced the
+  December 6 observation of `T42T42W3/isfast0` instead of `T42W3/isfast0`
+  with exit status zero. In 18 interleaved retries on CPUs 26, 28 and
+  30 it occurred zero times on `base` and once each on `last` and
+  `prod` (`539c8a33`). Pinned to CPU 26 alone it occurred 6, 5 and
+  7 times respectively in 12 attempts. The cause remains unconfirmed.
+- `test_editor_inputrc_macro_and_shell_binding` with `rep4` (`c293b128`)
+  and Bash, C.UTF-8. Type `猫🌸`, Ctrl-X m, Ctrl-B, Ctrl-X r, Enter.
+  The result file existed but was empty instead of `ready` plus newline.
+  The failing assertion did not identify which interpreter was running.
+  Six isolated reruns each with `base` (`6a1bd74`) and `rep4` passed.
+  Cause unconfirmed.
+
+Linux x86-64 WSL2 の全体試験で、12月6日にも記録した CHLD トラップ内の
+待機結果が2回出る現象を再確認した。CPU 26 に固定すると12回のうち変更前6回、
+途中の版5回、最終候補7回で再現した。別の入力マクロ試験では作成直後のファイルが
+一度だけ空だった。失敗時のシェルは特定できず、変更前と試作版で各6回の単独
+再試験は成功した。いずれも原因未確認。
+
+## 2026-12-30 · UTF-8 at a buffer boundary / バッファ境界の UTF-8
+
+[ripgrep's line buffer](https://github.com/BurntSushi/ripgrep/blob/14.1.1/crates/searcher/src/line_buffer.rs#L406-L472)
+separates complete records from the unfinished tail.
+[simdutf8's basic API](https://github.com/rusticstuff/simdutf8/blob/v0.1.5/src/basic.rs#L1-L44)
+illustrates whole-block validation. Tonari can use `std::str::from_utf8`
+once on complete short lines with an ASCII delimiter. Sample the first and
+last 128 bytes of blocks of at least 256 bytes. Keep per-record checks
+for a non-ASCII prefix, a pending line, skipped or limited input, embedded
+NULs in non-NUL-separated data and failed validation. That preserves
+completed records and the seekable file position on error.
+[Boundary and throughput checks](benchmarks.md#map-block-1230)
+
+区切りが ASCII で短い行が続くときは、最後の区切りまでまとめて UTF-8 を
+検証する。先頭が非 ASCII の場合や、持ち越し行、件数制限、読み飛ばし、
+行中の NUL、一括検証の失敗時は行単位で処理する。異常行の前までの代入と、
+通常ファイルで次に読める位置を保つ。依存ライブラリは追加しなかった。
+
+## 2026-12-30 · Reusing mapfile destinations / mapfile の上書き先の再利用
+
+[Rust's Cow](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/borrow.rs#L196-L212)
+and [str::clone_into](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/str.rs#L206-L220)
+illustrate reusing owned storage. Pass borrowed rows from `mapfile -O`
+directly to the packed writer. For dense arrays reuse only exact capacities.
+Growing every row by one byte could otherwise double the allocation.
+On Linux x86-64 with a 100 MiB address space, the rejected
+`/tmp/tonari-perf2.DSnkv8DT/origin1` (`df9fe71c`, `5.2.0(1)-tonari`)
+aborted on 1,024 rows growing from 64,000 to 64,001 bytes and on a second
+wide array after shrinking the first. The original and revised binaries
+and Bash 5.3.20 succeeded. See [workloads and outputs](benchmarks.md#map-origin-1230).
+
+`mapfile -O` は入力行を一時文字列に変換せず、まとめて保持した領域に
+直接書き込める。通常の配列では確保済み容量と新しい行長が同じときだけ
+再利用する。初案は各行が1 B 伸びると全体の確保量が倍になり、短縮時にも
+古い領域を保持した。100 MiB 制限で再現し、修正版で両方の完走を確認した。
+
+Separate existing observation on Linux x86-64 in `base` (`6a1bd74`)
+and `end8` (`b19a7660`) under the same path, `5.2.0(1)-tonari`.
+Pass `alpha\n\xff\ntail\n` in one pipe write to
+`mapfile -t x; echo "$?:${x[*]}"; IFS= read -r next; echo "$?:$next"`.
+After reporting invalid UTF-8 both print `1:alpha` then `1:`.
+A regular file and a bounded `-n9` pipe leave `0:tail` as expected.
+`read_all` tries to rewind a nonseekable descriptor. GNU Bash 5.3.20
+accepts the invalid byte as data. The pipe discrepancy predates this
+change and remains open.
+
+同じ Linux で変更前から、不正な UTF-8 の直後に続く正常な行をパイプに
+まとめて送ると、全件読み込みのエラー後に次の `read` が EOF となる。
+通常ファイルや件数制限付きでは `tail` が残る。パイプは読み戻せず、
+GNU Bash は不正なバイトも格納する。この既存の差は未修正。
+
+## 2026-12-30 · UTF-8 separator positions / UTF-8 区切り文字の位置
+
+`long_separators` charges the bytes searched on a cache eviction. It
+therefore needs a position, even for a late hit. Rust's `find(char)` can
+verify many candidates when different characters end in the same byte.
+Use [memchr's ranking hook](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/mod.rs#L677-L691)
+to favor the suffix in its [byte pair filter](https://github.com/BurntSushi/memchr/blob/2.8.3/src/arch/all/packedpair/mod.rs#L163-L202).
+The full encoded scalar still determines the match. Test a shared prefix,
+a shared final byte, late delimiters and small sets with `tests/shell.py`
+`-k long_ifs` and the [scaling cases](benchmarks.md#ifs-suffix-1230).
+
+長い `IFS` でキャッシュの項目が入れ替わるときは、走査量を数えるため
+一致位置が要る。東と山のように最終バイトが共通の文字や、先頭が共通の
+絵文字では候補が増える。memchr に末尾側のバイトを優先させ、最終判定には
+文字全体を使う。小さい集合で準備のほうが高くつく場合も回帰試験に含めた。
+
+## 2026-12-30 · Empty replacement subjects / 空の位置引数・配列の置換
+
+The [memchr prefilter](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/searcher.rs#L877-L939)
+avoids preparation that will not pay off. In `Modification::Replace` a
+list always needs its fields. Check the list after resolving the operands
+and before looking up the locale or compiling a pattern. This removes the
+remaining preparation measured in the [previous test](benchmarks.md#fold-array-1230).
+Keep scalars eligible for the borrowed path. See the
+[updated comparison](benchmarks.md#empty-replace-1230).
+
+展開対象が配列や位置引数の一覧なら、パターンを準備する前に要素があるか
+確認する。オペランドの展開は維持し、空のときのロケール参照とパターンの
+コンパイルを省いた。スカラーの値を借りる経路は維持した。
+
+On Linux x86-64, unset `LC_ALL`, enable `nocasematch`, set `names=(C C)`
+and `declare -n LC_CTYPE='names[RANDOM%2]'`, then `set -u`, `set --`,
+`RANDOM=1`, `d=("${@//x/X}")` and `echo "${#d[@]}/$RANDOM"`.
+`/tmp/tonari-perf2.DSnkv8DT/final5` (tree `4a2d8aec`, `5.2.0(1)-tonari`)
+printed `0/10791`. With `a=()` and `d=("${a[@]//[0-9]/X}")` it printed
+`0/19566`. Resolving the locale for a match that never runs consumed
+random values. `empty1` and GNU Bash 5.2.37 and 5.3.20 all print
+`0/16807` for both. Use `tests/shell.py -k empty_replacement`.
+For nonempty `b=(xx yy)`, `d=("${b[@]//x/X}")` still leaves
+`10791` next in Tonari and `16807` in Bash. Cause of this separate
+difference unconfirmed.
+
+照合を行わない空の一覧でも、変更前はロケールを参照して `RANDOM` が進んだ。
+上記 2 例は修正後、両方の Bash と同じ値になる。要素がある場合の別の差は
+以前から残っている。こちらの原因は未確認。
+
+## 2026-12-30 · Single-character folded matches / 大文字小文字を無視する 1 文字の照合
+
+[Go EqualFold](https://github.com/golang/go/blob/go1.25.0/src/strings/strings.go#L1194-L1256)
+handles exact character equality before case conversion. Keep Tonari's
+locale-dependent mapping. With one folded scalar, compute the pattern
+value once, test each original character and pass its original byte
+span directly to the replacement writer. A single non-ASCII character
+used to cause a full prefix test at every position. Confirm with
+`tests/shell.py -k folded_single_character` and
+[the mixed-text controls](benchmarks.md#single-fold-1230).
+The first version reused the multi-character search for short patterns.
+It slowed dense hits, so keep this optimization specific to one scalar.
+
+1 文字を検索するときは照合用の小文字を一度求め、元の文字と同じなら変換を
+省く。対象に非 ASCII が 1 文字混ざるだけで全ての位置から接頭辞を比較していた。
+一致箇所は元の文字のバイト幅で渡す。`K` と `K` が一致しても `&` は元の表記を使う。
+複数文字用の検索を短いパターン全般に広げる案は密な一致で遅くなり見送った。
+
+## 2026-12-30 · Case-insensitive array substitution / 大文字小文字を無視する配列置換
+
+[The memchr Finder](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/mod.rs#L411-L469)
+retains the prepared pattern. In Tonari the case-sensitive literal mapper
+already did this. With `nocasematch`, `substitute_inner` still removed
+escapes from the same pattern for each array element. An N-byte escaped
+pattern and N short fields caused N allocations and quadratic copying,
+even on misses. Prepare the literal, ASCII flag and replacement options
+once in `substitution_mapper`. A matched `&` still uses the spelling
+in each subject. Skip preparation on an empty list. Check
+`tests/shell.py -k folded_literal_mapper` with Bash 5.3.20 and
+[the size sweep](benchmarks.md#fold-array-1230).
+
+`nocasematch` でエスケープを含む N バイトのパターンを短い N 要素に適用すると、
+全て不一致でも要素ごとにエスケープを外し、コピー量が N の二乗で増えていた。
+パターンと置換書式を展開ごとに一度準備し、`&` は一致した元の文字を使う。
+空の要素列では置換の準備を省く。配列、位置引数、接頭・接尾の指定で照合した。
+
+Separate observations on Linux x86-64 with GNU Bash 5.3.20 and
+`/tmp/tonari-perf2.DSnkv8DT/short2` (`102a081`, `5.2.0(1)-tonari`).
+For `set --` and `x=0`, `d=("${@//$((x+=1))/$((x+=2))}")` leaves
+`x=3` instead of Bash's `0`. For `a=(aaa ab)`, `"${a[@]//a/$((a[0]=3))}"`
+gives `333` and `3b` versus `3` and `3b` in Bash. For `v=abcabc` and
+`pat='#a'`, `"${v/$pat/Z}"` gives `abcabc` versus `Zbcabc`. These
+differences reproduce before this optimization. Cause unconfirmed.
+
+別件。空の位置引数での算術式の副作用、置換中に配列を変更したときに
+使われる値、変数経由で指定した先頭の `#` の扱いは変更前から GNU Bash と
+異なる。上記の入力で再現。原因未確認。今回の最適化では扱いを変えていない。
+
+## 2026-12-30 · One-byte substitutions / 1 バイトの一括置換
+
+Reading [Rust str::replace](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/str.rs#L703-L712)
+and [CPython replace_1char_inplace](https://github.com/python/cpython/blob/v3.13.0/Objects/stringlib/replace.h#L8-L35)
+suggested separating the first search from the repeated byte operation.
+In Tonari, N separated hits of `a` in `aXaY…` used N more searches
+and N adjacency checks after the first match. For an ASCII-to-ASCII
+global substitution, copy the prefix and append the mapped suffix into
+the reserved destination. A valid one-byte string cannot match any byte
+of a multibyte scalar. Keep multi-byte patterns, deletions, misses,
+first-only substitutions and identity replacements on their own paths.
+
+`aXaY…` のように一致が離れると、一致のたびに次の検索と隣接判定が必要だった。
+ASCII 1 文字同士の全置換は、最初の一致より前をコピーし、残りをまとめて
+既存の領域に書き込む。UTF-8 の複数バイト文字に ASCII のバイトは含まれない。
+複数バイトの置換、削除、一致なし、最初だけの置換、同じ値への置換は従来どおり。
+
+On Linux x86-64, `ulimit -v 45056` with
+`printf -v s "%16777216s" -a` then `d=`, `d=${s//-/_}` twice and
+`echo "${#d}"` should print `16777216`. The `str::replace` trial
+`/tmp/tonari-perf2.DSnkv8DT/rep4` (`c293b128`, `5.2.0(1)-tonari`)
+reproducibly aborted while allocating another 16 MiB. The existing
+destination was still live. The [revised implementation](benchmarks.md#byte-map-1230)
+passed even with a 40 MiB limit. Run `cargo test byte_replacement_reuses`
+and `tests/shell.py -k ascii_replacement`.
+
+標準ライブラリに処理全体を渡した試作は、元の出力を保持したまま新しい領域を
+確保する。上記の 44 MiB 制限で 2 回目に異常終了を再現した。領域を再利用
+すると 40 MiB 制限でも 16777216 を出力した。単体試験で再利用を確認する。
+
+## 2026-12-30 · Short records and long IFS / 短い入力と長い IFS
+
+For a non-ASCII `IFS` over 64 bytes, use the repeated lookup cache
+even when the subject has fewer than 32 bytes. Checking each character
+separately was more expensive than using the cache on a longer input.
+Use `memchr` for ASCII. For other scalars use `contains` when no search
+distance is needed. Rust's [char searcher](https://github.com/rust-lang/rust/blob/1.96.0/library/core/src/str/pattern.rs#L432-L464)
+tries each copy of the final UTF-8 byte. [Containment](https://github.com/rust-lang/rust/blob/1.96.0/library/core/src/str/pattern.rs#L583-L590)
+can search the complete encoding. With `東` and `山`, both ending
+in `0xb1`, this distinction determined whether the change was viable.
+Check `tests/shell.py -k long_ifs_short` with Bash 5.3.20 and the
+[31/32-byte boundary](benchmarks.md#short-ifs-1230).
+
+64 バイトを超える非 ASCII の IFS は、入力が 32 バイト未満でも検索結果を
+使い回す。ASCII は `memchr`、それ以外で検索距離が不要な場合は `contains`
+を使う。`東` と `山` は末尾が同じ `0xb1` なので、末尾の一致箇所を順に
+調べると大幅に遅くなる。通常の分割、`read` の配列と名前付き変数で検証した。
+
+## 2026-12-30 · Distant positional slices / 位置引数の末尾付近の切り出し
+
+[Ruby rb_str_subpos](https://github.com/ruby/ruby/blob/v3_4_0/string.c#L2885-L2923)
+can walk backwards for a short distance. Tonari's `stored_slice` already
+chooses the nearer end for a known length. Pass positional operands through
+that path in both prepared assignments and word expansion. A first distant
+request records the physical slot. A second request may count it. A slice
+must never discard a completed count for another argument. Otherwise two
+short suffixes with a large length bound can force two full scans per visit.
+Check `tests/shell.py -k positional_slice` with Bash 5.3.20 and the
+[alternating operands](benchmarks.md#arg-far-1230).
+
+位置引数でも、文字数が分かるときは近い端から切り出す。初回は場所だけ
+記録し、同じ引数への再要求で初めて数える。他の引数ですでに調べた文字数は
+切り出しのために追い出さない。これで長い引数を交互に使うときの全走査を
+防げる。通常の展開とループ用代入の両方で、`shift` 後の参照位置も確認した。
+
+Separate observation on Linux x86-64, cause unconfirmed. With
+`set -- abc` followed by `echo "${#18446744073709551615}/${18446744073709551615:0:1}/${1:0:1}"`,
+GNU Bash 5.3.20 prints `0/a/a`. Both
+`/tmp/tonari-perf2.DSnkv8DT/base` (`6a1bd74`) and `deep3` (`ef1a5011`)
+print `0//a` reproducibly. No change to index semantics here.
+
+別件。上記の極端な引数番号では GNU Bash の `0/a/a` に対し、変更前後の
+Tonari で `0//a` を再現した。原因未確認。今回の変更対象外とした。
+
+## 2026-12-30 · Arguments passed to source / source に渡す引数
+
+GNU Bash 5.3.20 `builtins/source.def` and `remember_args` in
+`builtins/common.c` save the caller's positional parameters for explicit
+operands. Tonari already owned the expanded strings. After the file opens,
+use [Rust Vec::split_off](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/vec/mod.rs)
+to move the string handles to the temporary argument list. Keep a copy
+of the last operand for `$_`. With at most one argument or a reusable
+literal loop template, use the original copy path. With no arguments
+the script still uses its caller's frame.
+
+引数を明示した `source` では呼び出し元の位置引数を退避する。展開済みの
+文字列を再度すべて複製していたので、ファイルが開けてから引数用の領域へ
+所有権を移す。末尾は `$_` のために残す。引数が 1 個以下の場合とループで
+使い回す固定のコマンドは従来どおり。引数なしなら呼び出し元の位置引数を使う。
+
+The first owning-iterator trial (`ea7cc62b`) cloned the last word even
+on an open failure. The revised tree `e250312c` passed 72 probes,
+including interrupted calls, redirects, `RETURN` traps and `source -p`.
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k source_arguments`
+and the [source comparisons](benchmarks.md#source-argv-1230).
+The four visits exercise setup on iteration three and reuse on four.
+
+初版では開けなかったときにも末尾をコピーしていた。修正後は割り込み、
+リダイレクト、`RETURN` トラップなど 72 件を独立に確認した。上記の試験は
+ループを 4 周し、3 周目に作るテンプレートが次の周でも使えることを確認する。
+
+## 2026-12-30 · Counting positional arguments / 位置引数の文字数
+
+A variable remembered its UTF-8 character count while every `${#1}`
+scanned the full operand again. For 4,096 reads of a 64 KiB argument,
+`word::character_count` visited 262,144 blocks instead of 64.
+[OpenJDK String](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/java.base/share/classes/java/lang/String.java#L2260-L2279)
+and [CPython Unicode](https://github.com/python/cpython/blob/v3.13.0/Objects/unicodeobject.c#L10764-L10779)
+keep a derived value with the immutable data. For Tonari, remember
+one count with the owning `Arguments`. Shared traversals include the
+physical offset. Clear the count on consuming a prefix or replacing
+literals in place. An alternating pair still scans each time.
+
+変数では文字数を再利用できたが、位置引数では同じ値を毎回数えていた。
+64 KiB を 4,096 回読む例で 1 KiB の処理回数が 262,144 回から 64 回になる。
+引数列の所有者が 1 件だけ記憶し、共有中の位置にはオフセットを含める。
+先頭を消費したり同じ領域に別の値を上書きしたりするときは無効にする。
+2 つの引数を交互に数えると引き続き毎回走査する。
+
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k positional`
+and the [count benchmarks](benchmarks.md#argv-count-1230). Review of
+`eff37caa` checked 10 tests and 15 further cases, including failed
+shifts, interrupted loops, nested snapshots and compaction.
+The same change on the selected assignment layout passed the frame checks.
+
+上記の試験で同じバイト数で文字数が違う値、関数、ファイル読み込み、
+`shift` の失敗、共有状態の解放を確認した。独立レビューは 10 試験と
+追加 15 件で問題なし。
+
+### Separate observation / 別件
+
+On Linux x86-64 WSL2, `/tmp/tonari-perf2.DSnkv8DT/base` (`6a1bd74`,
+Tonari 1.0.2, `5.2.0(1)-tonari`) with
+`-c 'set -u; echo "${00}"' shell first` reproducibly reports an unbound
+parameter and exits 127. GNU Bash 5.2.37 and 5.3.20 print `shell` and exit
+zero. The difference predates this change. Cause unconfirmed.
+
+上記の `${00}` は変更前にも再現した別件。Bash は `$0` として扱うが、
+Tonari は未設定と報告した。原因は未確認。
+
+## 2026-12-30 · Borrowing a slice subject / 部分文字列の元の値を借りる
+
+Like the guarded [Luau indexed lookup](https://github.com/luau-lang/luau/blob/658989e5a686c2983fc47bbf28c20a4733aef232/VM/src/lvmexecute.cpp#L765-L792),
+`execute::resolve_simple_rhs` can borrow a present indexed element or a
+positional argument when both bounds are simple reads. Prepared loop
+arguments need a fresh lookup on every execution. An absent element,
+an ambiguous index or a bound with side effects still needs normal
+expansion. A missing element of a populated array can have length zero
+under `set -u` while slicing that element is an error.
+
+単純な読み取りだけなら、配列要素や位置引数の値を借りて部分文字列を
+取り出せる。ループ中でも毎回現在の値を引き直す。未設定の要素、複雑な
+添字や副作用のある範囲指定は通常の展開で処理する。`set -u` では、値の入った
+配列の欠損要素で長さは 0 でも部分文字列はエラーになることがある。
+
+GNU Bash 5.3.20 `subst.c` preserves the subject before evaluating bounds.
+With `a=(a雪é😃); i=0; x=; x=${a[i]:(a[0]=1):2}; echo "$x/${a[0]}"`,
+Tonari and Bash 5.3 print `雪é/1`. Bash 5.2.37 gave inconsistent text.
+Use `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k indexed_and_positional`
+and the [assignment checks](benchmarks.md#borrowed-slices-1230).
+
+範囲の計算中に元の要素を書き換える例では、Tonari と Bash 5.3 は
+変更前の値から切り出して `雪é/1` と表示する。Bash 5.2 では出力が
+安定しなかったため、この例は 5.3 以降で照合する。
+
+Independent review found duplicate scans when a long assignment fell
+back after preparing its result. At 1 MiB, assigning the length to a
+bare array in 1,500 iterations took 26.59 → 45.50 ms. Check the destination
+before costly scans. Preserve small cuts near either end even for
+indexed writers. Review through `51e8bfef` checked 1,400 boundary cases
+against both Bash versions. The 1-byte indexed write went from 110.55
+to 15.54 ms compared with the overly broad guard under compiler load.
+
+独立レビューで、長い値の走査後に代入先の属性で通常展開に戻ると二重に
+走査する例が見つかった。高コストの走査前に代入先を調べ、両端付近の短い
+切り出しは配列への書き込みにも残した。両方の Bash と境界条件 1,400 件を
+比較した。上の 1 バイトの例は他のビルド中の参考値。
+
+## 2026-12-30 · Export completion timing / export 補完試験のタイミング
+
+On Pengwin WSL2 x86-64, `taskset -c 26 python3 tests/shell.py "$shell"
+ShellTests.test_export_completion_tab_submits_array_variable_name` again
+intermittently missed `selection` after `save QQQ_AR<Tab><Enter>`.
+Both `/tmp/tonari-pr149.Ry2gRMHF/fixed` and
+`/tmp/tonari-slices.G2VDSyM0/trial1` (Tonari 1.0.2, 5.2.0(1)-tonari)
+showed it. Expected file content was `QQQ_ARRAY`. The 112-test subset
+passed on CPUs 26,28,30 with GNU Bash 5.3.20 as reference. This resembles
+the existing prompt race. The cause of this instance is unconfirmed.
+
+Pengwin WSL2 x86-64 の上記試験で、`save QQQ_AR<Tab><Enter>` の直後に
+`QQQ_ARRAY` が入るはずの `selection` が時々見つからなかった。変更前と
+試作の両方で再現した。CPU 26,28,30、比較対象を GNU Bash 5.3.20 として
+112 試験を再実行すると全て通過した。既知の再描画との競合に似ているが
+今回の原因は未確認。
+
+## 2026-12-30 · Small commands inside an open body / 複合コマンド内の短い入力
+
+In `input::BodyFragment::extend`, a standalone `a=(`, `a+=(`, `(` or
+function header restarted parsing at the beginning of the enclosing
+condition or loop. The sum of those prefixes grew quadratically.
+[mvdan/sh's assignment parser](https://github.com/mvdan/sh/blob/v3.11.0/syntax/parser.go#L1606-L1646)
+and GNU Bash 5.3 `parse.y` (`parse_compound_assignment`) keep track of
+the local construct. Tonari remembers the expected delimiter and validates
+the original fragment. It still parses the complete command before running
+it. Keep aliases, history expansion, case patterns and closing parentheses
+with their original readers.
+
+`a=(`、`a+=(`、`(` や関数の定義開始行が単独で現れると、毎回外側の条件文や
+ループの先頭から解析していた。内側の終端を覚えて原文の断片を検証し、実行前は
+全体を解析する。別名、履歴展開、case のパターン、外側の閉じ括弧に関わる
+入力は従来の経路で読む。
+
+Review of tree `a31573ca` found the same repeated work moved into a
+long inner subshell. With 800 inner `if` commands it went from 14.2
+to 429.3 ms. A fixed cap and a check for two more levels (`5af9c2cb`)
+still delayed syntax errors across multiple headers. It also forced
+the parent to parse even plain commands again at depth 510.
+Carry the remaining syntax depth in `CompoundEnd` and bound the new
+fragment by that many bytes, since each nested level consumes at least
+one byte with alias expansion off. Keep ordinary command handling even
+at depth 510. Near the native stack floor the full parser must see
+the header too. On the GNU build `feea8dae` with `ulimit -s 512`,
+207 opening braces followed by `(` on a new line delayed a diagnostic
+until EOF. The depth depends on the build and stack. Check by flushing
+the pipe without closing the writer.
+
+初版は内側に長いサブシェルを置くと同じ再解析を起こした。固定長の上限と
+残り 2 段の確認だけでは、複数行にまたがる入れ子のエラー通知が遅れ、
+深さ 510 の単純な入力でも毎行再解析された。残りの深さを伝えて断片のバイト数を
+制限し、スタックの余裕が少ないときは外側で解析する。上記の行数はビルドに
+依存する。書き込み側を開いたまま診断を確認する。
+
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k piped_ -k pipe_body`
+and the [pipe benchmarks](benchmarks.md#pipe-fragments-1230).
+The tests check the next `read`, status, long nested groups and prompt
+errors with the writer open.
+
+上記の試験で次の `read` が受け取る行、終了状態、大きな入れ子、
+書き込み側を閉じる前の構文エラーを確認できる。
+
+Independent review of tree `75579b19` passed 54 reduced-stack checks.
+A separate 24-run comparison at 512 and 768 KiB delayed all 24 nesting
+errors in `feea8dae`. Both `74072cd` and the final build gave 23 immediate
+errors and one genuinely incomplete command, verified by closing stdin.
+The 13 focused tests passed with both GNU Bash references, as did 72
+checks of the next reader.
+
+スタックを制限した独立レビュー 54 件が通過。別に 24 回確認したところ、
+中間版では 24 回ともエラーが遅れた。変更前と修正後は各 23 回が即時に
+エラーとなり、残り 1 回は EOF でも深さ超過がないことを確認した。
+両方の Bash で関連試験 13 件と次の読み手の確認 72 件が通過した。
+
+## 2026-12-30 · Open pipe diagnostics / 閉じていないパイプの診断
+
+On Pengwin WSL2 x86-64 write `if :; then\na=(\n;\n` to a pipe, flush
+and leave the writer open. Bash 5.2.37 and 5.3.20 report the syntax error
+on stderr while waiting. Tonari 1.0.2 at `6a1bd74`
+(`/tmp/tonari-pr149.Ry2gRMHF/fixed`, `5.2.0(1)-tonari`) also waits,
+but the diagnostic only appears after `)` or EOF. Reproduced with a
+250 ms open-writer check. No body command ran. Cause unconfirmed.
+
+上記の入力をパイプに書き、書き込み側を閉じずに 250 ms 待った。
+両方の Bash は構文エラーを直ちに標準エラーに出し、入力を待ち続けた。
+Tonari は `)` または EOF まで診断が出なかった。変更前から再現し、本文は
+実行されていない。原因未確認。
+
+## 2026-12-30 · Repeated IFS lookups / 長い IFS の再検索
+
+In `word::separators`, `!` and `a` used the same one of 64 slots. Alternating
+them forced one linear search of the whole IFS per character. Keep the last
+displaced result for pairs. For larger working sets, adapt to observed
+search effort as in [memchr's prefilter](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/searcher.rs#L877-L939).
+Only replacements consume the budget, since at most 64 first touches are free.
+Use [memchr's byte search](https://github.com/BurntSushi/memchr/blob/2.8.3/src/arch/x86_64/memchr.rs)
+for ASCII, which cannot be part of a multibyte scalar.
+For records of at least 128 bytes, after searching 32 IFS lengths or
+16 KiB, whichever is larger, use an exact bit per scalar on subsequent
+misses. See [unicode-ident's bit lookup](https://github.com/dtolnay/unicode-ident/blob/1.0.24/src/lib.rs).
+The index is local to a split. At U+10FFFF it uses 139,264 bytes of bits
+plus any spare vector capacity. The callback still stops the scan early.
+
+長い IFS の検索で `!` と `a` が同じ場所を使い、交互に現れるたび全体を
+読み直していた。追い出された結果を 1 件覚え、置換時の探索量が増えた場合には
+今回の分割中だけ文字ごとのビットを引く。最初の登録は最大 64 件なので数えない。
+128 バイト以上の入力で、置換時の探索量が IFS の 32 倍と 16 KiB の大きい方に
+達した場合だけ索引を作る。ASCII は UTF-8 の途中に現れないのでバイトで探せる。
+
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k ifs`
+and the [collision and control cases](benchmarks.md#long-ifs-1230).
+The regression checks expansion, named and array `read`, a non-BMP
+separator and replacing IFS between records.
+
+上記の試験で単語分割、変数と配列への `read`、補助面の区切り文字、
+レコード間の IFS 変更を照合できる。
+
+Independent review of `89494d59` and `92b85c38` found premature builds
+on 33 distinct keys and a single final collision. Incremental review of
+`bf04a1c8` passed both cases with positional, named and array destinations,
+820 Bash comparisons, 200 randomized probes and escaped input at EOF.
+
+独立レビューで 33 文字が異なる場合と最後の 1 文字だけ衝突する場合の
+不要な索引作成を指摘された。修正後は 3 通りの分割先、Bash 比較 820 件、
+乱数試験 200 件、エスケープと入力終端を確認した。
+
 ## 2026-12-30 · Continued simple names / 単純な変数名の行継続
 
 Independent review of `d3ab5bb` found that `input::joined_quote` asked

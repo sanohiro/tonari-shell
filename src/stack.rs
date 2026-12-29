@@ -156,6 +156,15 @@ pub(crate) fn stack_budget_exceeded() -> bool {
     stack_budget_exceeded_at(std::ptr::from_ref(&marker).addr())
 }
 
+pub(crate) fn has_parser_headroom() -> bool {
+    let marker = 0u8;
+    !stack_budget_exceeded_at(
+        std::ptr::from_ref(&marker)
+            .addr()
+            .saturating_sub(SEGMENT_SIZE),
+    )
+}
+
 #[inline]
 pub(crate) fn stack_budget_exceeded_at(here: usize) -> bool {
     let floor = BUDGET.get().floor;
