@@ -9892,6 +9892,20 @@ read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y" """)
 read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
         self.compare(source, 0, (f"<{left}><ab><cd><ef>" * 2).encode(), minimum=(5, 3))
 
+    def test_long_ifs_repeated_collisions_and_record_changes(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        # These four distinct characters have the same low six bits.
+        left = "!aġš" * 48
+        for sep in ("月", "😀", "\U0010fffd"):
+            row = left + sep + "尾:fin"
+            source = (f"set -f; v='{row}'; IFS='{'う' * 512}{sep}:'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}"
+read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y"
+IFS=:; set -- $v; printf '<%s>' "$@" """)
+            expected = (f"<{left}><尾><fin>" * 2 + f"<{left}><尾:fin><{left}{sep}尾><fin>")
+            self.compare(source, 0, expected.encode(), minimum=(5, 3))
+
     def test_count_pipeline(self):
         for name in ["alpha", "beta", "count"]:
             (self.cwd / name).touch()

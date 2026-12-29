@@ -1,5 +1,59 @@
 # Startup and execution / 起動と実行性能
 
+<a id="long-ifs-1230"></a>
+## 2026-12-30 · Repeated IFS lookups / 長い IFS の再検索
+
+Linux x86-64 WSL2 on a Ryzen 9 5950X, ext4, rustc 1.96.0, GNU
+`cargo build --release --locked`. Whole file / .text bytes were
+4,056,664 / 3,466,673 at `6a1bd74` and 4,058,592 / 3,468,017 at tree
+`bf04a1c8`. Bash 5.3.20, C.UTF-8 for mixed IFS. Interleaved medians
+in ms with field counts and lengths checked. At N=1024, 2048 and 4096
+use N copies of `う` for IFS and N alternating characters for 16 splits.
+
+```sh
+taskset -c 12 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing both --case mixed-ifs-alternating-1024 --case mixed-ifs-alternating-2048 --case mixed-ifs-alternating-4096 \
+  --case mixed-ifs-adjacent-4096 --case mixed-ifs-unicode-keys-4096 --case mixed-ifs-many-keys-4096 \
+  --case mixed-ifs-long --case mixed-ifs-collision --case mixed-ifs-ascii \
+  --case mixed-ifs-shared --case mixed-ifs-unicode --case mixed-ifs-last-byte \
+  --case mixed-ifs-distinct-33 --case mixed-ifs-distinct-132 --case mixed-ifs-long-ascii \
+  --case runtime-ifs-5 --case mixed-ifs-final-collision
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-alternating-1024` | 2.842 / 0.387 (0.462) / 1.052 | 3.830 / 1.286 / 2.417 |
+| `mixed-ifs-alternating-2048` | 10.328 / 0.591 (0.680) / 2.471 | 11.605 / 1.791 / 4.127 |
+| `mixed-ifs-alternating-4096` | 39.871 / 0.739 (1.090) / 7.231 | 39.971 / 1.562 / 8.402 |
+| `mixed-ifs-adjacent-4096` | 0.576 / 0.548 (0.799) / 6.748 | 1.702 / 1.567 / 8.392 |
+| `mixed-ifs-unicode-keys-4096` | 20.267 / 0.907 (1.322) / 14.082 | 20.667 / 2.022 / 15.559 |
+| `mixed-ifs-many-keys-4096` | 30.252 / 1.106 (1.381) / 10.647 | 30.017 / 1.945 / 11.708 |
+| `mixed-ifs-long` | 0.800 / 0.780 (0.932) / 5.743 | 2.151 / 1.918 / 7.511 |
+| `mixed-ifs-collision` | 1.332 / 1.320 (2.221) / 15.764 | 2.014 / 1.924 / 16.395 |
+| `mixed-ifs-ascii` | 2.944 / 2.749 (4.263) / 18.075 | 3.621 / 3.512 / 18.137 |
+| `mixed-ifs-shared` | 2.681 / 2.678 (3.025) / 57.782 | 4.210 / 3.821 / 60.502 |
+| `mixed-ifs-unicode` | 2.722 / 2.669 (2.837) / 17.951 | 4.264 / 4.022 / 20.181 |
+| `mixed-ifs-last-byte` | 1.249 / 1.151 (1.273) / 13.051 | 2.620 / 2.234 / 14.739 |
+| `mixed-ifs-distinct-33` | 11.273 / 3.600 (3.901) / 6.483 | 12.179 / 4.833 / 7.960 |
+| `mixed-ifs-distinct-132` | 11.277 / 3.802 (4.150) / 11.152 | 12.629 / 5.044 / 12.819 |
+| `mixed-ifs-long-ascii` | 2.702 / 2.668 (2.826) / 6.363 | 3.718 / 3.665 / 7.752 |
+| `runtime-ifs-5` | 2.453 / 2.398 (2.519) / 16.508 | 3.670 / 3.435 / 18.092 |
+| `mixed-ifs-final-collision` | 9.631 / 6.007 (6.581) / 17.334 | 11.050 / 6.983 / 20.405 |
+
+The first adaptive version (`89494d59`) raised the cost of 33 distinct
+keys from 11.97 to 16.98 ms. Requiring one collision (`92b85c38`)
+still paid to index U+10FFFD on the final byte, 12.53 → 24.66 ms on
+CPU 4. Its shared callback also slowed short sets. In 19 reversed
+samples on CPU 6, `mixed-ifs-shared` went from 2.714 to 3.539 ms.
+Keep the cold generic helper, charge replacements only and use memchr
+for ASCII probes. The second key in a pair can use one displaced entry.
+The two rare launch cases at 1,024 and 2,048 characters include startup.
+
+33 文字がすべて異なる場合や最後だけ衝突する場合の索引作成は割に合わない。
+コールバックを共通化すると短い IFS でも低下を再現した。長い IFS は別関数に
+分け、置換時の探索だけを数え、ASCII には memchr を使う。表は同じ端末で
+交互に実行し、分割数と長さを照合した結果。短い入力の起動込みの差は小さい。
+
 <a id="simple-joined-1230"></a>
 ## 2026-12-30 · Simple names across lines / 行をまたぐ単純な変数名
 

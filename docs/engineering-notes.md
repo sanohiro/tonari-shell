@@ -1,5 +1,43 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Repeated IFS lookups / 長い IFS の再検索
+
+In `word::separators`, `!` and `a` used the same one of 64 slots. Alternating
+them forced one linear search of the whole IFS per character. Keep the last
+displaced result for pairs. For larger working sets, adapt to observed
+search effort as in [memchr's prefilter](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/searcher.rs#L877-L939).
+Only replacements consume the budget, since at most 64 first touches are free.
+Use [memchr's byte search](https://github.com/BurntSushi/memchr/blob/2.8.3/src/arch/x86_64/memchr.rs)
+for ASCII, which cannot be part of a multibyte scalar.
+For records of at least 128 bytes, after searching 32 IFS lengths or
+16 KiB, whichever is larger, use an exact bit per scalar on subsequent
+misses. See [unicode-ident's bit lookup](https://github.com/dtolnay/unicode-ident/blob/1.0.24/src/lib.rs).
+The index is local to a split. At U+10FFFF it uses 139,264 bytes of bits
+plus any spare vector capacity. The callback still stops the scan early.
+
+長い IFS の検索で `!` と `a` が同じ場所を使い、交互に現れるたび全体を
+読み直していた。追い出された結果を 1 件覚え、置換時の探索量が増えた場合には
+今回の分割中だけ文字ごとのビットを引く。最初の登録は最大 64 件なので数えない。
+128 バイト以上の入力で、置換時の探索量が IFS の 32 倍と 16 KiB の大きい方に
+達した場合だけ索引を作る。ASCII は UTF-8 の途中に現れないのでバイトで探せる。
+
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k ifs`
+and the [collision and control cases](benchmarks.md#long-ifs-1230).
+The regression checks expansion, named and array `read`, a non-BMP
+separator and replacing IFS between records.
+
+上記の試験で単語分割、変数と配列への `read`、補助面の区切り文字、
+レコード間の IFS 変更を照合できる。
+
+Independent review of `89494d59` and `92b85c38` found premature builds
+on 33 distinct keys and a single final collision. Incremental review of
+`bf04a1c8` passed both cases with positional, named and array destinations,
+820 Bash comparisons, 200 randomized probes and escaped input at EOF.
+
+独立レビューで 33 文字が異なる場合と最後の 1 文字だけ衝突する場合の
+不要な索引作成を指摘された。修正後は 3 通りの分割先、Bash 比較 820 件、
+乱数試験 200 件、エスケープと入力終端を確認した。
+
 ## 2026-12-30 · Continued simple names / 単純な変数名の行継続
 
 Independent review of `d3ab5bb` found that `input::joined_quote` asked

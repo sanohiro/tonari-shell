@@ -437,6 +437,18 @@ echo "$i"
        ]},
     "mixed-ifs-long-ascii": eval_loop('set -- $v', 'echo "$# $1 $4"', "4 a z",
         "IFS='" + ":" * 2048 + ";/'; v='a:b;c/z'", 2000),
+    **{f"mixed-ifs-{label}-{n}": eval_loop(
+        'set -- $v', 'echo "$# ${#1}"', f"1 {n}",
+        "set -f; IFS='" + "う" * n + "'; v='" + pattern * (n // len(pattern)) + "'", 16)
+       for label, pattern in [("alternating", "!a"), ("adjacent", "ab"),
+                              ("unicode-keys", "丂乂"), ("many-keys", "!aġš")]
+       for n in (1024, 2048, 4096)},
+    **{f"mixed-ifs-distinct-{n}": eval_loop('set -- $v', 'echo "$# ${#1}"', f"1 {n}",
+        "set -f; IFS='" + ":" * 8192 + "月'; v='" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456" * (n // 33) + "'", 800)
+       for n in (33, 132)},
+    "mixed-ifs-final-collision": eval_loop('set -- $v', 'echo "$# ${#1}"', "1 132",
+        "set -f; IFS='" + "う" * 200 + "\U0010fffd'; v='" +
+        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456" * 4)[:-1] + "p'", 5000),
     "mixed-ifs-short": eval_loop('set -- $v', 'echo "$# ${#1}"', "12 0",
         "IFS='月" + "雪" * 4096 + "'; v='" + "月" * 12 + "'", 1600),
     "mixed-ifs-early": eval_loop('set -- $v', 'echo "$# ${#1}"', "22 0",

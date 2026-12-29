@@ -1833,24 +1833,7 @@ pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &st
             }
         }
     } else if ifs.len() > 64 && !ifs.is_ascii() {
-        // Cache only the scalars this record actually asks about. Sorting
-        // a large IFS per record can cost more than all its lookups.
-        let mut recent = [None; 64];
-        for (i, sep) in text.match_indices(|c: char| {
-            let slot = &mut recent[c as usize % 64];
-            if let Some((key, found)) = *slot
-                && c == key
-            {
-                return found;
-            }
-            let found = ifs.contains(c);
-            *slot = Some((c, found));
-            found
-        }) {
-            if !visit(i, sep) {
-                break;
-            }
-        }
+        long_separators(text, ifs, visit);
     } else {
         // The last byte identifies ASCII separators exactly. For UTF-8,
         // filter on the preceding byte too before decoding the scalar.
@@ -1891,6 +1874,67 @@ pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &st
             }
         }
     }
+}
+
+#[cold]
+fn long_separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> bool) {
+    // A few distinct scalars usually cover a record. Only index the
+    // whole set if collisions or many distinct scalars cause long scans.
+    let mut recent = [None; 64];
+    let mut displaced = None;
+    // Short records cannot repay an index, and hits near the front of
+    // IFS cost less than a full scan. Count the bytes actually searched.
+    let mut budget = ifs.len().saturating_mul(32).max(16 * 1024);
+    let mut bits = Vec::new();
+    for (i, sep) in text.match_indices(|c: char| {
+        let slot = &mut recent[c as usize % 64];
+        if let Some((key, found)) = *slot
+            && c == key
+        {
+            return found;
+        }
+        if let Some((key, found)) = displaced
+            && c == key
+        {
+            return found;
+        }
+        if budget == 0 && text.len() >= 128 {
+            if bits.is_empty() {
+                bits = delimiter_bits(ifs);
+            }
+            return bits
+                .get(c as usize / 64)
+                .is_some_and(|word| word & (1u64 << (c as u32 % 64)) != 0);
+        }
+        let at = if c.is_ascii() {
+            memchr::memchr(c as u8, ifs.as_bytes())
+        } else {
+            ifs.find(c)
+        };
+        let found = at.is_some();
+        if let Some(old) = slot.replace((c, found)) {
+            // Each slot has one free first touch. Only charge evictions.
+            budget = budget.saturating_sub(at.map_or(ifs.len(), |i| i + c.len_utf8()));
+            displaced = Some(old);
+        }
+        found
+    }) {
+        if !visit(i, sep) {
+            break;
+        }
+    }
+}
+
+fn delimiter_bits(ifs: &str) -> Vec<u64> {
+    let mut bits = Vec::new();
+    for c in ifs.chars() {
+        let i = c as usize / 64;
+        if i >= bits.len() {
+            bits.resize(i + 1, 0);
+        }
+        bits[i] |= 1u64 << (c as u32 % 64);
+    }
+    bits
 }
 
 struct Fields<'a> {
