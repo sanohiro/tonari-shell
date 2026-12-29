@@ -266,6 +266,16 @@ echo "$i"
     **{f"r8-group-{label}": eval_loop(body, 'echo "$i"', "50", count=50)
        for label,body in [("status","( : )"), ("echo","( echo hi ) >/dev/null"),
            ("assign","( x=1; y=2 )"), ("cwd","( cd / && pwd ) >/dev/null")]},
+    **{f"ansi-output-{label}": eval_loop(body, 'echo "${#x}"', length, setup, 100)
+       for label, body, length, setup in [
+           ("parameter", 'x=${s@Q}', "65541", r"printf -v s '%065536d' 0; s+=$'\n'"),
+           ("printf", 'printf -v x %q "$s"', "65541", r"printf -v s '%065536d' 0; s+=$'\n'"),
+           ("limited", 'printf -v x %.4q "$s"', "4", r"printf -v s '%065536d' 0; s+=$'\n'"),
+           ("plain-limit", 'printf -v x %.4q "$s"', "4", "printf -v s '%065536d' 0"),
+           ("dense", 'printf -v x %q "$s"', "8195", r"s=$'\t'; for ((j=0;j<12;j++)); do s+=$s; done"),
+           ("mixed", 'printf -v x %q "$s"', "12291", r"s=$'x\t'; for ((j=0;j<12;j++)); do s+=$s; done"),
+           ("tsv", 'printf -v x %q "$s"', "36867", r"s=$'rowname\t'; for ((j=0;j<12;j++)); do s+=$s; done"),
+       ]},
     **{f"r8-quote-{label}": eval_loop('x=${s@'+kind+'}', check, result, setup, 200)
        for label,kind,setup,check,result in [
            ("spaces","Q","printf -v s '%65536s' ''",'echo "${#x}"',"65538"),

@@ -1,5 +1,20 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Quoting runs / 引用時の一括コピー
+
+Like [sonic-rs's formatter](https://github.com/cloudwego/sonic-rs/blob/main/src/format.rs#L452-L489),
+copy printable runs into the destination. A final newline can put the whole
+argument through `push_ansi_quote`. Consume failed blocks before probing again.
+For `%q`, classify the full input, then bound the work by precision plus enough
+bytes to complete a scalar. `%Q` cuts its input first. Check `cargo test ansi_runs`
+and `tests/shell.py -k printf_q_precision`. Independent review of `2c038023`
+checked 455 boundary inputs and the [short TSV regression](benchmarks.md#ansi-output-1230).
+
+末尾の改行だけで引数全体が ANSI 引用になる。通常部分はまとめてコピーし、
+一括処理できなかった区間の再検査を避ける。`%q` は入力全体で引用形式を決め、
+精度の境界にある文字を読み切れる範囲だけ変換する。`%Q` は先に入力を切る。
+上記の境界試験と短い列を含む計測で確認した。
+
 ## 2026-12-30 · Restoring a history hint / 履歴候補の復元
 
 Following [memchr's byte filtering](https://github.com/BurntSushi/memchr/blob/master/src/arch/generic/packedpair.rs#L17-L27),

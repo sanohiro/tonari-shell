@@ -1,5 +1,46 @@
 # Startup and execution / 起動と実行性能
 
+<a id="ansi-output-1230"></a>
+## 2026-12-30 · ANSI quoting output / ANSI 引用の出力
+
+WSL2 Linux x86-64, Ryzen 9 5950X, C locale, rustc 1.96.0, `cargo build --release --locked`.
+GNU file / .text bytes, `3590e34` 4,048,184 / 3,458,865, overlapping trial
+4,048,720 / 3,459,441, final 4,048,592 / 3,459,249. No macOS measurements.
+Nine interleaved samples. Times are median ms for 100 assignments, except
+the existing space-only control (200). Bash 5.3.20. Check lengths each run.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case ansi-output-parameter --case ansi-output-printf \
+  --case ansi-output-limited --case ansi-output-plain-limit --case ansi-output-dense \
+  --case ansi-output-mixed --case ansi-output-tsv --case r8-quote-spaces
+```
+
+| Input | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| 64 KiB + LF, `${s@Q}` | 15.617 / 3.034 (4.588) / 56.299 | 16.346 / 4.135 / 56.512 |
+| Same, `printf -v x %q` | 16.567 / 3.171 (3.632) / 92.043 | 17.361 / 4.400 / 88.195 |
+| Same, `%.4q` | 15.942 / 1.943 (2.041) / 67.340 | 17.928 / 3.191 / 69.639 |
+| No LF, `%.4q` | 11.534 / 2.277 (4.239) / 73.252 | 18.024 / 5.259 / 83.488 |
+| 4,096 tabs | 1.338 / 1.434 (2.141) / 6.557 | 2.311 / 2.263 / 7.686 |
+| 4,096 `x\t` | 1.960 / 1.883 (2.121) / 10.569 | 3.903 / 3.481 / 12.250 |
+| 4,096 `rowname\t` | 5.565 / 5.729 (10.202) / 39.948 | 10.897 / 8.242 / 48.048 |
+| 64 KiB spaces | 4.035 / 4.099 (5.146) / 87.698 | 4.867 / 4.767 / 86.697 |
+
+The first per-byte retry lost on mixed input (1.852 → 2.111 ms on CPU 8).
+A lookahead still overlapped failed probes. For 200 TSV conversions on
+CPU 8, old / lookahead / 8-byte fallback took 11.35 / 14.30 / 12.04 ms.
+With 64 bytes of scalar work after a failed probe, independent CPU 15
+checks gave 10.64 → 11.07 ms. A C.UTF-8 control on CPU 12 with a 64 KiB
+argument repeating `🌱🌱\t雪é🌱` and 100 conversions took 56.06 → 59.06 ms
+(range 50–93 / 52–89). Keep the large sparse and clipped gains with this
+small dense-input cost. Recheck on other CPUs.
+
+最初の方式では短い列ごとに同じ区間を何度も検査した。失敗したブロックを含む
+64 バイトは文字単位で進める方式にした。短いタブ区切りや高密度の Unicode では
+数％の低下が残る。長い通常文字列に改行が混じる場合と、精度で出力を制限する場合の
+短縮を重視して採用した。表は起動済みと起動込みの各 9 回の中央値。
+
 <a id="hint-prefix-1230"></a>
 ## 2026-12-30 · History prefix recovery / 履歴候補の再表示
 

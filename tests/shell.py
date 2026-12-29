@@ -9743,6 +9743,22 @@ complete -p cmd""", 0, b"\\'|\\'|\\'|\\'\n<1:'>\nalias a=\\'\ntrap -- \\' SIGUSR
                     self.assertEqual(token, expected[:-1] + b'x'*length + b"'")
                 self.assertEqual((proc.returncode, proc.stderr, proc.stdout.count(token)), (0, b"", 2))
 
+    @unittest.skipUnless(bash_version() >= (5, 2), "Bash %Q")
+    def test_printf_q_precision_across_ansi_runs(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        words = ["A" * 33 + "\n", "abc🌱def\t", "雪é🌱\n", "a b:~", "", "'",
+                 "A" * 16 + "'\\\x7f" + "B" * 16, "🌱\n"]
+        script = r"""for v; do
+  for ((i=0; i<=44; i++)); do
+    printf "[%8.${i}q|%-8.${i}Q]\0" "$v" "$v"
+  done
+done"""
+        result = self.command(TONARI, script, "sh", *words)
+        expected = self.command(BASH, script, "sh", *words)
+        self.assertEqual((expected.returncode, expected.stderr), (0, b""))
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, expected.stdout, b""))
+
     def test_printf_q_round_trip(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         words = ["", "a b", "\t\n", "\\", "'", '"', "`", "$x", "$(echo oops)", "a; b", "*?[", "雪🌱"]

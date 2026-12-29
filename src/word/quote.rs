@@ -110,18 +110,24 @@ fn escaped_scalar(c: char) -> bool {
     !c.is_ascii() && !crate::pattern::printable_utf8(c)
 }
 
+fn has_zero(x: u64) -> bool {
+    let ones = u64::from_ne_bytes([1; 8]);
+    x.wrapping_sub(ones) & !x & (ones << 7) != 0
+}
+
+fn has_control(word: u64) -> bool {
+    // A C0 control has its top three bits clear. DEL is exactly 0x7f.
+    has_zero(word & u64::from_ne_bytes([0xe0; 8])) || has_zero(word ^ u64::from_ne_bytes([0x7f; 8]))
+}
+
 pub(crate) fn needs_ansi(data: &[u8], ascii: bool) -> bool {
     let (blocks, tail) = data.as_chunks::<8>();
-    let ones = u64::from_ne_bytes([1; 8]);
-    let high = ones << 7;
-    let has_zero = |x: u64| x.wrapping_sub(ones) & !x & high != 0;
+    let high = u64::from_ne_bytes([0x80; 8]);
     let mut non_ascii = false;
     for block in blocks {
         let word = u64::from_ne_bytes(*block);
         non_ascii |= word & high != 0;
-        // A C0 control has its top three bits clear. DEL is exactly 0x7f.
-        if (ascii && non_ascii) || has_zero(word & (ones * 0xe0)) || has_zero(word ^ (ones * 0x7f))
-        {
+        if (ascii && non_ascii) || has_control(word) {
             return true;
         }
     }
@@ -162,46 +168,69 @@ pub(crate) fn ansi_quote(data: &[u8], ascii_locale: bool) -> Vec<u8> {
 pub(crate) fn push_ansi_quote(out: &mut Vec<u8>, data: &[u8], ascii_locale: bool) {
     out.extend_from_slice(b"$'");
     let mut bytes = data;
-    while let Some((&b, tail)) = bytes.split_first() {
-        if !ascii_locale && b >= 0xc2 {
-            // Inspect a single scalar; validating the remaining string for
-            // every character would turn a Unicode listing into quadratic work.
-            let width = if b < 0xe0 {
-                2
-            } else if b < 0xf0 {
-                3
-            } else {
-                4
-            };
-            if let Some(scalar) = bytes.get(..width).and_then(|v| std::str::from_utf8(v).ok())
-                && let Some(c) = scalar.chars().next()
+    while !bytes.is_empty() {
+        // Copy entire printable blocks. After an escape, handle a short
+        // stretch one scalar at a time so dense escapes rarely need a
+        // block probe. Always finish a straddling UTF-8 scalar.
+        let mut n = 0;
+        for block in bytes.as_chunks::<8>().0 {
+            let word = u64::from_ne_bytes(*block);
+            if word & u64::from_ne_bytes([0x80; 8]) != 0
+                || has_control(word)
+                || has_zero(word ^ u64::from_ne_bytes([b'\\'; 8]))
+                || has_zero(word ^ u64::from_ne_bytes([b'\''; 8]))
             {
-                if escaped_scalar(c) {
-                    for &byte in scalar.as_bytes() {
-                        push_octal(out, byte);
-                    }
-                } else {
-                    out.extend_from_slice(scalar.as_bytes());
-                }
-                bytes = &bytes[width..];
-                continue;
+                break;
             }
+            n += 8;
         }
-        bytes = tail;
-        match b {
-            7 => out.extend_from_slice(b"\\a"),
-            8 => out.extend_from_slice(b"\\b"),
-            9 => out.extend_from_slice(b"\\t"),
-            10 => out.extend_from_slice(b"\\n"),
-            11 => out.extend_from_slice(b"\\v"),
-            12 => out.extend_from_slice(b"\\f"),
-            13 => out.extend_from_slice(b"\\r"),
-            27 => out.extend_from_slice(b"\\E"),
-            b'\'' | b'\\' => out.extend_from_slice(&[b'\\', b]),
-            b if b.is_ascii_control() || !b.is_ascii() => {
-                push_octal(out, b);
+        if n != 0 {
+            out.extend_from_slice(&bytes[..n]);
+            bytes = &bytes[n..];
+        }
+        let rest = bytes.len().saturating_sub(64);
+        while bytes.len() > rest {
+            let b = bytes[0];
+            if !ascii_locale && b >= 0xc2 {
+                // Inspect a single scalar; validating the remaining string for
+                // every character would turn a Unicode listing into quadratic work.
+                let width = if b < 0xe0 {
+                    2
+                } else if b < 0xf0 {
+                    3
+                } else {
+                    4
+                };
+                if let Some(scalar) = bytes.get(..width).and_then(|v| std::str::from_utf8(v).ok())
+                    && let Some(c) = scalar.chars().next()
+                {
+                    if escaped_scalar(c) {
+                        for &byte in scalar.as_bytes() {
+                            push_octal(out, byte);
+                        }
+                    } else {
+                        out.extend_from_slice(scalar.as_bytes());
+                    }
+                    bytes = &bytes[width..];
+                    continue;
+                }
             }
-            _ => out.push(b),
+            bytes = &bytes[1..];
+            match b {
+                7 => out.extend_from_slice(b"\\a"),
+                8 => out.extend_from_slice(b"\\b"),
+                9 => out.extend_from_slice(b"\\t"),
+                10 => out.extend_from_slice(b"\\n"),
+                11 => out.extend_from_slice(b"\\v"),
+                12 => out.extend_from_slice(b"\\f"),
+                13 => out.extend_from_slice(b"\\r"),
+                27 => out.extend_from_slice(b"\\E"),
+                b'\'' | b'\\' => out.extend_from_slice(&[b'\\', b]),
+                b if b.is_ascii_control() || !b.is_ascii() => {
+                    push_octal(out, b);
+                }
+                _ => out.push(b),
+            }
         }
     }
     out.push(b'\'');
@@ -219,6 +248,25 @@ fn push_octal(out: &mut Vec<u8>, b: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi_runs_preserve_every_byte_at_block_boundaries() {
+        for ascii in [false, true] {
+            for i in 0..17 {
+                let mut bytes = [b'A'; 33];
+                for b in 0..=u8::MAX {
+                    bytes[i] = b;
+                    let escaped = ansi_quote(&[b], ascii);
+                    let mut expected = b"$'".to_vec();
+                    expected.extend_from_slice(&bytes[..i]);
+                    expected.extend_from_slice(&escaped[2..escaped.len() - 1]);
+                    expected.extend_from_slice(&bytes[i + 1..]);
+                    expected.push(b'\'');
+                    assert_eq!(ansi_quote(&bytes, ascii), expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn classify_control_and_non_ascii_bytes_at_every_alignment() {
