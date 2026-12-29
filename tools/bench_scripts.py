@@ -266,6 +266,16 @@ echo "$i"
     **{f"r8-group-{label}": eval_loop(body, 'echo "$i"', "50", count=50)
        for label,body in [("status","( : )"), ("echo","( echo hi ) >/dev/null"),
            ("assign","( x=1; y=2 )"), ("cwd","( cd / && pwd ) >/dev/null")]},
+    **{f"ansi-output-{label}": eval_loop(body, 'echo "${#x}"', length, setup, 100)
+       for label, body, length, setup in [
+           ("parameter", 'x=${s@Q}', "65541", r"printf -v s '%065536d' 0; s+=$'\n'"),
+           ("printf", 'printf -v x %q "$s"', "65541", r"printf -v s '%065536d' 0; s+=$'\n'"),
+           ("limited", 'printf -v x %.4q "$s"', "4", r"printf -v s '%065536d' 0; s+=$'\n'"),
+           ("plain-limit", 'printf -v x %.4q "$s"', "4", "printf -v s '%065536d' 0"),
+           ("dense", 'printf -v x %q "$s"', "8195", r"s=$'\t'; for ((j=0;j<12;j++)); do s+=$s; done"),
+           ("mixed", 'printf -v x %q "$s"', "12291", r"s=$'x\t'; for ((j=0;j<12;j++)); do s+=$s; done"),
+           ("tsv", 'printf -v x %q "$s"', "36867", r"s=$'rowname\t'; for ((j=0;j<12;j++)); do s+=$s; done"),
+       ]},
     **{f"r8-quote-{label}": eval_loop('x=${s@'+kind+'}', check, result, setup, 200)
        for label,kind,setup,check,result in [
            ("spaces","Q","printf -v s '%65536s' ''",'echo "${#x}"',"65538"),
@@ -352,6 +362,15 @@ echo "$i"
            ("absent", 'd=${s//$p/X}', "4096", "p=猫${s:0:32}"),
            ("short", 'd=${s//雪雪/X}', "2048", ""),
        ]},
+    **{f"literal-array-{label}": eval_loop('d=("${a[@]//$p/$r}")',
+            'echo "${#d[@]}/${d[0]}/${d[1023]}"', f"1024/{prefix}-0000/{prefix}-1023",
+            "a=(item-{0000..1023}); " + setup, count)
+       for label, setup, prefix, count in [
+           ("hit", "p=item; r=X", "X", 64),
+           ("miss", "p=none; r=X", "item", 64),
+           ("needle", "printf -v p '%04096d' 0; r=X", "item", 4),
+           ("template", "p=none; printf -v r '%04096d' 0", "item", 4),
+       ]},
     "literal-unicode-array": eval_loop('d=("${a[@]//$p/X}")', 'echo "${#d[@]}/${d[0]}"',
         "64/雪雪雪雪雪", "shopt -s nocasematch; p=雪; for ((j=0;j<10;j++)); do p+=$p; done; "
         "a=(); for ((j=0;j<64;j++)); do a+=(雪雪雪雪雪); done", 10),
@@ -405,6 +424,23 @@ echo "$i"
     **{f"runtime-ifs-{len(chars)}": eval_loop('set -- $row', 'echo "$# ${#32}"', "32 128",
         f"IFS='{chars}'; row='" + "".join("x"*128 + chars[j % len(chars)] for j in range(31)) + "x"*128 + "'", 400)
        for chars in (":,", ":,/", ":,/|;")},
+    **{f"mixed-ifs-{label}": eval_loop('set -- $row', 'echo "$# ${#1} ${#32}"', "32 128 128",
+        f"IFS='{chars}'; row='" + sep.join([fill * 128] * 32) + "'", count)
+       for label, chars, sep, fill, count in [
+           ("ascii", ":雪", ":", "x", 400),
+           ("unicode", "雪月😀", "月", "x", 400),
+           ("shared", "東京", "東", "森", 200),
+           ("long", "雪" * 1024 + ":", ":", "x", 40),
+           ("collision", "杉" * 128 + "東", "東", "🌱", 40),
+           ("last-byte", "杉東", "東", "🌱", 40),
+           ("same-width", "杉東", "東", "山", 40),
+       ]},
+    "mixed-ifs-long-ascii": eval_loop('set -- $v', 'echo "$# $1 $4"', "4 a z",
+        "IFS='" + ":" * 2048 + ";/'; v='a:b;c/z'", 2000),
+    "mixed-ifs-short": eval_loop('set -- $v', 'echo "$# ${#1}"', "12 0",
+        "IFS='月" + "雪" * 4096 + "'; v='" + "月" * 12 + "'", 1600),
+    "mixed-ifs-early": eval_loop('set -- $v', 'echo "$# ${#1}"', "22 0",
+        "IFS='月" + "雪" * 4096 + "'; v='" + "月" * 22 + "'", 900),
     "runtime-ifs": eval_loop('set -- $v', 'echo "$# $4"', "4 d", "v=a:b,c/d; IFS=,:/", 5000),
     "runtime-eval": eval_loop('eval "${code[i%6]}"', 'echo "$x"', "1", "code=('x=0; :' 'x=1; :' 'x=2; :' 'x=3; :' 'x=4; :' 'x=5; :')", 5000),
     "review-helper-case": eval_loop('x=$(f "$i")', 'echo "$x"', "v49",
@@ -976,6 +1012,36 @@ CASES["aliases-200-list"] = listing_loop("alias -p", 100)
 CASES.update({
     "bindings-1000-prefix": eval_loop('compgen -A variable bench_var_99 >/dev/null',
                                      'compgen -A variable bench_var_999', "bench_var_999", count=500),
+    **{f"joined-word-{n}": (
+        'v=aa\nf() { set -- ' + '"${na\\\nme:-$v}" ' * n + '; echo "$# ${1}"; }; f\n', f"{n} aa")
+       for n in (2048, 4096, 8192)},
+    **{f"conditional-groups-{n}": (
+        'f() {\n#' + 'x' * 131096 + '\n' + '    : || {\n        :\n    }\n' * n +
+        '    echo f:$LINENO\n}\nf\necho ok:$LINENO\n#' + 'x' * 149998 + '\n',
+        f"f:{3*n + 3}\nok:{3*n + 6}") for n in (64, 128, 256)},
+    "quoted-continued": ('x="\n' + 'abc\\\n' * 4000 + '"\necho "${#x}"', "12001"),
+    "quoted-continued-name": ('abc=A\nx="\n' + 'abc$\\\n' * 800 +
+                              'abc"\necho "${#x}"', "804"),
+    **{f"quoted-joined-{label}-{n}": (
+        'abc=A\nx="\n' + part * n + '"\necho "${#x}"', str(width * n + 1))
+       for label, part, width in [
+           ("braces", '$\\\n{abc}', 1),
+           ("escaped", '\\$\\\n$abc', 2),
+           ("literal", '\\$\\\n(foo)', 6),
+       ] for n in (400, 800, 1600)},
+    **{f"quoted-lines-{n}": (
+        'false && x="\n' + "`: ` abcdefghijklmnopqrstuvwxyz\n" * n + '"\necho "$?"', "1")
+       for n in (200, 400, 800)},
+    **{f"quoted-braces-{n}": (
+        'shopt -s expand_aliases\nalias ll=ls\nv=ok\nx="\n' + 'abc ${v}\n' * n +
+        '"\necho "${#x}/$?"', f"{7*n + 1}/0") for n in (400, 800, 1600)},
+    **{f"quoted-scan-{label}": (
+        'v=x\n' + ('x="' + raw + '"\n') * count + 'echo "${#x}"', str(length))
+       for label, raw, count, length in [
+           ("long", "a" * 32768 + "$v", 32, 32769),
+           ("short", "ab$v", 2048, 3),
+           ("dense", "a${v}" * 128, 128, 256),
+       ]},
     "core-parse-functions": (function_source() + '; echo "$v"', "199"),
     "syntax-control": ("echo ok", "ok"),
     "core-copy-arithmetic": eval_loop('x=$((i+1))', 'echo "$x"', "20000", "x=0", 20000),
@@ -1144,7 +1210,7 @@ def main():
                         (leaf / f"item-{k:02}.txt").touch()
         for case in args.case or CASES:
             case_env = env
-            if case.startswith(("glob-extension-", "scalar-slice-", "literal-unicode-")) or case in PREFIX_GLOBS or case in (
+            if case.startswith(("glob-extension-", "scalar-slice-", "literal-unicode-", "mixed-ifs-")) or case in PREFIX_GLOBS or case in (
                 "substitute-single-scalar", "field-split-unicode", "glob-utf8-sort", "glob-utf8-once", "glob-utf8-large", "glob-utf8-large-repeat",
                 "glob-ignore-large", "glob-nocase-large", "glob-utf8-100k", "glob-utf8-mixed-40k",
             ):

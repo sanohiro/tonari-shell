@@ -390,6 +390,7 @@ pub(super) fn interactive_loop(
         if more
             && incomplete.is_some()
             && let Ok(line) = std::str::from_utf8(&source[start..])
+            && !input::joined_quote(incomplete, &source[..start], line)
             && input::still_open(incomplete, line, session)
         {
             continue;

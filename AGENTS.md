@@ -48,6 +48,9 @@ For PRs affecting the distribution, review the native comparison of the target b
 
 # Checking Bash compatibility and speed
 
+For optimization ideas, see [fast OSS implementations by operation](docs/performance-references.md).
+高速化のヒントは[処理別の OSS 参考実装一覧](docs/performance-references.md)から探せます。
+
 Prefer responsive typing, history and completion, fast startup and lower execution times when selecting a release profile. Use the same implementation across CPU families where possible. Base performance exceptions on an interleaved native comparison with the common implementation on the relevant targets. Use emulation and binary translation for functional checks. Record the executable size alongside those measurements. A modest size increase is acceptable for a meaningful speed improvement. At comparable performance, choose the smaller binary.
 
 Use the reference-derived [feature audit](docs/compatibility.md) when changing shell behavior. Add a direct Bash witness for new functionality, including its observable result. Compare release timing on the same machine and filesystem after the behavior matches. Aim for 1/2 of Bash time, with 2/3 as the upper target for shell work. Accept parity for very short operations and workloads whose elapsed time is dominated by the same OS operation or wait. Use absolute times and run-to-run variation to judge close results. Where a short operation repeats in a script, also measure its throughput in a running shell. Record outstanding differences and target misses in the matrix. Before updating the performance baseline, run the previous-snapshot comparison and inspect newly failing names and modes.

@@ -1826,16 +1826,67 @@ pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &st
                 break;
             }
         }
-    } else if ifs.is_ascii() {
-        let mask = ifs.bytes().fold(0u128, |mask, b| mask | (1u128 << b));
-        for (i, b) in text.bytes().enumerate() {
-            if b.is_ascii() && mask & (1u128 << b) != 0 && !visit(i, &text[i..i + 1]) {
+    } else if text.len() < 32 && !ifs.is_ascii() {
+        for (i, sep) in text.match_indices(|c| ifs.contains(c)) {
+            if !visit(i, sep) {
+                break;
+            }
+        }
+    } else if ifs.len() > 64 && !ifs.is_ascii() {
+        // Cache only the scalars this record actually asks about. Sorting
+        // a large IFS per record can cost more than all its lookups.
+        let mut recent = [None; 64];
+        for (i, sep) in text.match_indices(|c: char| {
+            let slot = &mut recent[c as usize % 64];
+            if let Some((key, found)) = *slot
+                && c == key
+            {
+                return found;
+            }
+            let found = ifs.contains(c);
+            *slot = Some((c, found));
+            found
+        }) {
+            if !visit(i, sep) {
                 break;
             }
         }
     } else {
-        for (i, sep) in text.match_indices(|c| ifs.contains(c)) {
-            if !visit(i, sep) {
+        // The last byte identifies ASCII separators exactly. For UTF-8,
+        // filter on the preceding byte too before decoding the scalar.
+        let mut candidates = [false; 256];
+        let mut prefix = [false; 64];
+        if ifs.is_ascii() {
+            for b in ifs.bytes() {
+                candidates[b as usize] = true;
+            }
+        } else {
+            for (i, b) in ifs.bytes().enumerate() {
+                if ifs.is_char_boundary(i + 1) {
+                    candidates[b as usize] = true;
+                } else {
+                    prefix[(b & 63) as usize] = true;
+                }
+            }
+        }
+        for (i, b) in text.bytes().enumerate() {
+            if !candidates[b as usize] {
+                continue;
+            }
+            let start = if b.is_ascii() {
+                i
+            } else {
+                if !text.is_char_boundary(i + 1) || !prefix[(text.as_bytes()[i - 1] & 63) as usize]
+                {
+                    continue;
+                }
+                let c = text[..=i].chars().next_back().unwrap();
+                if !ifs.contains(c) {
+                    continue;
+                }
+                i + 1 - c.len_utf8()
+            };
+            if !visit(start, &text[start..=i]) {
                 break;
             }
         }

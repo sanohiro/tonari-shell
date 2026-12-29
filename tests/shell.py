@@ -9282,6 +9282,25 @@ unset private_7; /usr/bin/printenv private_7 || echo unset
         self.compare(code, 0, b"first\nsecond\nprivate\nchangedpromoted\nlocal\nsecond\n"
                               b"masked\nhidden\nprefix\nrestored\nunset\n")
 
+    def test_array_literal_replacement_reuses_one_pattern(self):
+        self.compare(r"""shopt -s patsub_replacement
+a=("" miss '猫*' 'a**b' 'x * y')
+p='\*'; r='<&>'
+printf '[%s]' "${a[@]//$p/$r}"
+r='&'; printf '[%s]' "${a[@]//$p/$r}"
+shopt -u patsub_replacement; printf '[%s]' "${a[@]//$p/$r}"
+set -- "${a[@]}"; r=!
+printf '[%s]' "${@/$p/$r}"
+IFS=:; printf '[%s]' "${a[*]/%$p/end}" "${*/#$p/start}"
+printf -v p '%04096d' 0
+printf '[%s]' "${a[@]//$p/$r}"
+""", 0, ("[][miss][猫<*>][a<*><*>b][x <*> y]"
+         "[][miss][猫*][a**b][x * y]"
+         "[][miss][猫&][a&&b][x & y]"
+         "[][miss][猫!][a!*b][x ! y]"
+         "[:miss:猫end:a**b:x * y][:miss:猫*:a**b:x * y]"
+         "[][miss][猫*][a**b][x * y]").encode(), minimum=(5, 2))
+
     def test_literal_replacement_with_adjacent_and_separated_matches(self):
         needle = "雪猫"
         subjects = ["", "absent", needle, needle * 15, (needle * 17 + "x") * 2,
@@ -9724,6 +9743,22 @@ complete -p cmd""", 0, b"\\'|\\'|\\'|\\'\n<1:'>\nalias a=\\'\ntrap -- \\' SIGUSR
                     self.assertEqual(token, expected[:-1] + b'x'*length + b"'")
                 self.assertEqual((proc.returncode, proc.stderr, proc.stdout.count(token)), (0, b"", 2))
 
+    @unittest.skipUnless(bash_version() >= (5, 2), "Bash %Q")
+    def test_printf_q_precision_across_ansi_runs(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        words = ["A" * 33 + "\n", "abc🌱def\t", "雪é🌱\n", "a b:~", "", "'",
+                 "A" * 16 + "'\\\x7f" + "B" * 16, "🌱\n"]
+        script = r"""for v; do
+  for ((i=0; i<=44; i++)); do
+    printf "[%8.${i}q|%-8.${i}Q]\0" "$v" "$v"
+  done
+done"""
+        result = self.command(TONARI, script, "sh", *words)
+        expected = self.command(BASH, script, "sh", *words)
+        self.assertEqual((expected.returncode, expected.stderr), (0, b""))
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, expected.stdout, b""))
+
     def test_printf_q_round_trip(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         words = ["", "a b", "\t\n", "\\", "'", '"', "`", "$x", "$(echo oops)", "a; b", "*?[", "雪🌱"]
@@ -9833,6 +9868,29 @@ v=$(printf 'z\n' | ( read -r x; printf '%s:%s' "$BASH_SUBSHELL" "$x" )); echo "$
         # delimiter. Keep each UTF-8 scalar intact when consuming the delimiter.
         proc = self.command(TONARI, 'IFS=" 木"; v="a 木b"; set -- $v; printf "<%s>" "$@"')
         self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"<a><b>", b""))
+
+    def test_mixed_ifs_byte_collisions_and_read_boundaries(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        # The final byte of 月 also ends ☈ and occurs inside 舀.
+        # Bash 5.2 read can split 有 into invalid bytes with IFS=月.
+        for delimiters in [":月🌱", "杉" * 128 + ":月🌱", ":/|;"]:
+            left = "有🌰☈舀森" * 10
+            sep = "月" if "月" in delimiters else "/"
+            right = "終" * 16
+            row = left + sep + ":" + right + sep
+            source = (f"IFS='{delimiters}'; v='{row}'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}"
+read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y" """)
+            expected = (f"<{left}><><{right}>" * 2) + f"<{left}><:{right}{sep}>"
+            self.compare(source, 0, expected.encode(), minimum=(5, 3))
+
+        # Each of these delimiters ends in 0xb1, as does the non-delimiter 山.
+        left = "山" * 16
+        source = (f"IFS='±東🌱'; v='{left}±ab東cd🌱ef'; " +
+                  r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
+        self.compare(source, 0, (f"<{left}><ab><cd><ef>" * 2).encode(), minimum=(5, 3))
 
     def test_count_pipeline(self):
         for name in ["alpha", "beta", "count"]:
@@ -10155,6 +10213,96 @@ show
             p = self.command(shell, source)
             self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
 
+    def test_multiline_double_quote_keeps_substitutions_and_boundaries(self):
+        script = r"""v=ok
+x="start
+`printf first`
+`printf '%s' 'a"b'`
+`printf '%s' \
+last`
+end"
+shopt -s expand_aliases
+alias finish='printf done'
+y="start
+${v}${v}
+${missing:-"inner"}
+end"
+printf '<%s><%s>' "$x" "$y"
+finish
+"""
+        expected = b'<start\nfirst\na"b\nlast\nend><start\nokok\ninner\nend>done'
+        self.compare(script, 0, expected)
+        for shell in self.shells_for():
+            for source, status, output in [
+                (script, 0, expected),
+                ('printf before\nx="open\n`printf abc\n', 2, b'before'),
+            ]:
+                proc = subprocess.run([shell], input=source.encode(), capture_output=True,
+                                      cwd=self.cwd, env=self.env, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout), (status, output))
+                self.assertEqual(bool(proc.stderr), status != 0)
+
+    def test_double_quote_continuation_rechecks_the_next_physical_line(self):
+        # A continued dollar starts a command substitution. The closing
+        # quote and read below must run before another line is consumed.
+        for prefix, count in [('', 1), ('open\n', 1), ('open\n', 3)]:
+            joined = prefix + '$' + '\\\n' * count
+            read = ('v="' + joined +
+                    """(printf '%s' '`')"; read -r a # `
+a=wrong
+echo "$v:$a"
+""")
+            history = ('set -o history -H\nv=cat\nx="' + joined +
+                       """(${v} <<'EOF'
+!NoSuchEvent
+EOF
+)"
+echo "[$x]"
+""")
+            for source, output in [(read, prefix + "`:a=wrong\n"),
+                                   (history, "[" + prefix + "!NoSuchEvent]\n")]:
+                for shell in self.shells_for():
+                    proc = subprocess.run([shell], input=source.encode(), capture_output=True,
+                                          cwd=self.cwd, env=self.env, timeout=5)
+                    self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                     (0, output.encode(), b""), (shell, source))
+
+    def test_double_quote_continued_names_preserve_input_boundaries(self):
+        for part, value in [('$\\\n{abc}', 'A'), ('\\$\\\n$abc', '$A'),
+                            ('\\$\\\n(foo)', '$(foo)'), ('$\\\n\\\n{abc}', 'A')]:
+            code = ('abc=A\nx="\n' + part * 400 +
+                    '"; read -r v\nv=next\nprintf "%s:%s" "$x" "$v"\n')
+            for shell in self.shells_for():
+                proc = subprocess.run([shell], input=code.encode(), capture_output=True,
+                                      cwd=self.cwd, env=self.env, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                 (0, ("\n" + value * 400 + ":v=next").encode(), b""),
+                                 (shell, part))
+
+    def test_double_quote_continuation_inside_history_expansion(self):
+        # History inserts an extra continued newline before the opener.
+        setup = "set -o history -H\nv=cat\nhistory -s " + r"$'\\\n('" + '\nx="$\\\n'
+        for line, tail, expected in [
+            ("printf '%s' '`')\"; read -r a # `", 'a=wrong\necho "$x:$a"\n', b"`:a=wrong\n"),
+            (" ${v} <<'EOF'", '!NoSuchEvent\nEOF\n)"\necho "[$x]"\n', b"[!NoSuchEvent]\n"),
+        ]:
+            expanded = "\\\n(" + line + "\n"
+            for shell in self.shells_for():
+                proc = subprocess.run([shell], input=(setup + expanded + tail).encode(),
+                                      capture_output=True, cwd=self.cwd, env=self.env, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, expected, b""))
+            proc = subprocess.run([TONARI], input=(setup + "!!" + line + "\n" + tail).encode(),
+                                  capture_output=True, cwd=self.cwd, env=self.env, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                             (0, expected, expanded.encode()))
+
+    def test_double_quote_literal_block_boundaries(self):
+        for n in (30, 31, 32, 510, 511, 512, 513, 1023, 1024):
+            text = "雪" + "a" * n
+            source = 'v=ok; printf "<%s>" ' + " ".join(
+                '"' + text + end + '"' for end in ("", "$v", r'\"', '`printf tick`'))
+            self.compare(source, 0, "".join(f"<{text}{s}>" for s in ("", "ok", '"', "tick")).encode())
+
     def test_multiline_single_quote_keeps_input_boundaries(self):
         text = "雪\n" + "fi\n" * 700 + "😀"
         code = "v='" + text + "'\nprintf '%s' \"$v\"\n"
@@ -10249,6 +10397,33 @@ value=inner eval -z 2>/dev/null; printf '%s:%s ' "$?" "$value"
 eval -- -z 2>/dev/null; printf '%s ' "$?"
 eval --help >/dev/null; echo "$?"
 """, 0, b"0:outer 0:outer 2:outer 127 2\n")
+
+    def test_continued_parameter_names_leave_the_following_input_intact(self):
+        source = r"""fallback=seed
+printf '<%s>' "${na\
+me:-$fallback}!" "${na\
+me:=$fallback}" "${na\
+me:+$name$fallback}" "$name"
+printf '<%s>' "${na\
+me%$fallback}" "${un\
+set:-$(printf sub)}" "${un\
+set:-'a}b'}"
+echo "$LINENO"
+"""
+        self.compare(source, 0, b"<seed!><seed><seedseed><seed><><sub><'a}b'>10\n")
+
+    def test_large_inline_function_and_conditional_group_boundaries(self):
+        for footer in (0, 150000):
+            source = ('flag=0\nf() { flag=1\n#' + 'z' * 131096 + '\n' +
+                      'false || {\n  flag=2\n}\ntrue && {\n  echo "$flag:$LINENO"\n}\n'
+                      '}; f\necho "after:$LINENO"\n#' + 'z' * footer + '\n')
+            path = self.cwd / "large-function"
+            path.write_text(source)
+            for shell in self.shells_for():
+                proc = subprocess.run([shell, path], capture_output=True,
+                                      cwd=self.cwd, env=self.env, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                 (0, b"2:8\nafter:11\n", b""))
 
     def test_eval_patterns_after_a_continued_line(self):
         test = r"""[[ x17 =~ \
@@ -15668,6 +15843,25 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(br"save \~/Pr" + b"\t")
         self.assertEqual((self.cwd / "result").read_text(), "<~/Private/>")
 
+    def test_history_hint_acceptance_after_correcting_a_miss(self):
+        history = self.cwd / "history"
+        history.write_text("save apple fruit\n" + "".join(f"echo padding{i}\n" for i in range(18)))
+        self.env["HISTFILE"] = str(history)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""save() { printf '%s\\n' "$@" >result; }\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save a")
+        hint = b"\x1b[2mpple fruit\x1b[0m"
+        self.read_until(fd, hint)
+        os.write(fd, b"!")
+        self.read_until(fd, b"!")
+        time.sleep(.02)
+        os.write(fd, b"\x7f")
+        self.read_until(fd, hint)
+        os.write(fd, b"p\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"apple\nfruit\n")
+
     def test_completion_queued_hint_acceptance(self):
         self.env["LC_ALL"] = "en_US.UTF-8"
         for i, key in enumerate((b"\x1b[C", b"\x06", b"\x05", b"\x1b[F", b"\x1bf", b"\x1b[1;5C")):
@@ -18313,6 +18507,14 @@ read -u "${c2[0]}" x; echo "read=$? x=$x"; echo done >&"${c2[1]}"; wait "$second
 f() { BASH_XTRACEFD=9 local BASH_XTRACEFD=7; }; f
 unset BASH_XTRACEFD
 { : >&8; } 2>/dev/null; echo "fd8_closed=$?" """, 0, b"fd8_closed=1\n", minimum=5)
+
+    def test_ansi_escape_runs_and_quote_boundaries(self):
+        self.compare(r"""s='a\t\tX\n猫\303\251'; printf '<%s>' "${s@E}" $'a\t\tX\n猫\303\251' tail""",
+                     0, "<a\t\tX\n猫é><a\t\tX\n猫é><tail>".encode())
+        self.compare(r"""printf '<%s>' $'x\0discard\'ed'next $'\\\'' $'\猫' '$'""",
+                     0, "<xnext><\\'><\\猫><$>".encode())
+        self.compare(r"""s='a\tb\'; printf '<%s>' "${s@E}" $'\t\'\t'""",
+                     0, b"<a\tb\\><\t'\t>")
 
     def test_parser_brace_case_ansi_subscripts_slices_and_heredoc(self):
         self.compare('x=${ case "}" in a) echo 1;; }) echo matched;; esac; }; echo "x=$x"',

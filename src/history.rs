@@ -62,10 +62,15 @@ const MAX_HINT_PREFIX: usize = 64 * 1024;
 struct PrefixHint {
     query: String,
     matched: Option<usize>,
-    // After a complete search found no line for `query`: the longest prefix of
-    // it that any line shares. A shorter query that is still longer than this
-    // cannot match either, so deleting from a pasted draft needs no rescan.
-    missed: Option<usize>,
+    missed: Option<Miss>,
+}
+
+#[derive(Clone, Copy)]
+enum Miss {
+    // A full scan bounds the longest prefix that any row shares.
+    Shared(usize),
+    // A failed extension still knows the winner before the edit.
+    Resumed { length: usize, index: usize },
 }
 
 impl PrefixHint {
@@ -79,28 +84,36 @@ impl PrefixHint {
         get: impl Fn(usize) -> &'a str,
         mut may_scan: impl FnMut() -> bool,
     ) -> Result<Option<usize>, ()> {
-        let matches = |i| {
-            let line = get(i);
-            line.len() > prefix.len() && line.starts_with(prefix)
-        };
-        let mut resumed = false;
+        let matches = |line: &str| line.len() > prefix.len() && line.starts_with(prefix);
+        let mut resumed = None;
         if !self.query.is_empty() && prefix.starts_with(&self.query) {
             let Some(index) = self.matched else {
                 return Ok(None);
             };
-            if matches(index) {
+            if matches(get(index)) {
                 return Ok(Some(index));
             }
             end = index;
-            resumed = true;
-        } else if self
-            .missed
-            .is_some_and(|shared| prefix.len() > shared && self.query.starts_with(prefix))
-        {
-            return Ok(None);
+            resumed = Some(Miss::Resumed {
+                length: self.query.len(),
+                index,
+            });
+        } else if self.query.starts_with(prefix) {
+            match self.missed {
+                Some(Miss::Shared(n)) if prefix.len() > n => return Ok(None),
+                Some(Miss::Resumed { length, index }) if prefix.len() == length => {
+                    // Restore the hit for queued refinements too. Pending
+                    // acceptance can prevent another scan on the next key.
+                    self.query.truncate(length);
+                    self.matched = Some(index);
+                    self.missed = None;
+                    return Ok(Some(index));
+                }
+                _ => {}
+            }
         }
         // Only a search over the whole population can bound shorter queries.
-        let mut shared = (!resumed).then_some(0);
+        let mut shared = (resumed.is_none() && prefix.len() <= MAX_HINT_PREFIX).then_some(0);
         let mut found = None;
         while end != 0 {
             if !may_scan() {
@@ -108,11 +121,21 @@ impl PrefixHint {
             }
             let start = end.saturating_sub(block);
             found = (start..end).rev().find(|&i| {
-                if matches(i) {
+                let line = get(i);
+                // A mismatch at the next byte rules out both a hit and a
+                // longer shared prefix. An exact-length row has no suffix,
+                // so keep checking older rows even if the bound is full.
+                if let Some(n) = shared
+                    && n < prefix.len()
+                    && line.as_bytes().get(n) != Some(&prefix.as_bytes()[n])
+                {
+                    return false;
+                }
+                if matches(line) {
                     return true;
                 }
                 if let Some(shared) = &mut shared {
-                    let common = get(i)
+                    let common = line
                         .bytes()
                         .zip(prefix.bytes())
                         .take_while(|(a, b)| a == b)
@@ -131,7 +154,9 @@ impl PrefixHint {
         if prefix.len() <= MAX_HINT_PREFIX {
             crate::session::copy_text(&mut self.query, prefix);
             self.matched = found;
-            self.missed = shared.filter(|_| found.is_none());
+            self.missed = resumed
+                .or_else(|| shared.map(Miss::Shared))
+                .filter(|_| found.is_none());
         }
         Ok(found)
     }
@@ -2598,6 +2623,21 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hint_reuses_the_previous_winner_only_when_undoing_a_failed_extension() {
+        let lines = ["echo old", "echo oxen", "echo o", "echo newer"];
+        let get = |i: usize| lines[i];
+        let mut hint = PrefixHint::default();
+        // The exact-length row has no suffix. Continue to the older hit.
+        assert_eq!(hint.find("echo o", 4, 2, get, || true), Ok(Some(1)));
+        assert_eq!(hint.find("echo oz", 4, 2, get, || true), Ok(None));
+        assert_eq!(hint.find("echo o", 4, 2, get, || false), Ok(Some(1)));
+        assert_eq!(hint.find("echo ox", 4, 2, get, || false), Ok(Some(1)));
+        assert_eq!(hint.find("echo ol", 4, 2, get, || true), Ok(Some(0)));
+        assert_eq!(hint.find("echo ola", 4, 2, get, || true), Ok(None));
+        assert_eq!(hint.find("echo ", 4, 2, get, || true), Ok(Some(3)));
+    }
 
     #[test]
     fn a_complete_miss_bounds_shorter_queries_without_rescanning() {

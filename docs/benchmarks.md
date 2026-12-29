@@ -1,5 +1,529 @@
 # Startup and execution / 起動と実行性能
 
+<a id="simple-joined-1230"></a>
+## 2026-12-30 · Simple names across lines / 行をまたぐ単純な変数名
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.2.37, C locale.
+`cargo build --release --locked` with rustc 1.96.0. GNU file / .text
+bytes, `9b7d008` 4,041,808 / 3,453,041, `d3ab5bb` 4,056,472 / 3,466,481,
+review fix `75c050de` (tree) 4,056,664 / 3,466,673. Check the expanded
+length after each run. The table compares the draft with the fix. Median ms.
+
+```sh
+taskset -c 8 python3 tools/bench_scripts.py "$new" --previous "$draft" --bash /bin/bash \
+  --runs 7 --timing both --case quoted-joined-braces-400 --case quoted-joined-braces-800 \
+  --case quoted-joined-braces-1600 --case quoted-joined-escaped-1600 --case quoted-joined-literal-1600 \
+  --case quoted-continued --case quoted-continued-name --case quoted-braces-1600 --case quoted-lines-800
+```
+
+| Case | Running, draft / fix (p95) / Bash | Launch, draft / fix / Bash |
+|---|---:|---:|
+| `quoted-joined-braces-400` | 5.764 / 0.424 (0.499) / 0.394 | 6.560 / 1.094 / 1.243 |
+| `quoted-joined-braces-800` | 24.083 / 0.589 (0.667) / 0.557 | 26.877 / 1.299 / 1.404 |
+| `quoted-joined-braces-1600` | 171.639 / 1.076 (1.175) / 1.233 | 117.831 / 1.608 / 1.695 |
+| `quoted-joined-escaped-1600` | 161.369 / 0.817 (0.843) / 0.531 | 238.027 / 2.175 / 1.886 |
+| `quoted-joined-literal-1600` | 33.264 / 0.487 (0.646) / 0.534 | 34.303 / 1.454 / 1.569 |
+| `quoted-continued` | 0.498 / 0.519 (0.673) / 0.470 | 1.147 / 1.121 / 1.222 |
+| `quoted-continued-name` | 0.425 / 0.454 (0.495) / 0.344 | 1.038 / 1.076 / 1.121 |
+| `quoted-braces-1600` | 0.740 / 0.707 (0.725) / 0.775 | 1.473 / 1.362 / 1.631 |
+| `quoted-lines-800` | 0.715 / 0.693 (0.848) / 0.487 | 1.339 / 1.315 / 1.253 |
+
+Repeat with `9b7d008` as `--previous` and `--runs 9`. Running times for
+1,600 continued braced names, escaped dollars before a variable and escaped
+dollars before literal parentheses were 0.719 → 0.653, 0.793 → 0.741 and
+0.483 → 0.414 ms. The unbroken braced and backtick controls retained
+their gains, 136.907 → 0.800 and 85.103 → 0.777. Keep the fix. The short
+cases remain close to Bash or above two thirds of Bash time.
+
+表はドラフトと修正後の中央値。変更前の `9b7d008` とも 9 回比較し、行継続で
+入力全体を繰り返し解析する低下が解消したことを確認した。従来の変数展開と
+バッククォートの高速化も維持した。短いケースでは Bash 比 2/3 に届かない。
+
+<a id="ifs-filter-1230"></a>
+## 2026-12-30 · UTF-8 delimiter collisions / UTF-8 の区切り文字の衝突
+
+Linux x86-64 WSL2, Ryzen 9 5950X, same ext4 volume, Bash 5.3.20.
+Compare each trial to `9e68b0a` independently. Use
+`cargo build --release --locked` with rustc 1.96.0 for GNU and native
+musl PGO as in the [distribution check](#oss-musl-1230).
+The two extra cases use `山` in place of `🌱` in the [earlier workload](#mixed-ifs-1230)
+and 2,000 splits of `a:b;c/z` with 2,048 colons followed by `;/` as IFS.
+Check field count and the first and last fields or their lengths.
+
+```sh
+taskset -c 8 python3 tools/bench_scripts.py "$trial" --previous "$old" --bash "$bash53" \
+  --runs 13 --timing both --case runtime-ifs-5 --case mixed-ifs-ascii \
+  --case mixed-ifs-unicode --case mixed-ifs-shared --case mixed-ifs-last-byte --case mixed-ifs-collision
+taskset -c 12 python3 tools/bench_scripts.py "$trial" --previous "$old" --bash "$bash53" \
+  --runs 13 --timing both --case mixed-ifs-same-width --case mixed-ifs-long-ascii
+```
+
+Whole file / .text in bytes. Trial IDs are local trees.
+
+| Algorithm | GNU | musl |
+|---|---:|---:|
+| `9e68b0a` | 4,054,528 / 3,464,561 | 3,066,648 / 2,824,922 |
+| Last missed scalar `f86057c8` | 4,054,912 / 3,464,945 | 3,067,768 / 2,826,039 |
+| Width mask `99ccded4` | 4,055,256 / 3,465,265 | 3,066,776 / 2,825,056 |
+| Preceding byte `ad77b3e5` | 4,055,064 / 3,465,073 | 3,067,256 / 2,825,510 |
+| Direct ASCII setup + preceding byte `7f70ae56` | 4,056,472 / 3,466,481 | 3,067,448 / 2,825,719 |
+
+The one-entry miss cache cut `mixed-ifs-last-byte` from 3.261 to 1.860 ms
+in a running musl shell (Bash 13.140). It also raised `mixed-ifs-ascii`
+from 2.293 to 3.284 and `mixed-ifs-shared` from 2.741 to 4.026.
+A width mask per final byte cut the same collision from 3.548 to 1.761
+(Bash 14.488). Its `char_indices` setup cost 3.358 → 7.451 on long ASCII
+IFS (Bash 6.559). Both trials also slowed common splits on GNU, including
+the reversed 23-run `--timing started` pass. Reject both.
+The cache trial used CPUs 6 and 12 for GNU and musl. Reverse order on
+CPU 8 for the cache and 6 for the width mask.
+
+直前の不一致を覚えると、同じ文字が続く場合は速くなったが、通常の分割が
+遅くなった。末尾バイトごとに UTF-8 の長さを記録する案も、長い ASCII の IFS
+の準備で時間を使った。両案とも不採用。追加した 2 ケースでは、同じバイト数で
+末尾が一致する文字と、短いレコードで長い区切り文字列を使う場合を確認する。
+
+The preceding-byte filter (`ad77b3e5`) took the same-width musl case
+from 3.631 to 1.212 ms (Bash 13.369). But long ASCII IFS went from
+3.539 to 4.684 ms (Bash 6.965). Reversing order for 23 samples on CPU 6
+confirmed the loss, 3.526 → 4.537. Since ASCII bytes are all complete
+characters, fill that table directly in the final version.
+
+直前のバイトも調べると、文字の長さが同じ場合にも効いた。配布版で長い
+ASCII の IFS が約 3 割遅くなり、順序を逆にしても再現したので、ASCII だけなら
+文字境界の判定を省いて直接表に登録する。
+
+Final musl medians in ms. Each row pairs the previous implementation with
+the final version on the same CPU. The last two cases ran on CPU 12.
+
+| Case | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| `runtime-ifs-5` | 2.268 / 2.269 (2.650) / 16.299 | 2.614 / 2.569 / 16.881 |
+| `mixed-ifs-ascii` | 2.330 / 2.312 (2.398) / 16.083 | 2.679 / 2.713 / 17.273 |
+| `mixed-ifs-unicode` | 2.574 / 2.614 (2.782) / 17.698 | 2.952 / 2.932 / 18.589 |
+| `mixed-ifs-shared` | 2.667 / 2.651 (5.455) / 55.847 | 3.089 / 3.163 / 60.443 |
+| `mixed-ifs-last-byte` | 2.950 / 1.047 (1.141) / 12.352 | 3.300 / 1.329 / 13.209 |
+| `mixed-ifs-collision` | 1.021 / 0.994 (1.248) / 14.328 | 1.428 / 1.322 / 15.515 |
+| `mixed-ifs-same-width` | 3.249 / 1.053 (1.404) / 12.210 | 3.717 / 1.411 / 13.641 |
+| `mixed-ifs-long-ascii` | 3.135 / 2.263 (2.828) / 6.742 | 3.534 / 2.649 / 7.833 |
+
+With `--timing started --runs 23` and binaries reversed on CPU 6, musl
+last-byte collisions took 2.980 → 1.066, same-width 3.243 → 1.003 and long
+ASCII 3.056 → 2.198. Control medians changed by at most 0.074 ms.
+GNU took 3.022 → 1.006, 3.460 → 1.166 and 3.646 → 2.612 respectively
+in the original order. Keep the final version. The 64-slot cache still
+needs a full comparison if two different scalars alternate in one slot.
+
+表は配布版の中央値。バイナリの順序を入れ替えても 2 種類の衝突と長い ASCII
+の IFS が改善したため採用。長い Unicode の IFS で保存先が同じ文字が交互に
+来たときは、引き続き文字全体を再検索する。
+
+### Distribution from the original baseline / 開始時点からの配布版比較
+
+Build the original `9b7d008` and the final source with `sh tools/build-release.sh`.
+Repeat the [distribution commands](#oss-musl-1230) on CPU 12 with 11 samples
+for each script and ANSI case, 21 for history, 101 for prompt and startup.
+Medians in ms for running shells, new p95 in parentheses.
+
+| Case | Original | Final (p95) | Bash |
+|---|---:|---:|---:|
+| `literal-array-needle` | 69.669 | 0.949 (1.271) | 7.890 |
+| `ansi-output-printf` | 11.661 | 3.743 (6.013) | 87.391 |
+| `mixed-ifs-shared` | 13.008 | 2.929 (3.119) | 60.145 |
+| `mixed-ifs-last-byte` | 2.658 | 1.144 (1.252) | 13.529 |
+| `quoted-braces-1600` | 90.847 | 0.740 (1.097) | 0.833 |
+| `joined-word-4096` | 5.412 | 3.008 (3.069) | 6.398 |
+
+The final stripped static PIE has no NEEDED entries. Relative to `9b7d008`,
+the file grew by 1,664 bytes and .text by 1,527. The earlier final-byte
+loss is resolved. The 1,600-row quoted case still misses two thirds of Bash.
+With 32,768 history misses before the hit, paste to visible hint was 11.295 → 0.730
+(new range 0.593–0.855), repeat 0.312 → 0.293 and Backspace after a failed
+extension 10.953 → 0.127 (0.080–0.234). Dense ANSI parsing was 6.982 → 3.125
+(Bash 11.473), dense `@E` 3.177 → 1.628 (Bash 3.319). Short colored text
+cost 1.562 → 1.638 per 4,096 assignments, sparse 1.540 → 1.610 per 256.
+The gains on dense and alternating escapes outweigh these small losses.
+
+First prompt took 1.511 → 1.546 (Bash 2.269, just over two thirds).
+Reversing binaries on CPU 8 for 151 samples gave 1.457 → 1.441 (Bash
+2.210). Exec to prompt took 0.763 → 0.778 and 0.750 → 0.740. The `-c :`
+control took 0.257 → 0.264 and 0.249 → 0.257. No startup speedup.
+
+開始時点からの 8 件を配布版で再測定した。ファイル全体は 1,664 バイト増、
+機械語は 1,527 バイト増。上表は起動後の中央値と変更後の p95。末尾バイトの
+衝突による低下は解消。1,600 行の引用は Bash 比 2/3 に届かない。履歴候補、
+連続・交互のエスケープは改善した。短い色付き文字列とエスケープの少ない
+引用は少し遅くなった。プロンプトの差は計測順で逆転し、`-c :` は両方で
+7〜8 マイクロ秒増えた。起動の短縮は確認できない。
+
+<a id="oss-musl-1230"></a>
+## 2026-12-30 · Distribution check after seven optimizations / 7 件の高速化後の配布版確認
+
+Linux x86-64 WSL2, Ryzen 9 5950X, same ext4 volume. Build both snapshots
+with `sh tools/build-release.sh` using nightly-2026-11-20 and separate native
+PGO training. Both are stripped musl static PIEs, no NEEDED entries.
+Whole-file / .text bytes, `9b7d008` 3,065,784 / 2,824,192, `9e68b0a`
+3,066,648 / 2,824,922 (+864 / +730). Both below the 3,300,000-byte
+guideline. Profile training itself can vary. No macOS or arm64 measurements.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing started --case literal-array-needle --case literal-array-template \
+  --case literal-array-hit --case ansi-output-parameter --case ansi-output-printf \
+  --case ansi-output-limited --case ansi-output-tsv --case ansi-output-dense \
+  --case mixed-ifs-shared --case quoted-lines-800 --case quoted-braces-1600 \
+  --case conditional-groups-256 --case joined-word-4096
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing started --case ansi-output-mixed --case mixed-ifs-last-byte \
+  --case mixed-ifs-collision --case quoted-continued --case quoted-continued-name \
+  --case quoted-scan-dense --case quoted-scan-short
+taskset -c 6 python3 tools/bench_hint_prefix.py "$old" "$new" --entries 32768
+taskset -c 6 python3 tools/bench_ansi.py "$old" "$new" "$bash53" --runs 9
+taskset -c 8 python3 tools/bench.py "$new" --compare-tonari Previous "$old" --bash "$bash53" --case core --runs 41
+taskset -c 8 python3 tools/bench.py "$old" --compare-tonari New "$new" --bash "$bash53" --case prompt --case startup --runs 101
+```
+
+Median ms in a running shell, new p95 in parentheses. Bash 5.3.20.
+Use the individual records below for input sizes, loops and whole-script times.
+
+| Case | Original | After seven (p95) | Bash |
+|---|---:|---:|---:|
+| `literal-array-needle` | 72.332 | 1.244 (1.578) | 8.459 |
+| `literal-array-template` | 24.385 | 1.215 (2.248) | 4.243 |
+| `literal-array-hit` | 10.866 | 8.913 (9.087) | 48.183 |
+| `ansi-output-parameter` | 12.273 | 3.813 (4.166) | 54.458 |
+| `ansi-output-printf` | 12.041 | 4.101 (4.360) | 88.808 |
+| `ansi-output-limited` | 11.441 | 2.302 (2.897) | 65.686 |
+| `ansi-output-tsv` | 12.036 | 10.917 (13.184) | 47.997 |
+| `ansi-output-dense` | 5.168 | 4.958 (6.862) | 6.097 |
+| `mixed-ifs-shared` | 14.976 | 3.112 (5.430) | 70.090 |
+| `quoted-lines-800` | 65.858 | 0.876 (1.595) | 0.723 |
+| `quoted-braces-1600` | 96.194 | 0.863 (1.138) | 0.940 |
+| `conditional-groups-256` | 43.124 | 2.483 (2.625) | 2.915 |
+| `joined-word-4096` | 6.024 | 3.323 (3.508) | 7.208 |
+| `ansi-output-mixed` | 4.854 | 4.741 (7.128) | 9.418 |
+| `mixed-ifs-last-byte` | 2.404 | 2.978 (3.225) | 12.347 |
+| `mixed-ifs-collision` | 6.272 | 1.049 (1.175) | 14.335 |
+| `quoted-continued` | 0.427 | 0.549 (0.751) | 0.501 |
+| `quoted-continued-name` | 0.543 | 0.563 (0.655) | 0.530 |
+| `quoted-scan-dense` | 3.964 | 3.743 (3.832) | 3.616 |
+| `quoted-scan-short` | 1.784 | 1.779 (1.983) | 2.395 |
+
+With 32,768 misses before the wanted history row, paste-to-hint was
+12.539 → 0.813 ms (new range 0.727–1.044), Ctrl-C then repeat 0.325 →
+0.336, Backspace after a miss 11.934 → 0.163 (0.124–0.859). Dense ANSI
+parsing was 7.080 → 3.259 (3.024–3.505, Bash 11.212), dense `@E` 3.160 →
+1.608 (1.568–1.740, Bash 3.320). On a reversed 21-run check, short quoted
+parsing cost 1.566 → 1.655 ms for 4,096 assignments. Short `@E` went
+from 2.083 to 2.046 ms. Keep the large dense gains. The GNU TSV loss
+did not repeat here. The last-byte collision loss did.
+
+The first prompt initially took 1.872 → 1.962 ms. Reversing binary order
+and sampling 101 times gave 1.716 → 1.725 (p95 2.447 → 2.394, Bash 2.697).
+Exec-to-prompt was 0.880 → 0.871, `-c :` 0.258 → 0.266 (p95 0.351 → 0.318).
+The 41-run external, pipeline, boolean builtins and 100-redirection medians
+were 0.681 → 0.694, 1.574 → 1.592, 0.279 → 0.284 and 0.583 → 0.574.
+Direct `true` took 0.419 ms. No consistent prompt or launch improvement.
+
+Linux 配布版は個別に PGO 学習した。ファイル全体は 864 バイト増、機械語は
+730 バイト増で、維持目安内。表は起動済みの中央値と改善後の p95。長い共通部分を
+持つ履歴候補や連続したエスケープで短縮した。短い引用の解析は少し遅くなった。
+GNU 版での短いタブ区切りの低下は配布版で再現しなかったが、区切り文字との
+末尾バイトの衝突は遅くなった。起動時間は順序を変えて再測定し、安定した短縮は
+確認できなかった。macOS と arm64 は未計測。
+
+<a id="joined-1230"></a>
+## 2026-12-30 · Continued names in generated functions / 生成した関数の行継続
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C, rustc 1.96.0,
+`cargo build --release --locked`, GNU file / .text bytes,
+`0995955` 4,053,688 / 3,463,793, candidate 4,054,528 / 3,464,561.
+No macOS run. Median ms after five warmups, interleaved with GNU Bash 5.3.20.
+Each function begins with `f() { set --` on the first line. Split the
+name in `${name:-$v}` across a backslash and newline in each argument.
+Verify the argument count and first value. Conditional lists have a 131,098-byte
+comment, repeated `: || {` groups, and a 150,000-byte footer. Verify both line numbers.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case joined-word-2048 --case joined-word-4096 \
+  --case conditional-groups-64 --case conditional-groups-128 --case conditional-groups-256
+taskset -c 8 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 3 --timing both --case joined-word-8192
+```
+
+| Case | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| `joined-word-2048` | 2.398 / 1.876 (2.719) / 3.463 | 3.143 / 2.480 / 4.488 |
+| `joined-word-4096` | 5.483 / 3.153 (3.188) / 6.684 | 6.296 / 3.900 / 7.348 |
+| `conditional-groups-64` | 6.996 / 1.649 (1.688) / 2.339 | 7.548 / 2.197 / 3.226 |
+| `conditional-groups-128` | 18.214 / 2.067 (3.316) / 2.723 | 18.400 / 2.795 / 3.617 |
+| `conditional-groups-256` | 52.290 / 2.575 (2.910) / 3.048 | 51.122 / 3.550 / 3.966 |
+| `joined-word-8192` | 7769.815 / 6.735 (9.433) / 14.793 | 7874.896 / 9.166 / 22.577 |
+
+The initial 8,192-word probe timed out at five seconds. Retrying with
+a 45-second limit returned `8192 aa` after 6.19 seconds. At 131,113 bytes
+before the harness's extra newline, the fixture barely exceeds a 128 KiB
+buffer. The size of the gain is specific to that threshold and the inline
+function header. The old launch p95 was 9,915.265 ms, the final p95
+17.272 ms. The conditional groups still miss two thirds of Bash time.
+They retain validation of each list and the reader's footer visibility
+checks. Keep the bounded operand copy, header recognition and fragment check.
+
+引数ごとに変数名を改行で分け、引数の数と先頭の値を確認した。8,192 引数では
+最初の 5 秒の制限を超えた。入力が 128 KiB をわずかに超え、関数の開き括弧と
+コマンドが同じ行にあるため、先頭からの再解析を省く効果が特に大きい。
+条件付きグループでは関数内外の行番号を照合した。Bash の 2/3 には届かないが、
+後続の読み込み範囲を変えずに短縮できた。
+
+<a id="quoted-lines-1230"></a>
+## 2026-12-30 · Multiline double quotes / 複数行の二重引用符
+
+Ryzen 9 5950X, Linux x86-64 WSL2, C, rustc 1.96.0, `cargo build --release --locked`.
+GNU file / .text bytes, `a0c82b0` 4,051,752 / 3,462,257, final 4,053,688 /
+3,463,793. No macOS timing. Median ms over nine interleaved runs against Bash
+5.3.20. Lines contain a backtick command in a skipped branch. Braces expand
+a simple variable with alias expansion active. Scan cases are flat literals
+or short gaps. Controls join ordinary text and names across physical lines.
+
+```sh
+taskset -c 8 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case quoted-lines-200 --case quoted-lines-400 --case quoted-lines-800 \
+  --case quoted-braces-400 --case quoted-braces-800 --case quoted-braces-1600 \
+  --case quoted-scan-long --case quoted-scan-short --case quoted-scan-dense \
+  --case quoted-continued --case quoted-continued-name
+```
+
+| Case | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| `quoted-lines-200` | 4.423 / 0.497 (0.694) / 0.419 | 6.580 / 1.846 / 2.003 |
+| `quoted-lines-400` | 22.770 / 1.029 (1.627) / 0.714 | 22.682 / 2.869 / 2.421 |
+| `quoted-lines-800` | 103.722 / 1.049 (1.339) / 0.804 | 83.053 / 2.423 / 2.461 |
+| `quoted-braces-400` | 7.543 / 0.654 (1.201) / 0.651 | 8.053 / 1.860 / 1.991 |
+| `quoted-braces-800` | 34.976 / 0.797 (0.972) / 0.720 | 34.464 / 2.043 / 2.161 |
+| `quoted-braces-1600` | 174.957 / 1.148 (1.590) / 1.087 | 162.380 / 2.594 / 3.256 |
+| `quoted-scan-long` | 2.451 / 2.037 (2.501) / 25.141 | 3.471 / 2.981 / 23.947 |
+| `quoted-scan-short` | 2.566 / 2.575 (2.706) / 2.648 | 3.443 / 3.444 / 3.603 |
+| `quoted-scan-dense` | 4.265 / 4.308 (4.922) / 4.157 | 4.115 / 4.025 / 5.395 |
+| `quoted-continued` | 0.546 / 0.612 (0.748) / 0.642 | 1.469 / 1.410 / 1.631 |
+| `quoted-continued-name` | 0.579 / 0.558 (0.615) / 0.453 | 1.186 / 1.227 / 1.365 |
+
+Guarding every continued line sent the 4,000-line control to 105.537 ms
+from 1.295 ms in a separate CPU 22 check. Guarding a continued dollar
+before *any* character still took 23.63 ms on 800 continued names vs
+0.34 ms when checking for expansion openers. Retain the bounded search
+and line probes with full parsing at ambiguous boundaries. Most short
+cases remain above two thirds of Bash time. Parameter-heavy text and
+backticks still require ordinary parsing of each expansion at the final
+closing quote. The long scan wins even though launch p95 reached 10.865 ms.
+
+バッククォートを実行しない分岐と、別名展開が有効なときの単純な変数展開を
+測った。行継続のたびに再解析する試作では 4,000 行が約 106 ms になった。
+展開の始まりを判定して再解析する版を採用した。短い入力の多くは Bash の
+2/3 という目標に届かない。閉じ引用符に到達した時点で各展開の通常解析が残る。
+表は起動済みと起動込みの各 9 回の中央値。
+
+<a id="mixed-ifs-1230"></a>
+## 2026-12-30 · Multiple IFS characters / 複数文字の IFS
+
+Ryzen 9 5950X, Linux x86-64 WSL2, rustc 1.96.0, `cargo build --release --locked`.
+GNU file / .text bytes, `51c041e` 4,048,592 / 3,459,249, leading-byte trial
+4,058,176 / 3,468,273, final 4,051,752 / 3,462,257. No macOS run.
+Median ms over nine interleaved runs, Bash 5.3.20, C.UTF-8 for mixed and
+Unicode cases. The split rows have 32 fields of 128 characters, except
+`runtime-ifs` and the short and early controls. Counts and field lengths
+are checked on every sample.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case runtime-ifs --case runtime-ifs-2 --case runtime-ifs-3 \
+  --case runtime-ifs-5 --case field-split-unicode --case mixed-ifs-ascii --case mixed-ifs-unicode \
+  --case mixed-ifs-shared --case mixed-ifs-long --case mixed-ifs-collision --case mixed-ifs-last-byte \
+  --case mixed-ifs-short --case mixed-ifs-early
+```
+
+| Case | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| `runtime-ifs` | 4.772 / 4.013 (7.458) / 10.973 | 4.700 / 4.677 / 11.551 |
+| `runtime-ifs-2` | 2.918 / 3.263 (3.649) / 34.217 | 4.348 / 4.076 / 27.522 |
+| `runtime-ifs-3` | 2.023 / 1.939 (2.293) / 19.676 | 3.610 / 3.425 / 26.002 |
+| `runtime-ifs-5` | 3.804 / 2.481 (4.189) / 18.543 | 4.788 / 3.317 / 19.279 |
+| `field-split-unicode` | 2.213 / 2.137 (3.388) / 21.076 | 2.805 / 2.885 / 19.882 |
+| `mixed-ifs-ascii` | 5.849 / 2.460 (2.799) / 16.846 | 6.838 / 3.526 / 18.674 |
+| `mixed-ifs-unicode` | 10.553 / 2.702 (2.837) / 18.257 | 11.704 / 3.714 / 20.629 |
+| `mixed-ifs-shared` | 15.368 / 2.710 (3.028) / 62.384 | 15.711 / 3.666 / 61.585 |
+| `mixed-ifs-long` | 25.988 / 0.851 (1.187) / 5.724 | 28.652 / 1.809 / 8.056 |
+| `mixed-ifs-collision` | 3.606 / 1.154 (1.299) / 16.249 | 4.724 / 2.190 / 17.549 |
+| `mixed-ifs-last-byte` | 3.012 / 3.351 (3.444) / 13.181 | 4.020 / 4.151 / 14.514 |
+| `mixed-ifs-short` | 1.828 / 1.625 (1.699) / 491.333 | 2.902 / 2.642 / 471.447 |
+| `mixed-ifs-early` | 1.667 / 1.443 (1.936) / 541.556 | 3.373 / 3.564 / 678.364 |
+
+A UTF-8 lead-byte filter lost on the shared-prefix case (15.189 → 17.311 ms).
+The last-byte filter wins there but repeated false candidates such as
+`🌱` for `東` still cost 0.339 ms on the small set. Keep this tradeoff for
+the broader gains. Avoid sorting a large IFS per record, even lazily.
+Independent review of `4ea0f8bd` repeated `set -- $v` 900 times on
+`0123456789abcdefg`, IFS `月:` plus U+4E00 through U+5DFF shuffled with
+Python `random.Random(42)`. Old / delayed sort / final took 11.14 / 37.62 /
+11.15 ms. With `read -r x y <<< "$v"` it was 16.70 / 44.54 / 17.17 ms.
+384 scalar cache collision checks passed. Alternating keys in one slot can
+still require a full search per scalar.
+
+同じ先頭バイトを持つ漢字では先頭バイトによる判定が逆効果になった。最終バイトを
+使うとこの入力は改善した。同じ末尾を持つ `🌱` と `東` では小さな低下が残る。
+長い IFS のソートは開始を遅らせても 17 文字の入力で遅くなったため、照合結果を
+記録する方式を採用した。同じ位置を使う異なる文字が交互に来た場合は再検索する。
+上表は起動後と起動込みの各 9 回の中央値。
+
+<a id="ansi-output-1230"></a>
+## 2026-12-30 · ANSI quoting output / ANSI 引用の出力
+
+WSL2 Linux x86-64, Ryzen 9 5950X, C locale, rustc 1.96.0, `cargo build --release --locked`.
+GNU file / .text bytes, `3590e34` 4,048,184 / 3,458,865, overlapping trial
+4,048,720 / 3,459,441, final 4,048,592 / 3,459,249. No macOS measurements.
+Nine interleaved samples. Times are median ms for 100 assignments, except
+the existing space-only control (200). Bash 5.3.20. Check lengths each run.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case ansi-output-parameter --case ansi-output-printf \
+  --case ansi-output-limited --case ansi-output-plain-limit --case ansi-output-dense \
+  --case ansi-output-mixed --case ansi-output-tsv --case r8-quote-spaces
+```
+
+| Input | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| 64 KiB + LF, `${s@Q}` | 15.617 / 3.034 (4.588) / 56.299 | 16.346 / 4.135 / 56.512 |
+| Same, `printf -v x %q` | 16.567 / 3.171 (3.632) / 92.043 | 17.361 / 4.400 / 88.195 |
+| Same, `%.4q` | 15.942 / 1.943 (2.041) / 67.340 | 17.928 / 3.191 / 69.639 |
+| No LF, `%.4q` | 11.534 / 2.277 (4.239) / 73.252 | 18.024 / 5.259 / 83.488 |
+| 4,096 tabs | 1.338 / 1.434 (2.141) / 6.557 | 2.311 / 2.263 / 7.686 |
+| 4,096 `x\t` | 1.960 / 1.883 (2.121) / 10.569 | 3.903 / 3.481 / 12.250 |
+| 4,096 `rowname\t` | 5.565 / 5.729 (10.202) / 39.948 | 10.897 / 8.242 / 48.048 |
+| 64 KiB spaces | 4.035 / 4.099 (5.146) / 87.698 | 4.867 / 4.767 / 86.697 |
+
+The first per-byte retry lost on mixed input (1.852 → 2.111 ms on CPU 8).
+A lookahead still overlapped failed probes. For 200 TSV conversions on
+CPU 8, old / lookahead / 8-byte fallback took 11.35 / 14.30 / 12.04 ms.
+With 64 bytes of scalar work after a failed probe, independent CPU 15
+checks gave 10.64 → 11.07 ms. A C.UTF-8 control on CPU 12 with a 64 KiB
+argument repeating `🌱🌱\t雪é🌱` and 100 conversions took 56.06 → 59.06 ms
+(range 50–93 / 52–89). Keep the large sparse and clipped gains with this
+small dense-input cost. Recheck on other CPUs.
+
+最初の方式では短い列ごとに同じ区間を何度も検査した。失敗したブロックを含む
+64 バイトは文字単位で進める方式にした。短いタブ区切りや高密度の Unicode では
+数％の低下が残る。長い通常文字列に改行が混じる場合と、精度で出力を制限する場合の
+短縮を重視して採用した。表は起動済みと起動込みの各 9 回の中央値。
+
+<a id="hint-prefix-1230"></a>
+## 2026-12-30 · History prefix recovery / 履歴候補の再表示
+
+WSL2 x86-64, Ryzen 9 5950X, rustc 1.96.0, `cargo build --release --locked`.
+GNU whole file / .text bytes, `fcc7975` 4,045,856 / 3,456,561, filter trial
+4,045,920 / 3,456,625, final 4,048,184 / 3,458,865. The filter trial predates
+the array identity fix, which the PTY workload does not exercise. No macOS run.
+21 interleaved samples after two warmups, median ms from paste to visible
+suggestion or Backspace to redisplay. The two possible hits precede N newer
+misses with the same 240-byte prefix. The last acceptance checks both arguments.
+
+```sh
+taskset -c 6 python3 tools/bench_hint_prefix.py "$old" "$new"
+taskset -c 6 python3 tools/bench_history.py "$old" "$new" --local-hints --runs 31
+```
+
+| N | Paste, old / filter / final | Backspace, old / filter / final | Repeat after Ctrl-C, old / final |
+|---:|---:|---:|---:|
+| 8,192 | 0.988 / 0.422 / 0.371 | 0.897 / 0.265 / 0.113 | 0.297 / 0.274 |
+| 16,384 | 1.698 / 0.614 / 0.520 | 1.526 / 0.456 / 0.123 | 0.334 / 0.312 |
+| 32,768 | 2.760 / 0.952 / 0.747 | 2.724 / 0.758 / 0.140 | 0.304 / 0.292 |
+
+At 32,768 the final paste ranged from 0.649 to 0.949 ms and recovery from
+0.104 to 0.209 ms. Ordinary 3-byte hints at this size, oldest and newest,
+went from 0.268 to 0.243 and 0.095 to 0.097 ms. Oldest-hit p95 rose from
+0.348 to 0.454 ms. Single-key refinement and redraw medians stayed below
+0.090 ms. Bash has no corresponding automatic suggestion. Retain both the
+filter and restoration after fixing queued acceptance in the trial.
+
+先頭 240 バイトが共通の不一致 N 行の奥に候補を 2 行置き、貼り付けから表示、
+誤入力を消してから再表示までを交互に各 21 回測った。最後に右矢印と Enter で
+確定した 2 引数を検証した。3 バイトの通常入力では最古の候補の p95 は
+0.348 → 0.454 ms に増えたが、絞り込みと再描画の中央値は 0.090 ms 未満。
+Bash に同じ自動表示はない。先行入力の問題を修正し、比較の省略と復元を採用した。
+
+<a id="array-find-1230"></a>
+## 2026-12-30 · Repeated literal substitution / 配列の文字列置換
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C locale, rustc 1.96.0, `cargo build --release --locked`.
+GNU build / .text bytes, `8f008b3` 4,042,696 / 3,453,617, first 4,046,112 / 3,456,881,
+final 4,045,856 / 3,456,561. No macOS or distribution comparison.
+Median ms over 11 interleaved runs, with p95 in parentheses on the final running-shell result.
+Run from the repository root with executable paths in the variables below.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$final" --previous "$base" --bash "$bash53" --runs 11 --timing both \
+  --case literal-array-hit --case literal-array-miss --case literal-array-needle --case literal-array-template \
+  --case literal-dense --case literal-dynamic-miss --case literal-unicode-array
+```
+
+| 1,024 elements / 要素 | Base | Final | Bash 5.3.20 | Whole, base → final / Bash |
+|---|---:|---:|---:|---:|
+| 64 × short hit | 10.204 | 8.203 (13.314) | 50.143 | 10.405 → 8.496 / 48.049 |
+| 64 × short miss | 7.782 | 5.752 (6.212) | 41.915 | 9.364 → 7.652 / 43.774 |
+| 4 × 4 KiB needle miss | 51.958 | 0.985 (1.549) | 7.560 | 52.904 → 2.004 / 8.907 |
+| 4 × 4 KiB template miss | 8.346 | 0.896 (1.372) | 3.508 | 9.311 → 1.784 / 4.583 |
+
+The first trial reused the finder and lazily expanded the template. With `--timing started --runs 7`
+it took 8.855, 5.672, 1.026 and 0.836 ms respectively. Deferring construction until the needle
+fits and editing single hits in place gave mixed timings against this trial. Keep the smaller version
+that shares the scalar search rules. The independent review caught an identity regression.
+With `shopt -s patsub_replacement`, 64 copies of 8,192 zeros, `p=0001000`, `r='&'`,
+100 repetitions of `d=("${a[@]//$p/$r}")` took 11.88 → 51.63 → 11.17 ms (base, before
+the identity check, fixed, five interleaved launches). First-only took 11.27 → 52.53 → 11.10.
+
+検索器を共有して置換文字列を遅延生成した初案から、検索語が収まるまで検索器の生成も
+遅らせ、1 件しか一致し得ないときは要素の領域を再利用した。初案との差は負荷で変わるため、
+スカラーと探索規則を共通化した小さい版を採用。独立レビューで判明した `&` 単独の
+速度低下は、検索前に判定して解消した。
+
+<a id="ansi-runs-1230"></a>
+## 2026-12-30 · ANSI-C escape density / エスケープの密度
+
+WSL2 Linux x86-64, Ryzen 9 5950X, rustc 1.96.0, `cargo build --release --locked`,
+GNU dynamic executable / .text bytes, base `9b7d008` 4,041,808 / 3,453,041,
+adjacent only 4,042,648 / 3,453,745, final 4,042,696 / 3,453,617.
+No perf, macOS or distribution build in this comparison.
+`taskset -c 6 python3 tools/bench_ansi.py BASE FIRST FINAL BASH53`.
+C locale, two warmups, nine rotated samples, median ms from ready to exit.
+Verify final bytes, stderr and status. Each row uses 256 assignments or expansions
+except short colored text (4,096). Bash 5.3.20.
+
+同じ入力で起動後の処理を比較。初案は最初の位置を渡して連続エスケープを直接処理したが、
+交互入力の展開が遅くなった。間に 1 バイトある場合も直接処理する最終案を採用。
+短い色付き文字列の展開には改善が見られない。
+
+| Input / 入力 | Base | First | Final | Bash |
+|---|---:|---:|---:|---:|
+| `$'…'` short | 1.333 | 1.268 | 1.337 | 3.738 |
+| `@E` short | 2.819 | 2.800 | 2.869 | 6.191 |
+| `$'…'` 4 KiB plain | 1.551 | 1.474 | 1.537 | 13.373 |
+| `@E` 4 KiB plain | 0.527 | 0.542 | 0.534 | 3.779 |
+| `$'…'` one trailing `\t` | 1.475 | 1.478 | 1.474 | 12.286 |
+| `@E` one trailing `\t` | 0.574 | 0.536 | 0.576 | 3.968 |
+| `$'…'` 2,048 × `\t` | 5.918 | 2.614 | 2.887 | 11.008 |
+| `@E` 2,048 × `\t` | 2.614 | 1.326 | 1.496 | 3.234 |
+| `$'…'` 1,024 × `a\t` | 3.916 | 4.077 | 2.226 | 8.687 |
+| `@E` 1,024 × `a\t` | 1.879 | 2.295 | 1.100 | 2.817 |
+
+Keep the final version. It removes the alternating-input regression.
+Reversing the two Tonari binaries (`FINAL BASE BASH53 --runs 11`), dense
+parsing took 5.997 [5.857,6.157] → 2.998 [2.907,3.137] ms, dense expansion
+2.540 [2.489,2.762] → 1.424 [1.386,1.534]. Short expansion was 2.887 → 2.998.
+With `BASE FINAL BASH53 --runs 7 --whole`, dense parsing took 6.615 → 3.732 ms,
+expansion 3.486 → 2.201, alternating 4.770 → 3.022 and 2.509 → 1.942.
+独立レビューと回帰試験では復号結果に変化なし。起動込みと順序を逆にした再測定でも
+連続・交互入力の短縮を確認した。
+
 <a id="record-reads-1227"></a>
 ## 2026-12-27 · One record per call / 1回1行の入力
 

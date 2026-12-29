@@ -1,5 +1,373 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Continued simple names / 単純な変数名の行継続
+
+Independent review of `d3ab5bb` found that `input::joined_quote` asked
+the parser to read every growing prefix of a multiline quote when each
+`${abc}` had a backslash and newline between `$` and `{abc}`. The same
+happened with a literal escaped dollar before a continuation and `$abc` or
+`(foo)` on the next line. The summed prefix lengths grow quadratically.
+Only an opener that can change the quote context needs the full parser.
+Check for a plain braced identifier and escaped dollars while preserving
+the fallback for nested substitutions, including history expansion.
+Run `python3 tests/shell.py "$new" -k double_quote_continu`
+and the [scaling checks](benchmarks.md#simple-joined-1230).
+
+`d3ab5bb` の独立レビューで、二重引用符内の `${abc}` を `$` の直後で
+行継続して繰り返すと、毎回それまでの入力全体を解析することが分かった。
+エスケープ済みのドル記号の後で改行し、次の行を `$abc` や `(foo)` で始めても
+同様だった。単純な変数名とエスケープを判別し、入れ子の置換や履歴展開で
+引用の文脈が変わり得る場合は全体解析を残した。上記の試験では展開結果と
+次の `read` が消費する行を確認する。
+
+Incremental review of tree `75c050de` passed 423 differential cases,
+12 targeted tests and three PTY checks. Files, sourcing and pipes returned
+to baseline scaling. Separate probes found that repeated multiline array
+assignments in a piped conditional still reparse the enclosing body, and
+alternating characters can still evict one another from the long IFS
+cache. Both costs were present on `9b7d008`.
+
+修正の差分レビューで比較 423 件、関連試験 12 件、端末試験 3 件が通った。
+パイプ内の条件文に複数行の配列代入を並べたときの再解析と、長い IFS の
+キャッシュ衝突時の再検索は、変更前にもある別件として残る。
+
+## 2026-12-30 · Two bytes before decoding / 復号前に 2 バイトを調べる
+
+`word::separators` can see the same UTF-8 final byte for `±`, `東`, `🌱`
+and `山`. Inspired by [memchr's byte pair filter](https://github.com/BurntSushi/memchr/blob/master/src/arch/generic/packedpair.rs#L17-L27),
+track the low six bits of each nonfinal IFS byte in a 64-byte table.
+ASCII-only sets fill the final-byte table directly.
+After a non-ASCII final-byte hit at a character boundary, there must be
+a preceding byte. A missing table entry rules out the delimiter. Two
+matching bytes still need a full scalar check, since separate characters
+can set both entries. This leaves single-character searches, short
+Unicode records and the large Unicode set cache unchanged.
+
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k mixed_ifs_byte_collisions`
+in a UTF-8 locale. The test uses three widths in one IFS and keeps `山` in
+the first field of both `set -- $v` and `read -r -a`. Independent review of
+`ad77b3e5` through the added fixtures in `da49d428` checked 306 first-byte
+and two-byte collision cases, 448 width combinations in both orders,
+576 other collisions and 19 boundary or failure cases.
+Incremental review of `7f70ae56` covered the ASCII loop and 180 cases on
+both builds including IFS changes, escaped input, cursor position and EOF.
+See the [filter trials](benchmarks.md#ifs-filter-1230).
+
+ASCII のみの IFS は各バイトを直接登録する。`±`、`東`、`🌱`、`山` は UTF-8 の末尾が同じ。
+IFS の各文字の末尾以外の
+バイトを下位 6 ビットで表に記録する。非 ASCII の文字の終端で候補に当たれば
+必ず直前のバイトがあり、表にない場合は復号せずに除外できる。別の文字が
+それぞれの表に一致することもあるので、残った候補は文字全体で確認する。
+単一の区切り文字、短い Unicode レコード、長い Unicode の IFS は従来通り。
+上記の試験では 3 種類の長さを混ぜ、単語分割と `read` の両方で `山` が
+最初のフィールドに残ることを確かめる。
+
+The final static build passed all 50 focused tests. On GNU, run
+`REFERENCE_BASH="$bash53" python3 tests/shell.py "$binary"` on both
+`9b7d008` and `7f70ae56` with the same 1,123 tests. The baseline had
+13 failures, two errors and ten skips. The final run had 12 failures,
+two errors and ten skips, all also seen on the baseline. Both runs
+included the intermittent missing `selection` file described below.
+The one extra baseline failure was the history recall timeout below.
+
+配布版で関連 50 件に合格。GNU 版は同じ 1,123 件を変更前後で実行し、
+変更前は失敗 13、エラー 2、スキップ 10、最終版は失敗 12、エラー 2、
+スキップ 10。失敗とエラーはすべて変更前にも発生し、両方で環境変数の
+補完試験が失敗した。変更前だけで発生した 1 件は次の履歴呼び出し。
+
+## 2026-12-30 · History recall during a baseline rerun / 変更前の履歴呼び出しの再試験
+
+Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/base` (`9b7d008`, Tonari 1.0.2,
+`5.2.0(1)-tonari`). During a full `tests/shell.py` rerun the Up key in the
+`truncate` subtest of `test_history_cold_prefix_stays_with_recalled_file`
+recalled `history >out; echo DON''E` from the preceding subtest instead of
+`echo 2499` after rewriting 2,500 rows. The wait timed out before the
+truncate step. It passed on the same binary in the earlier full run.
+Eight interleaved reruns per binary with `-k history_cold_prefix_stays`
+all passed on `9b7d008` and `7f70ae56`. Cause unconfirmed.
+
+変更前の同じ実行ファイルで全体試験を再実行した際、2,500 行の履歴を
+書き直した後の上矢印が `echo 2499` ではなく前の試験のコマンドを呼び出し、
+ファイルを空にする前にタイムアウトした。初回の全体試験と、変更前後を交互に
+各 8 回実行した個別試験では成功。原因未確認。
+
+## 2026-12-30 · Separate observations during performance work / 性能改善中に見つけた別件
+
+Linux x86-64 WSL2, C.UTF-8. The following differences reproduced on
+`/tmp/tonari-oss-9b7d008/base` (`9b7d008`) and `join1` (tree `e4284937`),
+Tonari 1.0.2, `5.2.0(1)-tonari`. Run each line with `-c` in a fresh shell.
+No cause or compatibility disposition is assumed here. They are outside
+the changes to scanning and preparation.
+
+以下は Linux で変更前と変更後の両方に再現した。各行を独立したシェルの `-c`
+で実行した。原因と互換性上の扱いは未確定。今回の走査・準備処理の変更からは
+分けて記録する。
+
+| Input / 入力 | Tonari | Bash 5.2.37 | Bash 5.3.20 |
+|---|---|---|---|
+| `printf '%s' $'\xc3'$'\xa9'` | UTF-8 error, status 2 | `é` | `é` |
+| `v='\c\\n'; printf '%s' "${v@E}"` | `1c 6e` | `1c 6e` | `1c 0a` |
+| `x=A; printf '[%s]' "${v:=$'\x24x'}"` | `[$x]` | `[A]` | `[A]` |
+| `set --; set -u; a=(); : "${@//x/$missing}"; echo OK` | unbound, status 127 | `OK` | `OK` |
+| `a=(1 3); printf '<%s>' "${a[@]//3/$((a[0]=7))}"` | `<1><7>` | `<7><7>` | `<7><7>` |
+| `a=(ab a#ab); p='#ab'; printf '<%s>' "${a[@]/$p/X}"` | `<ab><aX>` | `<X><a#ab>` | `<X><a#ab>` |
+| `printf '<%.Q>' x` | `<''>` | `<>` | `<>` |
+| `printf '<%.*Q>' 2 xxxx` | `<xx>` | `<xxxx>` | `<xx>` |
+
+A separate shared-history probe on `8f008b3` found that after another
+session appended `echo zed NEW`, Right still accepted `echo zed OLD`
+during an active edit on a small journal. With 4,200 entries it accepted
+the new line. The intended mid-edit refresh point is unresolved.
+
+別セッションで `echo zed NEW` を追加した直後、編集中の右矢印が短い共有履歴では
+`echo zed OLD` を、4,200 件の履歴では新しい行を採用した。編集中の更新時点は
+仕様を含めて未確認。
+
+The large-function review also reproduced two line-number differences
+on `0995955` and `e4284937`. Start with `name=seed` on line 1, then split
+the first `name` on line 2 after `na` with a backslash and newline.
+`echo "${name+$name}$(echo $LINENO):$LINENO"` prints `seed3:2` in both
+Tonari builds and `seed2:2` in Bash 5.3.20. In the analogous
+`k=${name:+$LINENO}x` assignment, Tonari stores `2x` and Bash stores
+`3x`. The review found no change in those outcomes.
+
+1 行目で `name=seed` とし、2 行目の最初の変数名を `na` の直後で行継続すると、
+上記の 2 例では展開後の行番号が Bash 5.3.20 と異なる。いずれも大きな関数の
+高速化の前後で同じ結果だった。
+
+### Script and PTY regression checks / スクリプトと端末の回帰確認
+
+For the [distribution comparison](benchmarks.md#oss-musl-1230) through
+`9e68b0a`, 50 focused tests passed on the static build. With GNU builds
+on Pengwin WSL2 x86-64, `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new"`
+ran 1,123 tests with 12 failures, one error and ten skips. The same failing
+names and counts reproduced on `9b7d008` in its 1,120-test run. The three
+tests added later also pass on the original binary. The root causes remain
+unconfirmed. Reproduce with `-k` and the suffixes below.
+
+| Test name after `test_` | Observation / 観測 |
+|---|---|
+| `distribution_login_profile`, `interactive_tonari_rc`, `login_flags_and_plain_command_startup` | Pengwin banner or missing rbenv during login / ログイン時のバナーや rbenv の診断 |
+| `accepted_completion_uses_argument_separator`, `native_completion_insertion_listing_and_typeahead`, `quoted_directory_completion_keeps_plain_component_open` | Extra slash on a directory symlink / ディレクトリのリンクに余分なスラッシュ |
+| `picker_expansion_keeps_preview_order_after_directory_changes` | 80 vs 81 entries / 候補数の差 |
+| `reverse_search_accepts_same_escaped_command_as_bash` | Timed out waiting for `selected=second-foo bar` / 期待する出力に到達せず |
+| `styled_prompt_echo_and_midline_edit` | Prompt redrawn during edit / 編集時にプロンプトを再描画 |
+| `alt_enter_edits_multiline_as_one_draft` | Missing `firstX` file / 期待したファイルなし |
+
+Separately `test_export_completion_tab_submits_array_variable_name` intermittently
+missed the `selection` file on two trial builds. Repeating the single test
+12 times each on `base` and `lex3` produced six errors each. It passed in
+the final run. No test expectations were relaxed.
+
+静的配布版で関連 50 試験が通った。GNU 版の全体試験では失敗 12、エラー 1、
+スキップ 10。変更前と失敗・エラーの名前と
+件数が一致し、後から追加した 3 試験も変更前で個別に通った。原因は未確定。
+試作で別途失敗した環境変数の補完は、変更前と試作を各 12 回試すとともに
+6 回ファイルが見つからなかった。最終実行では成功した。期待値は緩めていない。
+
+## 2026-12-30 · A function larger than its read buffer / 読み込みバッファを超える関数
+
+On Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/lex5` (`0995955`,
+`5.2.0(1)-tonari`) repeatedly took seconds for the 8,192-argument
+[continued-name case](benchmarks.md#joined-1230) despite finishing half
+that input in milliseconds. The output `8192 aa` was correct. A function
+with its first command on the opening line missed the larger file probe.
+Every retry copied the remaining source for each joined name with a
+variable operand. Like [mvdan/sh's literal spans](https://github.com/mvdan/sh/blob/master/syntax/lexer.go#L165-L204),
+limit copying to the affected token where its end is unambiguous. Leave
+nested operands on the existing mapped path. Probe the header through
+the opening brace and validate a conditional brace group as a fragment
+when a long footer prevents reading the entire function in advance.
+Check `tests/shell.py -k continued_parameter_names -k large_inline_function`.
+
+関数の開き括弧と最初の命令が同じ行にあると、大きなファイルの先読みが働かず、
+再解析するたびに行継続した名前ごとに残りのソース全体をコピーしていた。
+引数が 4,096 から 8,192 に増えるとミリ秒から秒単位になったが、出力は一致した。
+境界が明確な場合にコピーをその展開までに限定し、複雑なオペランドは従来の
+位置対応を保つ。関数は開き括弧までで判定し、長い後続部分のため先読みできない
+場合は条件付きグループを断片として検証する。
+
+Independent review of tree `e4284937` found no introduced differences in
+400 differential cases. Local checks added 891 continued operands and
+128 conditional groups. Run `tests/shell.py -k continued_parameter_names
+-k large_inline_function -k compound -k heredoc` against Bash 5.2 and 5.3.
+
+独立レビューの 400 件に加え、行継続したオペランド 891 件と条件付きグループ
+128 件を照合した。今回の変更による新しい差は見つからなかった。
+
+## 2026-12-30 · Continued dollar before a backtick / 行継続したドル記号とバッククォート
+
+Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/lex1`, Tonari 1.0.2
+(`5.2.0(1)-tonari`, trial source tree `eb2478d9`). Feed these lines on stdin.
+
+```bash
+v="$\
+(printf '%s' '`')"; read -r a  # `
+a=wrong
+echo "$v:$a"
+```
+
+The trial reproducibly printed a backtick and `:wrong`. Bash 5.2.37,
+5.3.20 and the previous Tonari printed a backtick and `:a=wrong` because
+`read` should consume that input. The standalone probe paired the literal
+backtick with the one in the comment, missing the actual closing quote.
+
+上の試作は標準入力で毎回バッククォートに続いて `:wrong` を出した。
+Bash 両版と変更前は `read` で次の行を読み `:a=wrong` を出す。
+継続行だけの解析がリテラルとコメントのバッククォートを対と解釈し、
+本来の閉じ引用符を見落とした。
+
+In the same build, `set -o history -H` and `v=cat` followed by the
+input below produced an event lookup error and `[]` instead of
+`[!NoSuchEvent]` on both stdin and PTY. The trial lost the here-document
+context. Reparse the line after the joined dollar, including across several
+empty continuations. Check `tests/shell.py -k double_quote_continuation_rechecks`.
+
+```bash
+x="$\
+(${v} <<'EOF'
+!NoSuchEvent
+EOF
+)"
+echo "[$x]"
+```
+
+同じ試作で履歴展開を有効にして上記を送ると、標準入力でも端末でもヒアドキュメントの
+文脈を失い、履歴検索エラーと `[]` になった。期待値は `[!NoSuchEvent]`。
+ドル記号から継続した次の行は元の文脈で解析する。空の継続行を挟む場合も試験した。
+
+The next trial (`/tmp/tonari-oss-9b7d008/lex4`, tree `d36eba6d`) had the
+same failures when `history -s` inserted the continued newline and opening
+parenthesis through `!!`. Skip leading continuations within expanded text
+as well. See `tests/shell.py -k double_quote_continuation_inside_history`.
+
+Following [simdjson's separate delimiter checks](https://github.com/simdjson/simdjson/blob/master/src/generic/stage1/json_string_scanner.h#L55-L65),
+bound both searches in `quoted_literal_len` to the same block. For complete
+backticks, reuse the physical line probe. A plain braced identifier cannot
+close a double quote even with aliases enabled. Independent review covered
+stdin, files, sourced text, interactive input and interruption. See the
+[measured scaling and rejected guards](benchmarks.md#quoted-lines-1230).
+
+次の試作でも履歴展開で継続行と開き括弧を挿入すると同じ問題が再現した。
+展開後の行頭にある継続も読み飛ばして判定する。通常文字列は同じ範囲内で
+区切りを探し、完結したバッククォートは物理行を検査する。単純な変数名は
+別名の有無によらず二重引用符を閉じない。標準入力、ファイル、読み込み、
+端末、中断を確認した。
+
+## 2026-12-30 · Mixed field separators / 複数文字の IFS
+
+For `Word` expansion and `read`, combine [StringZilla's byte set](https://github.com/ashvardanian/StringZilla/blob/main/include/stringzilla/find/serial.h#L116-L121)
+with [Rust's final-byte filter](https://github.com/rust-lang/rust/blob/master/library/core/src/str/pattern.rs#L482-L507).
+A candidate ending inside a character cannot match. Verify the complete
+scalar before passing its byte offset and original span to the caller.
+For large Unicode sets, remember up to 64 answers within the current record.
+Check the scalar on each cache hit. Colliding keys can still need repeated
+searches. Short records skip setup. Sorting a large set per record was
+expensive even when every character matched the first delimiter.
+See `tests/shell.py -k mixed_ifs -k ifs_separators` and the
+[short records and collisions](benchmarks.md#mixed-ifs-1230).
+
+単語分割と `read` で区切り文字の最終バイトを表にし、文字の途中を除外して
+文字全体を照合する。先頭バイトは漢字同士で一致しやすかった。長い IFS は
+レコードごとに最大 64 文字の照合結果を保存する。位置が衝突した場合は
+文字を照合して再検索する。短いレコードでは準備を省き、先頭の区切り文字
+ばかりの入力でも毎回ソートする負担を避けた。
+
+## 2026-12-30 · Quoting runs / 引用時の一括コピー
+
+Like [sonic-rs's formatter](https://github.com/cloudwego/sonic-rs/blob/main/src/format.rs#L452-L489),
+copy printable runs into the destination. A final newline can put the whole
+argument through `push_ansi_quote`. Consume failed blocks before probing again.
+For `%q`, classify the full input, then bound the work by precision plus enough
+bytes to complete a scalar. `%Q` cuts its input first. Check `cargo test ansi_runs`
+and `tests/shell.py -k printf_q_precision`. Independent review of `2c038023`
+checked 455 boundary inputs and the [short TSV regression](benchmarks.md#ansi-output-1230).
+
+末尾の改行だけで引数全体が ANSI 引用になる。通常部分はまとめてコピーし、
+一括処理できなかった区間の再検査を避ける。`%q` は入力全体で引用形式を決め、
+精度の境界にある文字を読み切れる範囲だけ変換する。`%Q` は先に入力を切る。
+上記の境界試験と短い列を含む計測で確認した。
+
+## 2026-12-30 · Restoring a history hint / 履歴候補の復元
+
+Following [memchr's byte filtering](https://github.com/BurntSushi/memchr/blob/master/src/arch/generic/packedpair.rs#L17-L27),
+`PrefixHint::find` checks the byte after the longest shared prefix so far.
+A mismatch rules out both a hit and a longer prefix. A failed refinement
+can retain the earlier winner for [Backspace](benchmarks.md#hint-prefix-1230).
+Independent review covered local and shared history, Japanese input and
+queued acceptance on the corrected tree `97088dec`.
+
+既知の最長共通部分の次の 1 バイトが違えば、候補にも最長記録の更新にも
+ならない。絞り込みに失敗した場合は元の候補を保存し、元の入力に戻ったら
+再利用する。修正版は通常履歴と共有履歴、日本語、先行入力でも確認した。
+
+Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/hint2`, Tonari 1.0.2
+(`5.2.0(1)-tonari`, source tree `2c9cc727`). With `save apple fruit`
+behind 18 unrelated lines, type `save a`, wait for the hint, type `!`,
+Backspace, then send `p`, Right and Enter together after the hint returns.
+The trial repeatedly passed only `ap` instead of `apple` and `fruit`.
+It returned the cached index while retaining the failed query, so queued
+input could prevent a new scan. Restoring both the query and the index
+fixes `python3 tests/shell.py target/debug/tonari -k history_hint_acceptance_after`.
+
+上記の試作では、入力ミスを消して候補が戻った直後に 1 文字と右矢印、Enter を
+続けて送ると、期待の 2 引数の代わりに `ap` だけが繰り返し渡った。不一致の
+検索文字列を残したまま行番号だけ返しており、先行入力で再検索できなかった。
+検索文字列と行番号の両方を復元して、上記の端末試験で確認した。
+
+## 2026-12-30 · One literal search per expansion / 配列置換の検索準備
+
+One array expansion prepared the same pattern and replacement for every element.
+Following [memchr's repeated-search example](https://github.com/BurntSushi/memchr/blob/master/src/memmem/mod.rs#L51-L65),
+prepare the literal once, build the finder at the first possible search and render
+the replacement at the first hit. Check for the identity `&` before searching.
+Run `python3 tests/shell.py target/release/tonari -k array_literal_replacement`
+and the [long needle and template cases](benchmarks.md#array-find-1230).
+
+配列の各要素で同じパターンと置換文字列を処理していた。memchr の例を参考に、
+展開ごとにリテラルを一度だけ準備し、検索可能な長さの要素が現れたら検索器を作る。
+置換文字列は初めて一致したときに組み立てる。元の文字列をそのまま返す `&` は
+検索前に判定する。上記テストで配列、位置引数、引用と引数境界を確認できる。
+
+## 2026-12-30 · Dense ANSI-C escapes / 連続するエスケープ
+
+[yyjson](https://github.com/ibireme/yyjson/blob/0.12.0/src/yyjson.c#L4755) delays copying until
+an escape. [sonic-rs](https://github.com/cloudwego/sonic-rs/blob/main/src/parser.rs) handles
+escapes directly in the scalar loop. Tonari now passes the first escape offset to the decoder
+and handles gaps of zero or one byte locally. Locate the closing quote independently because
+a decoded NUL stops output while the parser still has to consume the full fragment.
+Run `python3 tests/shell.py target/release/tonari -k ansi_escape_runs` and the
+[density comparison](benchmarks.md#ansi-runs-1230).
+
+yyjson と sonic-rs の走査を参考に、最初のエスケープ位置を復号側に渡し、
+間隔が 0〜1 バイトなら直接処理する。NUL で出力が終わっても閉じ引用符まで
+入力を消費するため、引用範囲の確定は独立させた。上記の回帰試験と密度別計測で確認できる。
+
+**Separate observations / 別件の観測** — Linux x86-64 WSL2, Tonari 1.0.2
+`/tmp/tonari-oss-9b7d008/base` (`9b7d008`) and `second` (candidate),
+`BASH_VERSION=5.2.0(1)-tonari`. Both repeatedly showed `[1/80]` instead of
+`[1/81]` on Ctrl-S after a directory change between preview and selection.
+Typing `record 'lin<Tab>/two words'` produced `linkdir//two words` instead of
+`linkdir/two words` in both and in /bin/bash 5.2.37. Reproduce with
+`python3 tests/shell.py BINARY -k test_picker_expansion_keeps -k test_quoted_directory_completion`.
+Causes unconfirmed.
+
+変更前後で同じ補完試験が繰り返し失敗した。プレビュー後にファイルを入れ替えて
+Ctrl-S を押すと期待の 81 件に対し 80 件、引用中のリンク先補完ではスラッシュが
+1 個余る。後者はシステムの Bash でも再現。どちらも原因未確認。
+
+## 2026-12-30 · Finding fast implementations / 高速な実装の探し方
+
+The [OSS reading list](performance-references.md) groups sources by operation.
+Even within one project, results vary. Filtering by [required extension](benchmarks.md#required-glob-extension)
+helped selective globs, while [skipping a Ctrl-R recheck](benchmarks.md#ripgrep-16-trials)
+gave no repeatable gain. Both ideas came from ripgrep.
+
+[OSS 参考実装一覧](performance-references.md)を処理別に整理した。以前 ripgrep を参考にした時も、
+[必須拡張子での絞り込み](benchmarks.md#required-glob-extension)は一致率の低い glob に効いたが、
+[Ctrl-R の再照合省略](benchmarks.md#ripgrep-16-trials)では短縮が再現しなかった。
+効果は対象の操作ごとにリンク先の試験で確認できる。
+
 ## 2026-12-28 · Sampling QA proposals / QA の提案を生成する設定
 
 In OpenCode 2.6.7, naming the standard Qwen4 model for a QA batch

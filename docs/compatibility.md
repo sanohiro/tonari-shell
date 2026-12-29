@@ -1,5 +1,44 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-30 · Continued history text / 履歴展開内の継続行
+
+In `tests/shell.py -k double_quote_continuation_inside_history`, `!!`
+inserts a backslash, newline and opening parenthesis after a continued dollar.
+GNU Bash 5.2.37 and 5.3.20 reported unexpected EOF in the `read` example.
+Feeding the expanded text literally consumes `a=wrong` as data. Tonari
+preserves this input boundary and the quoted here-document in the sibling
+test. See the [original witness](engineering-notes.md#2026-12-30--continued-dollar-before-a-backtick--行継続したドル記号とバッククォート).
+
+`!!` が行継続と開き括弧を挿入すると、上記の `read` の例で Bash 両版は
+入力末尾のエラーを出した。展開した文字列を直接与えた結果に合わせ、
+Tonari は `a=wrong` をデータとして渡す。引用したヒアドキュメントも同じ扱いにした。
+
+## 2026-12-30 · UTF-8 field boundaries / UTF-8 の区切り
+
+In C.UTF-8, `IFS=月; read -ra a <<< "有月a"; printf '<%s>' "${a[@]}"`
+prints `<有><a>` in Tonari and GNU Bash 5.3.20. Bash 5.2.37 instead
+puts the isolated bytes `e6` and `89` in two separate fields before `a`.
+With `IFS=' 雪'; x='a 雪b'; printf '<%s>' $x`, the local Bash 5.2.37 and
+5.3.20 both print `<a><><><b>`. Tonari prints `<a><b>`. Consume the
+complete delimiter after IFS whitespace and keep other characters intact.
+Run `tests/shell.py -k mixed_ifs_byte -k ifs_separators`.
+
+上の `read` は Tonari と Bash 5.3.20 では `有` を保つ。Bash 5.2.37 では
+不正なバイト列に分断される。また、空白に続く `雪` では両版の Bash が余分な
+空フィールドを 2 つ作った。Tonari は区切り文字全体を消費し、他の文字を壊さない。
+
+## 2026-12-30 · Correcting a hint / 履歴候補の入力訂正
+
+With `save apple fruit` in saved history, `save a`, `!`, Backspace, `p`,
+Right and Enter should pass `apple` and `fruit` even when the last three
+keys arrive together. Tonari uses fish 4.0.2's Right acceptance convention.
+GNU Bash 5.2 has no automatic inline suggestion and Right at end rings the bell.
+See `tests/shell.py -k history_hint_acceptance_after`.
+
+保存済みの `save apple fruit` を上記の手順で呼ぶ。最後の 3 キーをまとめて
+送っても 2 引数を渡す。右矢印で候補を採用する操作は fish 4.0.2 に合わせた。
+GNU Bash 5.2 は候補を自動表示せず、行末の右矢印でベルが鳴る。
+
 ## 2026-12-27 · Repeated reads on shared files / 共有したファイルの反復読み込み
 
 ```bash

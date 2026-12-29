@@ -1139,7 +1139,7 @@ fn render<'args>(
                             data = &data[..data.len().min(p as usize)];
                         }
                         let before_field = out.len();
-                        push_quote(out, data, variables, spec.has(b'#'));
+                        push_quote(out, data, variables, &spec);
                         spec.finish_field(out, before_field)?;
                     }
                     b'n' => {
@@ -1215,23 +1215,34 @@ fn render<'args>(
     Ok(true)
 }
 
-fn push_quote(out: &mut Vec<u8>, data: &[u8], variables: &mut Variables<'_, '_>, single: bool) {
+fn push_quote(out: &mut Vec<u8>, data: &[u8], variables: &mut Variables<'_, '_>, spec: &Spec) {
     if data.is_empty() {
         out.extend_from_slice(b"''");
         return;
     }
     // Only high bytes depend on LC_CTYPE. ASCII controls still need ANSI quoting.
     let ascii_locale = !data.is_ascii() && variables.read().ascii_quoting();
+    // %q chooses the quoting style from the entire argument. Every input
+    // byte produces at least one output byte before finish_field truncates.
+    let limit = spec.precision.map_or(data.len(), |p| p as usize);
     if needs_ansi(data, ascii_locale) {
-        push_ansi_quote(out, data, ascii_locale);
+        // Complete any UTF-8 scalar that starts before the cutoff.
+        push_ansi_quote(
+            out,
+            &data[..data.len().min(limit.saturating_add(3))],
+            ascii_locale,
+        );
         return;
     }
-    if single && let Ok(text) = std::str::from_utf8(data) {
+    if spec.has(b'#')
+        && let Ok(text) = std::str::from_utf8(data)
+    {
         crate::word::quote::single_quoted_chunks(text, |part| {
             out.extend_from_slice(part.as_bytes())
         });
         return;
     }
+    let data = &data[..data.len().min(limit)];
     let mut start = 0;
     for (i, &b) in data.iter().enumerate() {
         if matches!(b, b' ' | b',')
