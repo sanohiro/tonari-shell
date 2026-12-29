@@ -6962,6 +6962,19 @@ r[-1]=''; r[1]=x; r[2]=more; unset 'r[0]'; r+=(fresh)
 printf '<%s>' "${!r[@]}"; echo; printf '<%s>' "${r[@]}"; echo
 """, 0, "<xy><ü><><終わり>\n<1><2><3><4>\n<x><more><><fresh>\n".encode(), minimum=4)
 
+    def test_mapfile_interior_edits_keep_following_record_boundaries(self):
+        self.compare(r"""mapfile -t a <<< $'one\n\n雪\n\nlast'
+a[1]=🌸; a[2]=abc; a[-1]+=Z
+printf '<%s>' "${a[@]}" "${a[@]:1:3}"
+IFS=; printf '<%s>' "${a[*]}"
+unset 'a[-1]'; a[2]=''; a+=(末)
+printf '<%s>' "${a[@]}"
+readarray -t a <<< $'雪\n\nlast'
+mapfile -tO0 a <<< ''
+printf '<%s>' "${a[@]}"
+""", 0, ("<one><🌸><abc><><lastZ><🌸><abc><><one🌸abclastZ>"
+         "<one><🌸><><><末><><><last>").encode(), minimum=5)
+
     def test_appends_and_arithmetic_at_the_end_of_packed_records(self):
         self.compare("""mapfile -t r < <(printf '%s\\n' '' 9 '')
 for ((i=0;i<800;i++)); do r[2]+=x; done

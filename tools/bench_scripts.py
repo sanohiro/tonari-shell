@@ -892,6 +892,14 @@ echo "$value"
         'echo "${#table[@]}/${table[0]}/${table[1999]}/${table[2000]-end}"',
         "2000/record 0/record 1999/end", setup, 64)
        for label, setup in [("packed", "mapfile -t table <rows"), ("dense", "table=({0..1999})")]},
+    **{f"mapfile-edit-{n}-{label}": eval_loop(
+        f'mapfile -t a <edit-{n}; {edit}', 'echo "${#a[@]}/${a[0]}/${a[1]}/${a[-1]}"',
+        f"{n}/{first}/{second}/{n - 1:08}", count=8)
+       for n in (25000, 50000, 100000)
+       for label, edit, first, second in [
+           ("once", "mapfile -tO0 a <<<changed", "changed", "00000001"),
+           ("equal", "mapfile -tO0 a <<<changedX", "changedX", "00000001"),
+           ("twice", "a[0]=x; a[1]=y", "x", "y")]},
     "mapfile-lines": ("""
 for ((i=0; i<16; i++)); do mapfile -t table <rows; done
 echo "${#table[@]}:${table[1999]}"
@@ -1319,6 +1327,9 @@ def main():
             for n in (63, 64):
                 line = "雪" * 20 + "x" * (n - 61) + "\n"
                 (home / f"batch-{n}").write_bytes(line.encode() * 2080)
+        if not args.case or any(c.startswith("mapfile-edit-") for c in args.case):
+            for n in (25000, 50000, 100000):
+                (home / f"edit-{n}").write_text("".join(f"{i:08}\n" for i in range(n)))
         if not args.case or "mapfile-wide" in args.case:
             (home / "wide").write_bytes((b"x" * 4095 + b"\n") * 4096)
         if not args.case or "glob-subdirs" in args.case:

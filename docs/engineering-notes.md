@@ -1,5 +1,96 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Combined verification after #149 / #149 後のまとめての検証
+
+Compared the code at `6a1bd74` and review tree `539c8a33` on Linux
+x86-64 WSL2. [Native distribution measurements](benchmarks.md#perf-loop-1230)
+include the controls, file size and .text. No new dependency. Formatting,
+174 Rust tests, Clippy with warnings denied and `cargo check --locked`
+for `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin` passed.
+No native arm64 or macOS timings. Docker was unavailable.
+
+`REFERENCE_BASH=/path/to/bash53 taskset -c 26,28,30 python3 tests/shell.py /path/to/tonari`
+on the GNU builds gave 1,124 tests, 12 failures, 1 error and 10 skips
+on the base. The final run gave 1,142 tests, 13 failures, 2 errors and
+10 skips. The two extra names also failed on the base in separate reruns.
+See the CHLD and export completion observations below. Rerunning 13
+affected methods with the same final test driver gave 12 failures and
+2 errors on the original executable and 12 failures and 1 error on the
+candidate. Outstanding results include login profile output from Pengwin
+and `rbenv` in `/etc/profile.d/ruby.sh`, Alt-Enter, completion, reverse
+search and prompt editing. The complete local suite remains red.
+
+Focused coverage of field splitting, replacement, slices, source arguments,
+pipe input and array reads passed 125 tests on each of GNU and static musl
+with Bash 5.3.20. Repeated on musl with Bash 5.2.37. An extra 600 scripts
+(seed 20261230, eight edits each) compared assignment, append, `unset`,
+`read`, `printf -v`, `mapfile` and `readarray` with mixed UTF-8 and empty
+rows. Status, indices, contents, joins and slices matched Bash and the
+base across both builds. Both memory-limit checks for array growth and
+the 44 MiB replacement checks passed on the final builds.
+
+Linux x86-64 WSL2 で配布版を含めて測定した。Rust の174件と関連する
+シェル試験125件、4,800回の配列操作が通った。Linux arm64 と macOS arm64 は
+コンパイル検査のみ。GNU 版の全体試験は1,142件中、失敗13・エラー2・スキップ10。
+変更前の全体試験と比べて増えた2件も、変更前の実行ファイルで再現した。
+ログイン設定・対話操作・子プロセス待機に関する既存の失敗は解消していない。
+
+## 2026-12-30 · One interior record edit / 配列の途中の1行を編集する
+
+Update to [the packed array measurements](benchmarks.md#retained-shell-memory).
+The first change of byte length in the middle of `Records` previously
+allocated one string per row. [Arrow's variable-length views](https://github.com/apache/arrow-rs/blob/57.0.0/arrow-array/src/array/byte_view_array.rs#L326-L338)
+can refer to separate buffers, but a 16-byte view would double the
+per-row offset storage on 64-bit systems. Keep the single end offset
+and use [String::replace_range](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/string.rs#L2075-L2092)
+once when the new row fits the allocation and is at most 64 KiB.
+Adjust all following offsets. A second width change inside the array
+uses the general representation to bound the cumulative work. Equal
+width writes and last-row changes still take the original paths.
+[Timing, memory and behavior checks](benchmarks.md#map-edit-1230)
+
+On Linux x86-64 with `ulimit -v 45056`, `mapfile -t a <<< $'w\nx\ny'`
+then `printf -v 'a[0]' '%16776960s' q` should leave `16776960/x/y`
+for `echo "${#a[0]}/${a[1]}/${a[2]}"`. Rejected trial
+`/tmp/tonari-perf2.DSnkv8DT/shift1` (`9a904b91`, `5.2.0(1)-tonari`)
+aborted on an extra copy of the large value. The revised writer and the
+base passed, including bounded and bulk reads. GNU Bash 5.3.20 needed
+more memory under that limit. Compare normal behavior without the cap.
+
+従来は配列の途中で1行の長さが変わるだけで全行を個別に確保した。全行に
+16 B の参照を持つ案ではオフセットの領域が倍になる。既存の領域に収まる
+64 KiB 以下の値なら、一度だけ後続の文字列と位置をずらす。2回目は通常の
+配列に移して連続編集の計算量を抑える。同じ長さや末尾行の書き込みは従来どおり。
+初案は上記の44 MiB制限で巨大な値を余分にコピーして異常終了した。修正版は
+`printf -v` と行数制限の有無を変えた `mapfile` のすべてで成功した。
+
+## 2026-12-30 · Intermittent suite results / 全体試験の非定常な結果
+
+On Linux x86-64 WSL2, `tests/shell.py` against GNU Bash 5.3.20.
+The executables below are `5.2.0(1)-tonari` under
+`/tmp/tonari-perf2.DSnkv8DT/`.
+
+- `last` (tree `49a8be90`), `test_process_substitution_wait_visible_to_inner_and_outer_wait`.
+  Let a gated job exit 3, release a process substitution from the CHLD trap,
+  `wait "$slow"` there and `wait -n -p got` outside. Reproduced the
+  December 6 observation of `T42T42W3/isfast0` instead of `T42W3/isfast0`
+  with exit status zero. In 18 interleaved retries on CPUs 26, 28 and
+  30 it occurred zero times on `base` and once each on `last` and
+  `prod` (`539c8a33`). Pinned to CPU 26 alone it occurred 6, 5 and
+  7 times respectively in 12 attempts. The cause remains unconfirmed.
+- `test_editor_inputrc_macro_and_shell_binding` with `rep4` (`c293b128`)
+  and Bash, C.UTF-8. Type `猫🌸`, Ctrl-X m, Ctrl-B, Ctrl-X r, Enter.
+  The result file existed but was empty instead of `ready` plus newline.
+  The failing assertion did not identify which interpreter was running.
+  Six isolated reruns each with `base` (`6a1bd74`) and `rep4` passed.
+  Cause unconfirmed.
+
+Linux x86-64 WSL2 の全体試験で、12月6日にも記録した CHLD トラップ内の
+待機結果が2回出る現象を再確認した。CPU 26 に固定すると12回のうち変更前6回、
+途中の版5回、最終候補7回で再現した。別の入力マクロ試験では作成直後のファイルが
+一度だけ空だった。失敗時のシェルは特定できず、変更前と試作版で各6回の単独
+再試験は成功した。いずれも原因未確認。
+
 ## 2026-12-30 · UTF-8 at a buffer boundary / バッファ境界の UTF-8
 
 [ripgrep's line buffer](https://github.com/BurntSushi/ripgrep/blob/14.1.1/crates/searcher/src/line_buffer.rs#L406-L472)

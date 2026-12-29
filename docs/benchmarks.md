@@ -1,5 +1,208 @@
 # Startup and execution / 起動と実行性能
 
+<a id="perf-loop-1230"></a>
+## 2026-12-30 · Combined native release check / 一連の改善後の配布版
+
+Compared the merged #149 source (`6a1bd74`, same tree as `15e8240`) to
+the combined candidate (review tree `539c8a33`, matching source, tests
+and tools). Linux x86-64 WSL2 on Ryzen 9 5950X, GNU Bash 5.3.20.
+Run `sh tools/build-release.sh` separately in each tree, using
+`nightly-2026-11-20` and native PGO. Both passed the static PIE and
+dependency checks. Sizes in decimal bytes before compression. The GNU
+development builds use rustc 1.96.0 and `cargo build --locked --release`.
+
+| Build | File, old → new | .text, old → new |
+|---|---:|---:|
+| Linux x86-64 musl distribution | 3,067,864 → 3,078,904 (+11,040) | 2,826,123 → 2,837,170 (+11,047) |
+| Linux x86-64 GNU test executable | 4,056,664 → 4,069,464 (+12,800) | 3,466,673 → 3,477,809 (+11,136) |
+
+Selected scripts and controls on the musl builds. Interleaved medians
+in ms with the new p95 in parentheses. The runner uses C.UTF-8 for
+`mixed-ifs-`, `scalar-slice-` and `literal-unicode-` cases and C for
+the other selected scripts. Use the proposed tools with both binaries.
+
+```sh
+taskset -c 20 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case mixed-ifs-alternating-4096 --case mixed-ifs-tiny-repeat-31 --case mixed-ifs-evict-4096 \
+  --case mixed-ifs-middle-three --case mixed-ifs-emoji-many --case scalar-slice-arg-short \
+  --case scalar-slice-element-short --case scalar-slice-count-16384 --case scalar-slice-far-mixed-16384 \
+  --case source-argv-256 --case literal-byte-csv --case literal-byte-gaps \
+  --case literal-unicode-fields-escape-4096 --case literal-unicode-fields-empty --case literal-unicode-probe-mixed \
+  --case literal-unicode-probe-kelvin --case literal-unicode-probe-short --case runtime-ifs \
+  --case functions-0-call --case syntax-control --case mapfile-origin-packed \
+  --case mapfile-origin-dense --case mapfile-batch-ascii --case mapfile-batch-nul \
+  --case mapfile-batch-utf8 --case mapfile-batch-63 --case mapfile-batch-64 \
+  --case mapfile-lines --case mapfile-wide --case mapfile-edit-100000-once \
+  --case mapfile-edit-100000-equal --case mapfile-edit-100000-twice
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-alternating-4096` | 43.611 / 0.832 (1.050) / 9.001 | 41.920 / 1.321 / 8.408 |
+| `mixed-ifs-tiny-repeat-31` | 15.741 / 0.855 (0.918) / 8.903 | 17.056 / 1.416 / 12.140 |
+| `mixed-ifs-evict-4096` | 3.191 / 1.720 (1.835) / 3.252 | 3.640 / 2.005 / 4.766 |
+| `mixed-ifs-middle-three` | 14.767 / 1.995 (2.065) / 3.264 | 15.560 / 2.361 / 4.451 |
+| `mixed-ifs-emoji-many` | 19.577 / 3.194 (3.362) / 14.358 | 20.272 / 3.716 / 15.743 |
+| `scalar-slice-arg-short` | 20.757 / 6.009 (8.900) / 69.569 | 14.342 / 6.024 / 60.259 |
+| `scalar-slice-element-short` | 17.065 / 6.501 (6.583) / 69.426 | 17.505 / 7.119 / 70.503 |
+| `scalar-slice-count-16384` | 2.744 / 0.605 (0.744) / 110.828 | 3.309 / 1.024 / 112.490 |
+| `scalar-slice-far-mixed-16384` | 2.238 / 0.718 (0.882) / 290.742 | 3.169 / 1.136 / 407.338 |
+| `source-argv-256` | 8.840 / 5.783 (6.252) / 52.780 | 9.004 / 6.162 / 52.234 |
+| `literal-byte-csv` | 2.834 / 0.587 (0.641) / 11.187 | 3.178 / 0.930 / 12.341 |
+| `literal-byte-gaps` | 2.152 / 0.386 (0.472) / 7.727 | 2.352 / 0.646 / 8.406 |
+| `literal-unicode-fields-escape-4096` | 128.302 / 2.141 (8.659) / 32.749 | 180.680 / 3.167 / 51.545 |
+| `literal-unicode-fields-empty` | 14.946 / 1.836 (1.895) / 4.435 | 15.180 / 2.119 / 5.787 |
+| `literal-unicode-probe-mixed` | 10.080 / 4.330 (4.438) / 38.681 | 10.239 / 4.695 / 37.557 |
+| `literal-unicode-probe-kelvin` | 9.908 / 4.290 (4.524) / 46.069 | 10.186 / 4.800 / 45.531 |
+| `literal-unicode-probe-short` | 2.676 / 2.682 (2.715) / 9.930 | 2.976 / 2.940 / 11.079 |
+| `runtime-ifs` | 2.380 / 2.342 (2.563) / 8.863 | 2.617 / 2.628 / 9.560 |
+| `functions-0-call` | 3.643 / 3.584 (3.642) / 21.742 | 3.950 / 3.857 / 22.665 |
+| `syntax-control` | 0.193 / 0.196 (0.218) / 0.237 | 0.430 / 0.443 / 0.936 |
+| `mapfile-origin-packed` | 5.559 / 3.435 (3.507) / 11.511 | 5.812 / 3.798 / 12.284 |
+| `mapfile-origin-dense` | 4.378 / 3.174 (3.407) / 12.162 | 4.594 / 3.532 / 13.206 |
+| `mapfile-batch-ascii` | 5.194 / 4.517 (4.801) / 15.790 | 5.571 / 4.803 / 16.488 |
+| `mapfile-batch-nul` | 5.126 / 4.645 (4.702) / 15.663 | 5.548 / 5.062 / 16.819 |
+| `mapfile-batch-utf8` | 5.823 / 5.807 (6.008) / 19.503 | 6.061 / 6.079 / 20.391 |
+| `mapfile-batch-63` | 26.001 / 25.458 (33.224) / 96.375 | 24.932 / 24.686 / 87.370 |
+| `mapfile-batch-64` | 38.313 / 39.701 (40.774) / 139.946 | 25.658 / 25.236 / 91.513 |
+| `mapfile-lines` | 1.962 / 1.658 (1.887) / 5.109 | 2.387 / 2.074 / 6.533 |
+| `mapfile-wide` | 17.989 / 19.334 (80.462) / 92.397 | 20.272 / 21.679 / 103.310 |
+| `mapfile-edit-100000-once` | 50.319 / 19.243 (19.885) / 71.229 | 50.596 / 19.503 / 71.895 |
+| `mapfile-edit-100000-equal` | 38.156 / 29.026 (30.050) / 135.723 | 22.831 / 19.711 / 72.093 |
+| `mapfile-edit-100000-twice` | 50.060 / 46.895 (48.357) / 72.894 | 50.742 / 48.684 / 72.421 |
+
+Wide input varied substantially in the first run. With the order reversed
+on CPU 24 over 17 started samples it took 13.977 / 14.162 / 60.876 ms
+(old / new / Bash). On CPU 22 it took 14.741 / 14.691 / 61.741 ms.
+There is no clear gain on wide records. Short ASCII and NUL-separated
+rows still improved from 5.188 to 4.611 and 5.133 to 4.545 ms on CPU 22.
+For 64-byte UTF-8 lines the medians were 24.483 and 24.407 ms, with p95
+68.729 and 106.695 ms respectively. Bash p95 also rose to 279.046 ms.
+
+```sh
+taskset -c 22 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 21 --timing started --case mapfile-wide --case mapfile-lines --case mapfile-batch-64 \
+  --case mapfile-batch-utf8 --case mapfile-batch-ascii --case mapfile-batch-nul
+```
+
+長い行は CPU と実行順を変えた追試で差の向きが変わり、改善とは判断しなかった。
+短い ASCII 行と NUL 区切りの短縮は追試でも確認した。UTF-8 の64 B 行は
+中央値がほぼ同じで、上位の所要時間は Bash を含めばらついた。
+
+Piped input in LC_ALL=C. Each result must print only `END` with status 0.
+The middle range is the minimum and maximum for the new running shell.
+
+```sh
+taskset -c 18 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$new" "$bash53"
+```
+
+| Input and count | Running, old / new [range] / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| array 64 | 4.169 / 2.040 [2.025, 2.325] / 2.195 | 4.661 / 2.611 / 3.274 |
+| subshell 64 | 3.788 / 1.901 [1.829, 2.172] / 2.056 | 4.067 / 2.260 / 3.012 |
+| function 64 | 4.782 / 2.148 [2.103, 2.162] / 2.277 | 5.286 / 2.670 / 3.537 |
+| array 128 | 10.984 / 2.765 [1.831, 2.917] / 2.898 | 10.670 / 3.354 / 4.105 |
+| subshell 128 | 9.010 / 2.432 [2.234, 2.513] / 2.340 | 8.648 / 3.031 / 3.448 |
+| function 128 | 11.857 / 2.701 [1.662, 3.052] / 2.783 | 11.584 / 3.375 / 3.997 |
+| array 256 | 46.399 / 3.882 [3.618, 4.692] / 4.267 | 33.141 / 4.375 / 3.770 |
+| subshell 256 | 30.446 / 3.034 [2.950, 3.215] / 3.017 | 31.683 / 3.588 / 3.946 |
+| function 256 | 38.920 / 4.039 [3.973, 4.299] / 4.250 | 39.266 / 4.332 / 4.122 |
+| single-line 256 | 3.558 / 3.526 [2.414, 3.619] / 3.546 | 3.975 / 3.926 / 3.639 |
+| nested 256 | 6.177 / 5.321 [5.156, 6.606] / 4.143 | 5.574 / 5.491 / 4.452 |
+
+The multiline inputs no longer show the same quadratic climb. Pipe
+delivery and process exit still matter for these short commands. The
+nested control remains slower than Bash. The optimized header handling
+is intentionally limited to fragments whose depth and diagnostic timing
+can be checked. See the individual sections for isolated comparisons,
+adverse cases and rejected changes.
+
+配布対象の Linux x86-64 静的 PIE を同じ実機で比較した。ファイル全体は
+11,040 B 増え、維持目安の 3,300,000 B 以内。表は個別の処理を繰り返した
+中央値で、起動後と起動込みを分けた。パイプの複数行入力で反復解析は減ったが、
+入れ子の対照例は Bash より遅い。構文エラーの通知と深さの上限を守るため、
+短い開始行の判定を広げなかった。
+
+<a id="map-edit-1230"></a>
+## 2026-12-30 · A single change of record width / 途中の1行の長さを変更
+
+Linux x86-64 WSL2, Ryzen 9 5950X, LC_ALL=C, rustc 1.96.0,
+`cargo build --locked --release`, GNU Bash 5.3.20. Compared `ff7dd43`
+(4,068,904 / 3,477,425 B file / .text) and review tree `539c8a33`
+(4,069,464 / 3,477,809 B). Medians in ms. Load eight-digit numbers,
+overwrite row zero with seven or eight bytes using `mapfile -tO0`, or
+assign one byte to each of the first two rows. Repeat the whole load
+and edit eight times.
+
+```sh
+taskset -c 16 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case mapfile-edit-25000-once --case mapfile-edit-25000-equal --case mapfile-edit-25000-twice \
+  --case mapfile-edit-50000-once --case mapfile-edit-50000-equal --case mapfile-edit-50000-twice \
+  --case mapfile-edit-100000-once --case mapfile-edit-100000-equal --case mapfile-edit-100000-twice \
+  --case mapfile-lines --case mapfile-origin-packed --case mapfile-origin-dense \
+  --case mapfile-batch-utf8
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mapfile-edit-25000-once` | 9.621 / 4.731 (6.162) / 21.736 | 11.907 / 6.008 / 23.371 |
+| `mapfile-edit-25000-equal` | 4.043 / 4.114 (5.628) / 20.256 | 4.998 / 5.015 / 20.800 |
+| `mapfile-edit-25000-twice` | 8.721 / 8.551 (14.233) / 18.685 | 9.698 / 9.793 / 20.090 |
+| `mapfile-edit-50000-once` | 17.376 / 7.473 (7.773) / 39.003 | 17.813 / 7.868 / 38.244 |
+| `mapfile-edit-50000-equal` | 7.025 / 7.022 (7.676) / 37.248 | 8.624 / 8.099 / 42.595 |
+| `mapfile-edit-50000-twice` | 17.175 / 17.714 (18.832) / 38.521 | 17.485 / 17.478 / 37.192 |
+| `mapfile-edit-100000-once` | 42.681 / 17.414 (22.068) / 96.568 | 41.014 / 15.962 / 107.939 |
+| `mapfile-edit-100000-equal` | 12.595 / 12.654 (13.234) / 71.754 | 15.014 / 16.268 / 81.476 |
+| `mapfile-edit-100000-twice` | 37.414 / 36.742 (53.265) / 86.162 | 34.107 / 34.104 / 74.159 |
+| `mapfile-lines` | 0.994 / 0.983 (1.523) / 3.696 | 1.905 / 1.880 / 4.975 |
+| `mapfile-origin-packed` | 2.560 / 2.605 (3.075) / 12.924 | 3.603 / 3.527 / 13.675 |
+| `mapfile-origin-dense` | 2.315 / 2.350 (2.659) / 13.691 | 3.565 / 3.425 / 14.732 |
+| `mapfile-batch-utf8` | 4.566 / 4.441 (4.754) / 20.402 | 5.590 / 5.341 / 21.584 |
+
+To isolate the edit on CPU 22 with C.UTF-8, fill `rows` with N copies of
+`00000000` plus newline, and `row` with `changed` plus newline.
+Rotate three programs over three launches, discarding the first of four
+iterations per launch. Subtract the timestamps in integer microseconds.
+Repeat with `pos` set to N/2 and then with `changedX`.
+
+```sh
+for ((i=0;i<4;i++)); do
+    mapfile -t a <rows
+    before=$EPOCHREALTIME
+    mapfile -tO"$pos" a <row
+    after=$EPOCHREALTIME
+    echo "$before $after ${#a[@]} ${a[pos]} ${a[-1]}"
+done
+```
+
+The timings used literal indices in both places. Median µs for 25k,
+50k, 100k rows, old / new / Bash at index zero were 368 / 31 / 29,
+763 / 57 / 28 and 1,688 / 98 / 38. The final 100k case ranged from
+71 to 186 µs. At the midpoint it took 1,481 / 45 / 639 µs. With equal
+width at index zero, 23 / 26 / 39 µs. Shifting existing data still
+costs O(N) and exceeds the Bash target for the isolated first-row edit.
+Keep the one-shift limit. The load plus one edit is consistently faster
+and the second edit returns to the previous representation.
+
+For the memory control below, the first trial `9a904b91` allocated
+another 16,776,962 B and aborted. The base and corrected build print
+`16776960/x/y`. Also replace the `printf` with `mapfile -tO0 -n1 a`
+or `mapfile -tO0 a` on a file of 16,776,960 bytes of `x` followed by
+`\nabc\n`. The latter prints `16776960/abc/y`. Review measured
+53,672 to 37,320 KiB peak RSS on two rows and 26.67 to 12.67 ms
+with an 8 MiB `printf -v` (original 12.58 ms).
+
+```sh
+(ulimit -c 0; ulimit -v 45056; "$new" -c "mapfile -t a <<< \$'w\\nx\\ny'
+printf -v 'a[0]' '%16776960s' q
+echo \"\${#a[0]}/\${a[1]}/\${a[2]}\"")
+```
+
+8桁の行を読み込んでから先頭行を1 B 短くする一連の処理が、各行数で短縮した。
+1行の変更だけでも大幅に改善したが、後続の位置を更新するため先頭行の単独変更は
+Bash より遅い。同じ長さや2行の編集は同程度だった。大きい値のコピーを防ぐため
+既存の空き容量と64 KiB の両方に収まる場合に限った。
+
 <a id="map-block-1230"></a>
 ## 2026-12-30 · Validating short records / 短い行の一括検証
 
