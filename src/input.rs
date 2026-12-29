@@ -775,6 +775,17 @@ fn body_opener(line: &str) -> Option<parser::Incomplete> {
     let header = line.trim_matches([' ', '\t', '\n']);
     if header == "(" {
         Some(Subshell)
+    } else if let Some(prefix) = header.strip_suffix("$(") {
+        // The substitution is pending even inside an opening double quote.
+        // Only accept a standalone word or a simple assignment to it.
+        let prefix = prefix.strip_suffix('"').unwrap_or(prefix);
+        if !prefix.is_empty() {
+            let name = prefix.strip_suffix('=')?;
+            if !crate::word::is_identifier(name.strip_suffix('+').unwrap_or(name)) {
+                return None;
+            }
+        }
+        Some(Message("unterminated command substitution"))
     } else if let Some(name) = header.strip_suffix("=(") {
         crate::word::is_identifier(name.strip_suffix('+').unwrap_or(name))
             .then_some(Message("unfinished array assignment"))
@@ -925,6 +936,20 @@ impl BodyFragment {
             self.text.clear();
             self.here = None;
             return false;
+        }
+        // For a two-line substitution containing only independent words,
+        // the matching close also completes the fragment. The enclosing
+        // command still parses the original substitution before execution.
+        if self.short_header
+            && let Some((header, "")) = self.text.split_once('\n')
+            && let Some(prefix) = header.trim_end_matches([' ', '\t']).strip_suffix("$(")
+            && let Some(body) = line
+                .trim_end_matches([' ', '\t', '\n'])
+                .strip_suffix(if prefix.ends_with('"') { ")\"" } else { ")" })
+            && self_contained_words(body.as_bytes())
+        {
+            self.text.clear();
+            return true;
         }
         self.text.push_str(line);
         if self

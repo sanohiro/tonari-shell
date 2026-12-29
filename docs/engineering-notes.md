@@ -1,5 +1,52 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Resume short command substitutions / 短いコマンド置換の続き
+
+The [multiline substitution control](benchmarks.md#pr150-pipe-control)
+reparsed the entire enclosing compound for each assignment. The
+[re2c Rust example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69)
+keeps a token and its pending state during a refill, and
+[mvdan/sh](https://github.com/mvdan/sh/blob/v3.13.0/syntax/parser.go#L1393-L1401)
+preserves the enclosing context across a nested command. For Tonari,
+`BodyFragment::extend` already has this state for array openers.
+Use it for an exact `$(` or `"$(` on its own or after a simple `=`
+or `+=` assignment. Alias, history, stack and syntax depth guards
+still apply. A here-document requiring input from the outer reader
+returns control to the full parser. Execution always uses the complete
+original source. The second trial skips building a throwaway syntax tree
+for a two-line substitution when the closing line contains only
+`self_contained_words` and the matching delimiter.
+
+複数行のコマンド置換を含む代入のたびに、外側の複合コマンドを
+先頭から解析していた。配列の開始行で使う未完の状態を、単独または
+単純な代入・追記の右辺にある `$(` と `"$(` にも使う。別名、履歴、
+スタック、構文の深さの制約を維持し、外側の読み取りが必要な
+ヒアドキュメントは全体の解析に戻す。次の行が独立した語と対応する
+閉じ記号だけなら、確認用の構文木も作らない。実行時には元の入力全体を解析する。
+
+[Timings and verification / 計測と検証](benchmarks.md#piped-command-substitutions)
+
+### 2026-12-30 · Separate observation / 別件
+
+With the pipe writer held open on Linux x86-64 WSL2,
+`/tmp/tonari-loops.GNvekRr9/base-gnu` (`22a4fb7`, `5.2.0(1)-tonari`)
+and both substitution prototypes waited on
+`if :; then\nx="$(\nif)"\n` with physical newlines. GNU Bash 5.3.20
+reported a syntax error at `)` and exited 2 before EOF. Tonari reported
+an unfinished compound command at EOF. Reproduced locally, cause
+unconfirmed. Replacing the inner `if` with `;` gave the expected immediate
+error in both shells.
+
+パイプの書き手を閉じずに上記を実行すると、GNU Bash は `)` の位置で
+すぐに終了コード2を返し、Tonari は変更前と試作2版で EOF を待った。
+再現済み、原因未確認。内側の `if` を `;` にすると両方とも直ちにエラーになった。
+
+Independent review also reproduced the wait on `if :; then\nx=$(\n: &&)\n`,
+`: |)` and `for 3)` in the same open pipe, on the base and adopted
+build. Bash 5.3.20 exited 2 immediately. Cause unconfirmed.
+同じパイプで引用のない置換の `: &&)`、`: |)`、`for 3)` でも
+変更前後とも待機した。Bash は直ちに終了した。原因未確認。
+
 ## 2026-12-30 · Match during globstar descent / 再帰探索中の照合
 
 Following [Bun's walker](https://github.com/oven-sh/bun/blob/bun-v1.4.0/src/glob/GlobWalker.rs#L1737-L1759),

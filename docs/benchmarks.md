@@ -1,5 +1,51 @@
 # Startup and execution / 起動と実行性能
 
+<a id="piped-command-substitutions"></a>
+## 2026-12-30 · Piped substitutions in compound bodies / パイプ入力の複合コマンド内の置換
+
+Update to the [PR #150 control](#pr150-pipe-control). Native Linux x86-64
+WSL2, Ryzen 9 5950X, CPU 12, rustc 1.96.0, `cargo build --release --locked`,
+Bash 5.3.20. The base was `22a4fb7`. First keep a substitution header in
+the current fragment. Then skip the fragment parse for an independent
+closing line. File / .text bytes were 4,070,192 / 3,478,513 on the base,
+4,070,384 / 3,478,705 for the first trial and 4,070,960 / 3,479,281 for the
+second. These are GNU development builds. Medians of seven interleaved runs in ms
+with the second trial's range. The original control used C.UTF-8,
+`subprocess.run([shell], input=source, capture_output=True)`, and the
+exact script, checks and rotation linked above.
+
+| Assignments | Base | First | Second (min–max) | Bash |
+|---:|---:|---:|---:|---:|
+| 96 | 11.948 | 3.001 | 2.509 (2.130–9.097) | 3.497 |
+| 192 | 48.853 | 3.880 | 3.288 (2.756–5.927) | 4.462 |
+| 384 | 158.294 | 5.295 | 4.659 (4.067–4.924) | 5.530 |
+
+Host load varied. A separate 384-line-pair run measured 197.299,
+7.002, 6.044 and 7.107 ms respectively. At 1,200, 2,400 and 4,800
+assignments the first and second trials gave 19.283 / 15.571,
+57.257 / 39.629 and 93.049 / 69.628 ms. Retain the second change.
+Execution remains near Bash time on this input and misses the 2/3 target.
+
+```sh
+taskset -c 12 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$first" "$new" "$bash53"
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k piped_ -k pipe_body -k long_pipe_branches \
+  -k history_in_fragment -k alias -k heredoc -k here_document -k command_substitution \
+  -k command_subst -k shell_syntax_nesting -k continued_ -k history_expansion
+```
+
+The fragment driver uses zero-padded values and C locale. At 256
+substitutions after startup the base / first / second / Bash medians
+were 83.101 / 4.066 / 4.005 / 3.782 ms unquoted and
+70.609 / 4.876 / 4.111 / 4.171 ms quoted. Each trial passed 57 tests
+against both Bash 5.3.20 and 5.2.37. Another 256 piped cases varied
+conditionals, loops, groups, append assignments, nested substitutions,
+aliases and history settings. Both trials matched the base and Bash 5.3.20.
+
+同じ CPU で起動順をずらして7回計測。代入ごとに先頭から解析せず、
+未完のコマンド置換を短い断片として保持した。次の行が単純なら
+断片の再解析も省く案を採用。代入数を増やしても以前のような
+二次的な増加は見られなかった。Bash 比 2/3 の目標には届かない。
+
 <a id="glob-one-walk"></a>
 ## 2026-12-30 · Match while descending / 再帰探索中に次の要素を照合
 

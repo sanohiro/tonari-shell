@@ -15,6 +15,8 @@ def fragments(args):
             ("array", "aNN=(\n'x y' z\n)\n"),
             ("subshell", "(\n: NN\n)\n"),
             ("function", "fNN() {\n: NN\n}\n"),
+            ("substitution", "x=$(\n: NN)\n"),
+            ("quoted-substitution", 'x="$(\n: NN)"\n'),
             ("single-line", "aNN=('x y' z)\n"),
             ("nested", "if false; then\n:\nfi\n"),
         ):
