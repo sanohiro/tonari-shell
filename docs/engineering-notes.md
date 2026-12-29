@@ -1,5 +1,32 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Command substitutions after arguments / 引数に続くコマンド置換
+
+After `e846767`, `printf "%s" "$(` at the end of a physical line
+still reparsed the entire outer compound on each occurrence. Apply
+`self_contained_words` to the prefix, after dropping the optional
+opening double quote. A reserved word, operator, comment or other
+unresolved syntax still needs the enclosing parser. The same
+[fragment measurements](benchmarks.md#piped-subst-arguments) cover
+simple assignments, arguments and declarations.
+
+代入だけに使っていた読み取り状態を、単純な引数列の後に置換が続く場合にも
+使う。予約語や演算子、コメント、未完の構文がある場合は全体の解析に戻す。
+
+Review caught a regression in `/tmp/tonari-loops.GNvekRr9/prefix-gnu`
+(`5.2.0(1)-tonari`, trial based on `e846767`, Linux x86-64 WSL2).
+Write `b"if :; then\necho 'a\0' $(\n"` to an open pipe. Previous
+Tonari reported `NUL in command text` and exited 2. The trial waited
+until EOF because the single-quote scan skipped the NUL. Reject NUL
+and embedded newlines before the shortcut. Both new witnesses in
+`test_piped_syntax_errors_do_not_wait_for_more_input` now exit 2 before EOF.
+Bash 5.3.20 skips NUL on streamed input.
+
+単一引用符内の NUL を読み飛ばすため、試作は即時エラーのはずの入力で
+EOF まで待った。先頭部分に NUL または途中の改行があれば全体の解析に
+戻す修正を行い、開いたパイプの2例で終了コード2を確認した。
+Bash はパイプの NUL を読み飛ばすので、この2例は Tonari だけで検査する。
+
 ## 2026-12-30 · Share globstar traversal across literal extensions / 再帰 glob の固定拡張子を一度の探索で照合
 
 [fast-glob 3.3.3](https://github.com/mrmlnc/fast-glob/blob/3.3.3/src/managers/tasks.ts#L62-L89)

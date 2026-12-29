@@ -364,6 +364,10 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
             ("\"$(\nprintf printf)\" nested", "", b"nested"),
             ("x=$(\nprintf '%s' \"$(printf inner)\")", 'printf "%s" "$x"; ', b"inner"),
             ("x=$(\ncat <<END\nfi )\nEND\n)", 'printf "%s" "$x"; ', b"fi )"),
+            ('printf "<%s>" "$(\nprintf value)"', "", b"<value>"),
+            ("printf '%s' prefix$(\nprintf suffix)", "", b"prefixsuffix"),
+            ('export x="$(\nprintf word)"', 'printf "<%s>" "$x"; ', b"<word>"),
+            ('printf "%s" "$(\ncat <<END\nhi\nEND\n)"', "", b"hi"),
             ("f() {\nprintf fn\n}", "f; ", b"fn"),
             ("function f {\nprintf fn\n}", "f; ", b"fn"),
             ("f()\n{\nprintf fn\n}", "f; ", b"fn"),
@@ -383,6 +387,7 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
         cases = (
             ("if false; then\n" + "a=(\n'x y' z\n)\n(\n:\n)\nf() {\n:\n}\n" * 3000 + "fi\necho end\n", b"end\n"),
             ("if false; then\n" + "x=$(\n: i)\nx=\"$(\n: j)\"\n" * 3000 + "fi\necho end\n", b"end\n"),
+            ("if false; then\n" + 'printf "%s" "$(\n: i)"\nlocal v=$(\n: j)\n' * 3000 + "fi\necho end\n", b"end\n"),
             ("if false; then\n(\n" + "if false; then\n:\nfi\n" * n + ")\nfi\necho end\n", b"end\n"),
             ("{ " * 510 + "\n" + ":\n" * n + "}; " * 510 + "\necho end\n", b"end\n"),
             *((opening + "\n" + f"if [ $x = a ]; then\n echo b\nfi\n" * n + "echo end\n" + closing + "\n", b"end\n")
@@ -420,6 +425,7 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                        b"if false; then :\nelif true; then\nelif true; then\n",
                        b"if :; then\na=(\nx\n); fi; )\n", b"if :; then\n(\nfi\n",
                        b"if :; then\nx=$(\n:); fi; )\n", b'if :; then\nx="$(\n;)"\n',
+                       b"if :; then\necho 'a\0' $(\n", b"{\nprintf 'a\0' \"$(\n",
                        b"if :; then\nf() {\n;\n", b"if :; then\nf()\n:\n",
                        b"case x in\na) case y in\n b) :;;\n esac\n fi\n", b'echo "a\n\\\0x\n'):
             for shell in self.shells_for() if b"\0" not in source else (TONARI,):

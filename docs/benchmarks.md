@@ -1,5 +1,32 @@
 # Startup and execution / 起動と実行性能
 
+<a id="piped-subst-arguments"></a>
+## 2026-12-30 · Substitutions in simple arguments / 単純な引数内の置換
+
+Same host, GNU release build and [fragment driver](#piped-command-substitutions).
+Compare `e846767` to checking the prefix with `self_contained_words`.
+File / .text bytes were 4,070,960 / 3,479,281 and 4,073,416 /
+3,481,009. Medians of seven interleaved runs in ms for 256 pairs on CPU 12,
+before the NUL guard. Each script must produce exactly `END` and exit 0.
+
+| Case | Running, old / new (max) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `argument-substitution` | 66.147 / 4.704 (4.831) / 4.811 | 63.812 / 4.948 / 4.742 |
+| `local-substitution` | 63.173 / 4.059 (4.801) / 3.977 | 63.290 / 4.720 / 3.986 |
+| `substitution` | 3.306 / 3.310 (3.347) / 3.272 | 4.030 / 4.085 / 4.159 |
+| `quoted-substitution` | 3.471 / 3.577 (3.841) / 3.402 | 4.264 / 3.604 / 4.343 |
+
+```sh
+taskset -c 12 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$new" "$bash53"
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k pipe_body -k piped_syntax_errors -k history_in_fragment
+```
+
+The two new cases benefit in both modes. The old assignment cases
+remain near Bash time. All four miss the 2/3 target on this host.
+
+単純な引数列と `local` で先頭からの再解析を減らし、起動込みでも短縮。
+代入の対照例は Bash と同程度で、この4例は Bash 比 2/3 に届かない。
+
 <a id="glob-extensions"></a>
 ## 2026-12-30 · Literal globstar extensions / 再帰 glob の固定拡張子
 
