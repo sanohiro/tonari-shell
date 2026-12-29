@@ -1,5 +1,63 @@
 # Startup and execution / 起動と実行性能
 
+<a id="glob-extensions"></a>
+## 2026-12-30 · Literal globstar extensions / 再帰 glob の固定拡張子
+
+Linux x86-64 WSL2, Ryzen 9 5950X, CPU 20, GNU Bash 5.3.20,
+rustc 1.96.0, `cargo build --release --locked` (GNU). Two sets
+of nine interleaved runs on a shared host with variable load, reversing
+case order in the second set. Medians in ms, with candidate p95. The
+[inotify check](#glob-open-counts) returned 1,280 exact arguments for
+`tree/**/*.{rs,txt}` and 194 / 97 / 388 directory opens for `f4634ed`,
+the candidate and Bash. File / .text sizes were 4,072,584 / 3,480,177
+bytes before grouping, 4,077,600 / 3,484,337 in the first version and
+4,076,256 / 3,482,993 after simplifying the list parser and skipping
+locale setup for Linux byte sorting. The single-extension control
+changed by less than the run-to-run spread.
+
+| Case | Run | Running, old / new (p95) / Bash | Launch, old / new (p95) / Bash |
+|---|---:|---:|---:|
+| `glob-recursive-braces` | 1 | 19.924 / 11.521 (15.135) / 168.980 | 22.922 / 14.196 (19.701) / 179.321 |
+| `glob-recursive-braces` | 2 | 19.700 / 11.309 (12.341) / 158.869 | 23.117 / 12.821 (16.733) / 183.233 |
+| `glob-recursive` | 1 | 9.909 / 10.409 (12.827) / 83.472 | 11.279 / 12.245 (15.456) / 81.342 |
+| `glob-recursive` | 2 | 10.404 / 10.368 (14.948) / 85.916 | 11.984 / 12.284 (16.232) / 92.643 |
+
+An additional nine runs of `glob-recursive-braces` against the first
+version gave 12.088 / 11.750 / 170.938 ms running and 12.329 / 12.949 /
+182.798 ms at launch. Keep the smaller version. The gains over
+`f4634ed` repeated and the difference between versions was inconclusive.
+
+```sh
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k glob -k pathname -k compgen -k brace
+taskset -c 20 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive-braces --case glob-recursive
+taskset -c 20 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive --case glob-recursive-braces
+taskset -c 20 python3 tools/bench_scripts.py "$new" --previous "$first" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive-braces
+```
+
+The focused suite ran 51 tests each against Bash 5.3.20 and 5.2.37,
+skipping Darwin collation on Linux. Eight directory prefixes, ten
+extension lists and eleven settings gave matching argv for 880 cases
+with Bash 5.3.20 and `f4634ed`. Another 36 covered the 32-alternative
+cutoff, side effects, quoting and ranges. Invalid UTF-8 names,
+`failglob`, `nosort` and seven settings referring to `arr[RANDOM]`
+matched the previous executable. With 1,024 eight-byte names, a
+2,040-byte directory prefix and 32 copies of the same extension,
+both Tonari builds accepted exactly 64 MiB of results. Adding one
+slash to the prefix raised the byte-limit error.
+
+CPU 20 で各9回、2回目は項目の順を逆にした。固定拡張子2個の
+再帰探索で引数1,280個の全バイトと順序を照合した。ディレクトリを
+開く回数は194回から97回に減り、起動済みの処理時間は両方で約42%短縮。
+拡張子1個の対照例の差は測定のばらつきの範囲。GNU 版で全体が
+3,672 B、機械語が2,816 B増えた。リスト解析を単純化し、Linux の
+バイト順でロケール設定を省いた版は初版より1,344 B小さく、両者の
+速度差はばらつきの範囲だったため小さいほうを採用。916例の引数は
+変更前と Bash に一致し、64 MiB の境界と名前参照による乱数の消費も
+変更前と一致した。
+
 <a id="parse-subst-lines"></a>
 ## 2026-12-30 · Substitution positions and function lookahead / 置換の位置と関数の先読み
 

@@ -1,5 +1,49 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Share globstar traversal across literal extensions / 再帰 glob の固定拡張子を一度の探索で照合
+
+[fast-glob 3.3.3](https://github.com/mrmlnc/fast-glob/blob/3.3.3/src/managers/tasks.ts#L62-L89)
+groups patterns by directory after brace expansion. At `f4634ed` Tonari
+visits every directory twice for `tree/**/*.{rs,txt}`. The shared walk runs
+`descendants` once and sorts each result group separately. The lexer
+already unquotes a literal directory prefix. Reusing that prefix directly
+preserves literal wildcard characters. Repeated extensions retain their
+own groups. Other brace forms and name references in expansion settings
+keep per-alternative evaluation. See [argv and timing checks](benchmarks.md#glob-extensions).
+
+`f4634ed` では `tree/**/*.{rs,txt}` で各ディレクトリを2回開く。
+fast-glob の起点別のグループ化を参考に、固定拡張子だけのリストを
+`descendants` の1回の探索で照合した。引用を解除済みの親パスは
+そのまま使い、拡張子ごとに並べ替え、同じ拡張子の重複も残す。
+設定値が名前参照の場合や、展開に副作用があり得る語は従来どおり
+1語ずつ処理する。[引数と速度の検証](benchmarks.md#glob-extensions)
+
+## 2026-12-30 · Name references during ordinary globbing / 通常の glob と名前参照
+
+Separate reproducible observation on Linux x86-64 WSL2, Tonari 1.0.2
+(`5.2.0(1)-tonari`, `/tmp/tonari-loops.GNvekRr9/g2-gnu` at `f4634ed` and
+`/tmp/tonari-loops.GNvekRr9/brace/trial/tonari`) and GNU Bash 5.3.20.
+In a directory containing just `a.rs` and `b.txt`, run
+
+```sh
+shopt -s globstar
+unset LC_ALL
+declare -n GLOBSORT='arr[RANDOM]'
+RANDOM=49
+set -- **/*.{rs,txt}
+echo "$1 $2 $RANDOM"
+```
+
+Bash prints `a.rs b.txt 4347`. Both Tonari versions print `a.rs b.txt 5766`.
+Spelling the patterns separately as `**/*.rs **/*.txt` gives the same
+difference. Replacing `GLOBSORT` with `LANG`, `LC_ALL`, `LC_COLLATE` or
+`LC_CTYPE` reproduced it under C.UTF-8. Cause unconfirmed.
+
+別件。上の入力で Bash 5.3.20 は `4347` を返すが、変更前と試作版の
+Tonari はどちらも `5766` を返した。波括弧を使わず2個のパターンを
+別々に書いても同じ差になる。ロケール変数への名前参照でも再現。
+原因未確認。
+
 ## 2026-12-30 · Long lines and function boundaries / 長い行と関数の終端
 
 [esbuild's line tracker](https://github.com/evanw/esbuild/blob/master/internal/logger/logger.go#L1163-L1190)

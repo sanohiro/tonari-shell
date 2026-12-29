@@ -531,6 +531,62 @@ fn append_product(parts: &[Part], count: usize, out: &mut Vec<String>) -> bool {
         || literal_product(parts, count, out).is_some()
 }
 
+// Only combine a flat list of inert extensions. The lexer has already
+// removed quoting from the optional literal directory prefix.
+fn recursive_extensions(
+    parts: &[Part],
+    env: &Expansion<'_>,
+    fields: &mut Vec<String>,
+) -> Option<()> {
+    let (root, parts) = match parts {
+        [Part::Text(root), parts @ ..] if root.ends_with('/') => (root.as_str(), parts),
+        _ => ("", parts),
+    };
+    let [
+        Part::Pattern(pat),
+        Part::Brace("{"),
+        rest @ ..,
+        Part::Brace("}"),
+    ] = parts
+    else {
+        return None;
+    };
+    if pat != "**/*." {
+        return None;
+    }
+    let mut groups = Vec::new();
+    for alternative in rest.split(|part| matches!(part, Part::Brace(","))) {
+        let ext = literal_fragment(alternative)?;
+        if ext.is_empty() || ext.contains('.') || root.len() + pat.len() + ext.len() > MAX_BYTES {
+            return None;
+        }
+        groups.push((ext, Vec::new()));
+    }
+    // Each ordinary expansion reads these settings independently. A nameref
+    // can consume dynamic values even when the pattern itself is inert.
+    if [
+        "IFS",
+        "GLOBIGNORE",
+        "GLOBSORT",
+        "LANG",
+        "LC_ALL",
+        "LC_COLLATE",
+        "LC_CTYPE",
+    ]
+    .iter()
+    .any(|key| env.session.is_nameref(key))
+    {
+        return None;
+    }
+    env.session.shopt.glob.append_recursive_extensions(
+        root,
+        groups,
+        fields,
+        &|key| env.lookup(key),
+        MAX_BYTES,
+    )
+}
+
 pub fn append_fields(
     declaration: bool,
     parts: Vec<Part>,
@@ -553,6 +609,14 @@ pub fn append_fields(
     let count = word_count(&parts);
     if count > MAX_WORDS {
         return Err("brace expansion exceeds word limit".into());
+    }
+    if !declaration
+        && glob
+        && env.session.shopt.glob.globstar
+        && (2..=32).contains(&count)
+        && recursive_extensions(&parts, env, result).is_some()
+    {
+        return Ok(());
     }
     if append_product(&parts, count as usize, result) {
         return Ok(());

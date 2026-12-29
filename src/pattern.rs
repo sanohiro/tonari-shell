@@ -1007,6 +1007,73 @@ impl Default for GlobOptions {
 }
 
 impl GlobOptions {
+    pub(crate) fn append_recursive_extensions(
+        &self,
+        root: &str,
+        mut groups: Vec<(&str, Vec<String>)>,
+        fields: &mut Vec<String>,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        limit: usize,
+    ) -> Option<()> {
+        if self.nocaseglob || self.failglob || self.ignore.is_some() || lookup("GLOBSORT").is_some()
+        {
+            return None;
+        }
+        // Limit temporary matches too, including repeated extensions. On
+        // overflow discard the groups and let the ordinary path report it.
+        let mut total = 0;
+        descendants(
+            root.to_owned(),
+            self.dotglob,
+            &mut Vec::new(),
+            Walk::Matches {
+                directories_only: false,
+                skip_dots: true,
+                visit: &mut |dir, raw, _| {
+                    let Ok(name) = raw.to_str() else { return };
+                    if total > limit || !self.dotglob && name.starts_with('.') {
+                        return;
+                    }
+                    let Some((_, ext)) = name.rsplit_once('.') else {
+                        return;
+                    };
+                    for (suffix, found) in &mut groups {
+                        if ext == *suffix {
+                            total += dir.len() + name.len();
+                            if total > limit {
+                                return;
+                            }
+                            found.push([dir, name].concat());
+                        }
+                    }
+                },
+            },
+        );
+        for (suffix, found) in &mut groups {
+            if found.is_empty() && !self.nullglob {
+                total += root.len() + "**/*.".len() + suffix.len();
+                if total > limit {
+                    return None;
+                }
+                found.push([root, "**/*.", suffix].concat());
+            }
+        }
+        if total > limit {
+            return None;
+        }
+        let append = |order| {
+            for (_, paths) in groups {
+                order::append(paths, fields, order);
+            }
+        };
+        if cfg!(target_os = "linux") {
+            append(Collation::Bytes);
+        } else {
+            glob_locale::run(lookup, |order, _, _| append(order));
+        }
+        Some(())
+    }
+
     pub(crate) fn for_completion(&self) -> Self {
         Self {
             ignore: None,

@@ -11351,6 +11351,20 @@ printf '<%s>' **/.h*/lib.rs
          b"<./a/a/back/lib.rs><./a/a/lib.rs><./a/lib.rs><./alias/lib.rs><./b/Lib.RS>"
          b"<a/.hidden/lib.rs>"), minimum=(5, 3))
 
+    def test_recursive_glob_brace_groups(self):
+        for name in ("a*/a.txt", "a*/dir/雪.rs", "a*/dir/item.rs", "a*/.dot.txt"):
+            path = self.cwd / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (self.cwd / "a*/alias").symlink_to("dir")
+        self.compare(r"""shopt -s globstar
+printf '<%s>' a\*/**/*.{txt,rs,absent,txt}
+shopt -s nullglob dotglob
+printf '<%s>' 'a*'/**/*.{absent,txt}
+""", 0, ("<a*/a.txt><a*/alias/item.rs><a*/alias/雪.rs>"
+         "<a*/dir/item.rs><a*/dir/雪.rs><a*/**/*.absent><a*/a.txt>"
+         "<a*/.dot.txt><a*/a.txt>").encode(), minimum=(5, 3))
+
     def test_substitution_printf_isolation(self):
         self.compare("""v=parent; old=$PWD
 x=$(v=child; cd /; printf '%s' "$v"; exit 23); status=$?
