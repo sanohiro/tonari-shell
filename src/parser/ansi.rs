@@ -13,43 +13,61 @@ pub(super) fn quoted_fragment<'a>(
 ) -> Result<std::borrow::Cow<'a, str>, Error> {
     let source = chars.as_str();
     let bytes = source.as_bytes();
-    let mut start = 0;
-    while let Some(relative) = memchr::memchr2(b'\\', b'\'', &bytes[start..]) {
-        let at = start + relative;
+    let incomplete = || Error::Incomplete(Incomplete::AnsiQuote);
+    let first = memchr::memchr2(b'\\', b'\'', bytes).ok_or_else(incomplete)?;
+    if bytes[first] == b'\'' {
+        *chars = source[first + 1..].chars();
+        return Ok(std::borrow::Cow::Borrowed(&source[..first]));
+    }
+    // Locate the closing quote even when a NUL will stop decoding early.
+    // Both delimiters are ASCII, so skipping just the escaped lead byte
+    // also works for multibyte scalars.
+    let mut at = first;
+    loop {
+        let start = at + 2;
+        let tail = bytes.get(start..).ok_or_else(incomplete)?;
+        at = start
+            + match tail {
+                [b'\\' | b'\'', ..] => 0,
+                [_, b'\\' | b'\'', ..] => 1,
+                _ => memchr::memchr2(b'\\', b'\'', tail).ok_or_else(incomplete)?,
+            };
         if bytes[at] == b'\'' {
             *chars = source[at + 1..].chars();
-            return if start == 0 {
-                Ok(std::borrow::Cow::Borrowed(&source[..at]))
-            } else {
-                escapes(&source[..at], true).map(std::borrow::Cow::Owned)
-            };
+            return escapes(&source[..at], first, true).map(std::borrow::Cow::Owned);
         }
-        // Both delimiters are ASCII. For a non-ASCII escaped scalar its
-        // continuation bytes cannot match either delimiter in the next scan.
-        start = (at + 2).min(bytes.len());
     }
-    Err(Error::Incomplete(Incomplete::AnsiQuote))
 }
 
 pub(crate) fn decode(source: &str) -> Result<String, Error> {
-    escapes(source, false)
+    match memchr::memchr(b'\\', source.as_bytes()) {
+        Some(first) => escapes(source, first, false),
+        None => Ok(source.to_owned()),
+    }
 }
 
-fn escapes(source: &str, braced_hex: bool) -> Result<String, Error> {
-    if memchr::memchr(b'\\', source.as_bytes()).is_none() {
-        return Ok(source.to_owned());
-    }
+fn escapes(source: &str, first: usize, braced_hex: bool) -> Result<String, Error> {
     let mut bytes = Vec::with_capacity(source.len());
-    let mut chars = source.chars();
+    bytes.extend_from_slice(&source.as_bytes()[..first]);
+    let mut chars = source[first..].chars();
     let mut buffer = [0u8; 4];
-    loop {
+    while !chars.as_str().is_empty() {
         let rest = chars.as_str();
-        let Some(at) = memchr::memchr(b'\\', rest.as_bytes()) else {
-            bytes.extend_from_slice(rest.as_bytes());
-            break;
+        chars = match rest.as_bytes() {
+            [b'\\', ..] => rest[1..].chars(),
+            [c, b'\\', ..] => {
+                bytes.push(*c);
+                rest[2..].chars()
+            }
+            literal => {
+                let Some(at) = memchr::memchr(b'\\', literal) else {
+                    bytes.extend_from_slice(literal);
+                    break;
+                };
+                bytes.extend_from_slice(&literal[..at]);
+                rest[at + 1..].chars()
+            }
         };
-        bytes.extend_from_slice(&rest.as_bytes()[..at]);
-        chars = rest[at + 1..].chars();
         let Some(escape) = chars.next() else {
             bytes.push(b'\\');
             break;

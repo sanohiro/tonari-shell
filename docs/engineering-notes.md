@@ -1,5 +1,32 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Dense ANSI-C escapes / 連続するエスケープ
+
+[yyjson](https://github.com/ibireme/yyjson/blob/0.12.0/src/yyjson.c#L4755) delays copying until
+an escape. [sonic-rs](https://github.com/cloudwego/sonic-rs/blob/main/src/parser.rs) handles
+escapes directly in the scalar loop. Tonari now passes the first escape offset to the decoder
+and handles gaps of zero or one byte locally. Locate the closing quote independently because
+a decoded NUL stops output while the parser still has to consume the full fragment.
+Run `python3 tests/shell.py target/release/tonari -k ansi_escape_runs` and the
+[density comparison](benchmarks.md#ansi-runs-1230).
+
+yyjson と sonic-rs の走査を参考に、最初のエスケープ位置を復号側に渡し、
+間隔が 0〜1 バイトなら直接処理する。NUL で出力が終わっても閉じ引用符まで
+入力を消費するため、引用範囲の確定は独立させた。上記の回帰試験と密度別計測で確認できる。
+
+**Separate observations / 別件の観測** — Linux x86-64 WSL2, Tonari 1.0.2
+`/tmp/tonari-oss-9b7d008/base` (`9b7d008`) and `second` (candidate),
+`BASH_VERSION=5.2.0(1)-tonari`. Both repeatedly showed `[1/80]` instead of
+`[1/81]` on Ctrl-S after a directory change between preview and selection.
+Typing `record 'lin<Tab>/two words'` produced `linkdir//two words` instead of
+`linkdir/two words` in both and in /bin/bash 5.2.37. Reproduce with
+`python3 tests/shell.py BINARY -k test_picker_expansion_keeps -k test_quoted_directory_completion`.
+Causes unconfirmed.
+
+変更前後で同じ補完試験が繰り返し失敗した。プレビュー後にファイルを入れ替えて
+Ctrl-S を押すと期待の 81 件に対し 80 件、引用中のリンク先補完ではスラッシュが
+1 個余る。後者はシステムの Bash でも再現。どちらも原因未確認。
+
 ## 2026-12-30 · Finding fast implementations / 高速な実装の探し方
 
 The [OSS reading list](performance-references.md) groups sources by operation.

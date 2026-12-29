@@ -18314,6 +18314,14 @@ f() { BASH_XTRACEFD=9 local BASH_XTRACEFD=7; }; f
 unset BASH_XTRACEFD
 { : >&8; } 2>/dev/null; echo "fd8_closed=$?" """, 0, b"fd8_closed=1\n", minimum=5)
 
+    def test_ansi_escape_runs_and_quote_boundaries(self):
+        self.compare(r"""s='a\t\tX\n猫\303\251'; printf '<%s>' "${s@E}" $'a\t\tX\n猫\303\251' tail""",
+                     0, "<a\t\tX\n猫é><a\t\tX\n猫é><tail>".encode())
+        self.compare(r"""printf '<%s>' $'x\0discard\'ed'next $'\\\'' $'\猫' '$'""",
+                     0, "<xnext><\\'><\\猫><$>".encode())
+        self.compare(r"""s='a\tb\'; printf '<%s>' "${s@E}" $'\t\'\t'""",
+                     0, b"<a\tb\\><\t'\t>")
+
     def test_parser_brace_case_ansi_subscripts_slices_and_heredoc(self):
         self.compare('x=${ case "}" in a) echo 1;; }) echo matched;; esac; }; echo "x=$x"',
                      0, b"x=matched\n", minimum=(5, 3))

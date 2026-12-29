@@ -1,5 +1,43 @@
 # Startup and execution / 起動と実行性能
 
+<a id="ansi-runs-1230"></a>
+## 2026-12-30 · ANSI-C escape density / エスケープの密度
+
+WSL2 Linux x86-64, Ryzen 9 5950X, rustc 1.96.0, `cargo build --release --locked`,
+GNU dynamic executable / .text bytes, base `9b7d008` 4,041,808 / 3,453,041,
+adjacent only 4,042,648 / 3,453,745, final 4,042,696 / 3,453,617.
+No perf, macOS or distribution build in this comparison.
+`taskset -c 6 python3 tools/bench_ansi.py BASE FIRST FINAL BASH53`.
+C locale, two warmups, nine rotated samples, median ms from ready to exit.
+Verify final bytes, stderr and status. Each row uses 256 assignments or expansions
+except short colored text (4,096). Bash 5.3.20.
+
+同じ入力で起動後の処理を比較。初案は最初の位置を渡して連続エスケープを直接処理したが、
+交互入力の展開が遅くなった。間に 1 バイトある場合も直接処理する最終案を採用。
+短い色付き文字列の展開には改善が見られない。
+
+| Input / 入力 | Base | First | Final | Bash |
+|---|---:|---:|---:|---:|
+| `$'…'` short | 1.333 | 1.268 | 1.337 | 3.738 |
+| `@E` short | 2.819 | 2.800 | 2.869 | 6.191 |
+| `$'…'` 4 KiB plain | 1.551 | 1.474 | 1.537 | 13.373 |
+| `@E` 4 KiB plain | 0.527 | 0.542 | 0.534 | 3.779 |
+| `$'…'` one trailing `\t` | 1.475 | 1.478 | 1.474 | 12.286 |
+| `@E` one trailing `\t` | 0.574 | 0.536 | 0.576 | 3.968 |
+| `$'…'` 2,048 × `\t` | 5.918 | 2.614 | 2.887 | 11.008 |
+| `@E` 2,048 × `\t` | 2.614 | 1.326 | 1.496 | 3.234 |
+| `$'…'` 1,024 × `a\t` | 3.916 | 4.077 | 2.226 | 8.687 |
+| `@E` 1,024 × `a\t` | 1.879 | 2.295 | 1.100 | 2.817 |
+
+Keep the final version. It removes the alternating-input regression.
+Reversing the two Tonari binaries (`FINAL BASE BASH53 --runs 11`), dense
+parsing took 5.997 [5.857,6.157] → 2.998 [2.907,3.137] ms, dense expansion
+2.540 [2.489,2.762] → 1.424 [1.386,1.534]. Short expansion was 2.887 → 2.998.
+With `BASE FINAL BASH53 --runs 7 --whole`, dense parsing took 6.615 → 3.732 ms,
+expansion 3.486 → 2.201, alternating 4.770 → 3.022 and 2.509 → 1.942.
+独立レビューと回帰試験では復号結果に変化なし。起動込みと順序を逆にした再測定でも
+連続・交互入力の短縮を確認した。
+
 <a id="record-reads-1227"></a>
 ## 2026-12-27 · One record per call / 1回1行の入力
 
