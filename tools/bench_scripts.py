@@ -424,6 +424,20 @@ echo "$i"
     **{f"runtime-ifs-{len(chars)}": eval_loop('set -- $row', 'echo "$# ${#32}"', "32 128",
         f"IFS='{chars}'; row='" + "".join("x"*128 + chars[j % len(chars)] for j in range(31)) + "x"*128 + "'", 400)
        for chars in (":,", ":,/", ":,/|;")},
+    **{f"mixed-ifs-{label}": eval_loop('set -- $row', 'echo "$# ${#1} ${#32}"', "32 128 128",
+        f"IFS='{chars}'; row='" + sep.join([fill * 128] * 32) + "'", count)
+       for label, chars, sep, fill, count in [
+           ("ascii", ":雪", ":", "x", 400),
+           ("unicode", "雪月😀", "月", "x", 400),
+           ("shared", "東京", "東", "森", 200),
+           ("long", "雪" * 1024 + ":", ":", "x", 40),
+           ("collision", "杉" * 128 + "東", "東", "🌱", 40),
+           ("last-byte", "杉東", "東", "🌱", 40),
+       ]},
+    "mixed-ifs-short": eval_loop('set -- $v', 'echo "$# ${#1}"', "12 0",
+        "IFS='月" + "雪" * 4096 + "'; v='" + "月" * 12 + "'", 1600),
+    "mixed-ifs-early": eval_loop('set -- $v', 'echo "$# ${#1}"', "22 0",
+        "IFS='月" + "雪" * 4096 + "'; v='" + "月" * 22 + "'", 900),
     "runtime-ifs": eval_loop('set -- $v', 'echo "$# $4"', "4 d", "v=a:b,c/d; IFS=,:/", 5000),
     "runtime-eval": eval_loop('eval "${code[i%6]}"', 'echo "$x"', "1", "code=('x=0; :' 'x=1; :' 'x=2; :' 'x=3; :' 'x=4; :' 'x=5; :')", 5000),
     "review-helper-case": eval_loop('x=$(f "$i")', 'echo "$x"', "v49",
@@ -1163,7 +1177,7 @@ def main():
                         (leaf / f"item-{k:02}.txt").touch()
         for case in args.case or CASES:
             case_env = env
-            if case.startswith(("glob-extension-", "scalar-slice-", "literal-unicode-")) or case in PREFIX_GLOBS or case in (
+            if case.startswith(("glob-extension-", "scalar-slice-", "literal-unicode-", "mixed-ifs-")) or case in PREFIX_GLOBS or case in (
                 "substitute-single-scalar", "field-split-unicode", "glob-utf8-sort", "glob-utf8-once", "glob-utf8-large", "glob-utf8-large-repeat",
                 "glob-ignore-large", "glob-nocase-large", "glob-utf8-100k", "glob-utf8-mixed-40k",
             ):

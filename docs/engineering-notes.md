@@ -1,5 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Mixed field separators / 複数文字の IFS
+
+For `Word` expansion and `read`, combine [StringZilla's byte set](https://github.com/ashvardanian/StringZilla/blob/main/include/stringzilla/find/serial.h#L116-L121)
+with [Rust's final-byte filter](https://github.com/rust-lang/rust/blob/master/library/core/src/str/pattern.rs#L482-L507).
+A candidate ending inside a character cannot match. Verify the complete
+scalar before passing its byte offset and original span to the caller.
+For large Unicode sets, remember up to 64 answers within the current record.
+Check the scalar on each cache hit. Colliding keys can still need repeated
+searches. Short records skip setup. Sorting a large set per record was
+expensive even when every character matched the first delimiter.
+See `tests/shell.py -k mixed_ifs -k ifs_separators` and the
+[short records and collisions](benchmarks.md#mixed-ifs-1230).
+
+単語分割と `read` で区切り文字の最終バイトを表にし、文字の途中を除外して
+文字全体を照合する。先頭バイトは漢字同士で一致しやすかった。長い IFS は
+レコードごとに最大 64 文字の照合結果を保存する。位置が衝突した場合は
+文字を照合して再検索する。短いレコードでは準備を省き、先頭の区切り文字
+ばかりの入力でも毎回ソートする負担を避けた。
+
 ## 2026-12-30 · Quoting runs / 引用時の一括コピー
 
 Like [sonic-rs's formatter](https://github.com/cloudwego/sonic-rs/blob/main/src/format.rs#L452-L489),

@@ -1,5 +1,57 @@
 # Startup and execution / 起動と実行性能
 
+<a id="mixed-ifs-1230"></a>
+## 2026-12-30 · Multiple IFS characters / 複数文字の IFS
+
+Ryzen 9 5950X, Linux x86-64 WSL2, rustc 1.96.0, `cargo build --release --locked`.
+GNU file / .text bytes, `51c041e` 4,048,592 / 3,459,249, leading-byte trial
+4,058,176 / 3,468,273, final 4,051,752 / 3,462,257. No macOS run.
+Median ms over nine interleaved runs, Bash 5.3.20, C.UTF-8 for mixed and
+Unicode cases. The split rows have 32 fields of 128 characters, except
+`runtime-ifs` and the short and early controls. Counts and field lengths
+are checked on every sample.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case runtime-ifs --case runtime-ifs-2 --case runtime-ifs-3 \
+  --case runtime-ifs-5 --case field-split-unicode --case mixed-ifs-ascii --case mixed-ifs-unicode \
+  --case mixed-ifs-shared --case mixed-ifs-long --case mixed-ifs-collision --case mixed-ifs-last-byte \
+  --case mixed-ifs-short --case mixed-ifs-early
+```
+
+| Case | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| `runtime-ifs` | 4.772 / 4.013 (7.458) / 10.973 | 4.700 / 4.677 / 11.551 |
+| `runtime-ifs-2` | 2.918 / 3.263 (3.649) / 34.217 | 4.348 / 4.076 / 27.522 |
+| `runtime-ifs-3` | 2.023 / 1.939 (2.293) / 19.676 | 3.610 / 3.425 / 26.002 |
+| `runtime-ifs-5` | 3.804 / 2.481 (4.189) / 18.543 | 4.788 / 3.317 / 19.279 |
+| `field-split-unicode` | 2.213 / 2.137 (3.388) / 21.076 | 2.805 / 2.885 / 19.882 |
+| `mixed-ifs-ascii` | 5.849 / 2.460 (2.799) / 16.846 | 6.838 / 3.526 / 18.674 |
+| `mixed-ifs-unicode` | 10.553 / 2.702 (2.837) / 18.257 | 11.704 / 3.714 / 20.629 |
+| `mixed-ifs-shared` | 15.368 / 2.710 (3.028) / 62.384 | 15.711 / 3.666 / 61.585 |
+| `mixed-ifs-long` | 25.988 / 0.851 (1.187) / 5.724 | 28.652 / 1.809 / 8.056 |
+| `mixed-ifs-collision` | 3.606 / 1.154 (1.299) / 16.249 | 4.724 / 2.190 / 17.549 |
+| `mixed-ifs-last-byte` | 3.012 / 3.351 (3.444) / 13.181 | 4.020 / 4.151 / 14.514 |
+| `mixed-ifs-short` | 1.828 / 1.625 (1.699) / 491.333 | 2.902 / 2.642 / 471.447 |
+| `mixed-ifs-early` | 1.667 / 1.443 (1.936) / 541.556 | 3.373 / 3.564 / 678.364 |
+
+A UTF-8 lead-byte filter lost on the shared-prefix case (15.189 → 17.311 ms).
+The last-byte filter wins there but repeated false candidates such as
+`🌱` for `東` still cost 0.339 ms on the small set. Keep this tradeoff for
+the broader gains. Avoid sorting a large IFS per record, even lazily.
+Independent review of `4ea0f8bd` repeated `set -- $v` 900 times on
+`0123456789abcdefg`, IFS `月:` plus U+4E00 through U+5DFF shuffled with
+Python `random.Random(42)`. Old / delayed sort / final took 11.14 / 37.62 /
+11.15 ms. With `read -r x y <<< "$v"` it was 16.70 / 44.54 / 17.17 ms.
+384 scalar cache collision checks passed. Alternating keys in one slot can
+still require a full search per scalar.
+
+同じ先頭バイトを持つ漢字では先頭バイトによる判定が逆効果になった。最終バイトを
+使うとこの入力は改善した。同じ末尾を持つ `🌱` と `東` では小さな低下が残る。
+長い IFS のソートは開始を遅らせても 17 文字の入力で遅くなったため、照合結果を
+記録する方式を採用した。同じ位置を使う異なる文字が交互に来た場合は再検索する。
+上表は起動後と起動込みの各 9 回の中央値。
+
 <a id="ansi-output-1230"></a>
 ## 2026-12-30 · ANSI quoting output / ANSI 引用の出力
 

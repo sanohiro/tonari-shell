@@ -9869,6 +9869,22 @@ v=$(printf 'z\n' | ( read -r x; printf '%s:%s' "$BASH_SUBSHELL" "$x" )); echo "$
         proc = self.command(TONARI, 'IFS=" 木"; v="a 木b"; set -- $v; printf "<%s>" "$@"')
         self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b"<a><b>", b""))
 
+    def test_mixed_ifs_byte_collisions_and_read_boundaries(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        # The final byte of 月 also ends ☈ and occurs inside 舀.
+        # Bash 5.2 read can split 有 into invalid bytes with IFS=月.
+        for delimiters in [":月🌱", "杉" * 128 + ":月🌱", ":/|;"]:
+            left = "有🌰☈舀森" * 10
+            sep = "月" if "月" in delimiters else "/"
+            right = "終" * 16
+            row = left + sep + ":" + right + sep
+            source = (f"IFS='{delimiters}'; v='{row}'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}"
+read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y" """)
+            expected = (f"<{left}><><{right}>" * 2) + f"<{left}><:{right}{sep}>"
+            self.compare(source, 0, expected.encode(), minimum=(5, 3))
+
     def test_count_pipeline(self):
         for name in ["alpha", "beta", "count"]:
             (self.cwd / name).touch()

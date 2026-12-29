@@ -1,5 +1,19 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-30 · UTF-8 field boundaries / UTF-8 の区切り
+
+In C.UTF-8, `IFS=月; read -ra a <<< "有月a"; printf '<%s>' "${a[@]}"`
+prints `<有><a>` in Tonari and GNU Bash 5.3.20. Bash 5.2.37 instead
+puts the isolated bytes `e6` and `89` in two separate fields before `a`.
+With `IFS=' 雪'; x='a 雪b'; printf '<%s>' $x`, the local Bash 5.2.37 and
+5.3.20 both print `<a><><><b>`. Tonari prints `<a><b>`. Consume the
+complete delimiter after IFS whitespace and keep other characters intact.
+Run `tests/shell.py -k mixed_ifs_byte -k ifs_separators`.
+
+上の `read` は Tonari と Bash 5.3.20 では `有` を保つ。Bash 5.2.37 では
+不正なバイト列に分断される。また、空白に続く `雪` では両版の Bash が余分な
+空フィールドを 2 つ作った。Tonari は区切り文字全体を消費し、他の文字を壊さない。
+
 ## 2026-12-30 · Correcting a hint / 履歴候補の入力訂正
 
 With `save apple fruit` in saved history, `save a`, `!`, Backspace, `p`,
