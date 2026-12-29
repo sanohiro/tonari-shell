@@ -1,5 +1,36 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Continued simple names / 単純な変数名の行継続
+
+Independent review of `d3ab5bb` found that `input::joined_quote` asked
+the parser to read every growing prefix of a multiline quote when each
+`${abc}` had a backslash and newline between `$` and `{abc}`. The same
+happened with a literal escaped dollar before a continuation and `$abc` or
+`(foo)` on the next line. The summed prefix lengths grow quadratically.
+Only an opener that can change the quote context needs the full parser.
+Check for a plain braced identifier and escaped dollars while preserving
+the fallback for nested substitutions, including history expansion.
+Run `python3 tests/shell.py "$new" -k double_quote_continu`
+and the [scaling checks](benchmarks.md#simple-joined-1230).
+
+`d3ab5bb` の独立レビューで、二重引用符内の `${abc}` を `$` の直後で
+行継続して繰り返すと、毎回それまでの入力全体を解析することが分かった。
+エスケープ済みのドル記号の後で改行し、次の行を `$abc` や `(foo)` で始めても
+同様だった。単純な変数名とエスケープを判別し、入れ子の置換や履歴展開で
+引用の文脈が変わり得る場合は全体解析を残した。上記の試験では展開結果と
+次の `read` が消費する行を確認する。
+
+Incremental review of tree `75c050de` passed 423 differential cases,
+12 targeted tests and three PTY checks. Files, sourcing and pipes returned
+to baseline scaling. Separate probes found that repeated multiline array
+assignments in a piped conditional still reparse the enclosing body, and
+alternating characters can still evict one another from the long IFS
+cache. Both costs were present on `9b7d008`.
+
+修正の差分レビューで比較 423 件、関連試験 12 件、端末試験 3 件が通った。
+パイプ内の条件文に複数行の配列代入を並べたときの再解析と、長い IFS の
+キャッシュ衝突時の再検索は、変更前にもある別件として残る。
+
 ## 2026-12-30 · Two bytes before decoding / 復号前に 2 バイトを調べる
 
 `word::separators` can see the same UTF-8 final byte for `±`, `東`, `🌱`

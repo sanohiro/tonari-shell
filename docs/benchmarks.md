@@ -1,5 +1,44 @@
 # Startup and execution / 起動と実行性能
 
+<a id="simple-joined-1230"></a>
+## 2026-12-30 · Simple names across lines / 行をまたぐ単純な変数名
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.2.37, C locale.
+`cargo build --release --locked` with rustc 1.96.0. GNU file / .text
+bytes, `9b7d008` 4,041,808 / 3,453,041, `d3ab5bb` 4,056,472 / 3,466,481,
+review fix `75c050de` (tree) 4,056,664 / 3,466,673. Check the expanded
+length after each run. The table compares the draft with the fix. Median ms.
+
+```sh
+taskset -c 8 python3 tools/bench_scripts.py "$new" --previous "$draft" --bash /bin/bash \
+  --runs 7 --timing both --case quoted-joined-braces-400 --case quoted-joined-braces-800 \
+  --case quoted-joined-braces-1600 --case quoted-joined-escaped-1600 --case quoted-joined-literal-1600 \
+  --case quoted-continued --case quoted-continued-name --case quoted-braces-1600 --case quoted-lines-800
+```
+
+| Case | Running, draft / fix (p95) / Bash | Launch, draft / fix / Bash |
+|---|---:|---:|
+| `quoted-joined-braces-400` | 5.764 / 0.424 (0.499) / 0.394 | 6.560 / 1.094 / 1.243 |
+| `quoted-joined-braces-800` | 24.083 / 0.589 (0.667) / 0.557 | 26.877 / 1.299 / 1.404 |
+| `quoted-joined-braces-1600` | 171.639 / 1.076 (1.175) / 1.233 | 117.831 / 1.608 / 1.695 |
+| `quoted-joined-escaped-1600` | 161.369 / 0.817 (0.843) / 0.531 | 238.027 / 2.175 / 1.886 |
+| `quoted-joined-literal-1600` | 33.264 / 0.487 (0.646) / 0.534 | 34.303 / 1.454 / 1.569 |
+| `quoted-continued` | 0.498 / 0.519 (0.673) / 0.470 | 1.147 / 1.121 / 1.222 |
+| `quoted-continued-name` | 0.425 / 0.454 (0.495) / 0.344 | 1.038 / 1.076 / 1.121 |
+| `quoted-braces-1600` | 0.740 / 0.707 (0.725) / 0.775 | 1.473 / 1.362 / 1.631 |
+| `quoted-lines-800` | 0.715 / 0.693 (0.848) / 0.487 | 1.339 / 1.315 / 1.253 |
+
+Repeat with `9b7d008` as `--previous` and `--runs 9`. Running times for
+1,600 continued braced names, escaped dollars before a variable and escaped
+dollars before literal parentheses were 0.719 → 0.653, 0.793 → 0.741 and
+0.483 → 0.414 ms. The unbroken braced and backtick controls retained
+their gains, 136.907 → 0.800 and 85.103 → 0.777. Keep the fix. The short
+cases remain close to Bash or above two thirds of Bash time.
+
+表はドラフトと修正後の中央値。変更前の `9b7d008` とも 9 回比較し、行継続で
+入力全体を繰り返し解析する低下が解消したことを確認した。従来の変数展開と
+バッククォートの高速化も維持した。短いケースでは Bash 比 2/3 に届かない。
+
 <a id="ifs-filter-1230"></a>
 ## 2026-12-30 · UTF-8 delimiter collisions / UTF-8 の区切り文字の衝突
 

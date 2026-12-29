@@ -476,7 +476,7 @@ fn independent_assignment(line: &str) -> bool {
         let Some(i) = rest.find(['$', '"', '\\', '`', '\0', '\n']) else {
             return true;
         };
-        let Some(tail) = after_braced_name(&rest[i..]) else {
+        let Some(tail) = rest[i..].strip_prefix('$').and_then(after_braced_name) else {
             return false;
         };
         rest = tail;
@@ -484,7 +484,7 @@ fn independent_assignment(line: &str) -> bool {
 }
 
 fn after_braced_name(text: &str) -> Option<&str> {
-    let (name, tail) = text.strip_prefix("${")?.split_once('}')?;
+    let (name, tail) = text.strip_prefix('{')?.split_once('}')?;
     crate::word::is_identifier(name).then_some(tail)
 }
 
@@ -495,22 +495,34 @@ pub(crate) fn joined_quote(
     preceding: &[u8],
     line: &str,
 ) -> bool {
-    // A history expansion may insert several physical lines at once.
-    if !matches!(reason, Some(parser::Incomplete::DoubleQuote))
-        || !line
-            .trim_start_matches("\\\n")
-            .starts_with(['(', '{', '[', '$'])
-    {
+    if !matches!(reason, Some(parser::Incomplete::DoubleQuote)) || !preceding.ends_with(b"\\\n") {
         return false;
     }
-    // Only an expansion opener can change the quote context. A leading
-    // dollar may pair with the preceding one instead of opening $(...).
-    // Inspect a chain of empty continuations just once, at that token.
+    // Leading dollars can pair differently across the join. Only a nested
+    // opener after them can change the quote context. History expansion
+    // can also insert several continued lines at once.
+    let mut next = line.trim_start_matches("\\\n");
+    while let Some(tail) = next.strip_prefix('$') {
+        next = tail.trim_start_matches("\\\n");
+    }
+    if !next.starts_with(['(', '{', '[']) || after_braced_name(next).is_some() {
+        return false;
+    }
+    // Inspect the chain of empty continuations just once, at the opener.
     let mut rest = preceding;
     while let Some(prefix) = rest.strip_suffix(b"\\\n") {
         rest = prefix;
     }
-    rest.len() < preceding.len() && rest.ends_with(b"$")
+    let Some(before) = rest.strip_suffix(b"$") else {
+        return false;
+    };
+    // An escaped dollar cannot introduce a substitution.
+    before
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count()
+        .is_multiple_of(2)
 }
 
 // After the parser identifies an open delimiter, ordinary physical lines
@@ -582,7 +594,7 @@ pub(crate) fn still_open(
                 }
                 if byte == b'$'
                     && bytes.as_slice().first() == Some(&b'{')
-                    && let Some(tail) = after_braced_name(&text[text.len() - bytes.len() - 1..])
+                    && let Some(tail) = after_braced_name(&text[text.len() - bytes.len()..])
                 {
                     bytes = tail.as_bytes().iter();
                     continue;

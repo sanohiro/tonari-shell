@@ -1022,6 +1022,13 @@ CASES.update({
     "quoted-continued": ('x="\n' + 'abc\\\n' * 4000 + '"\necho "${#x}"', "12001"),
     "quoted-continued-name": ('abc=A\nx="\n' + 'abc$\\\n' * 800 +
                               'abc"\necho "${#x}"', "804"),
+    **{f"quoted-joined-{label}-{n}": (
+        'abc=A\nx="\n' + part * n + '"\necho "${#x}"', str(width * n + 1))
+       for label, part, width in [
+           ("braces", '$\\\n{abc}', 1),
+           ("escaped", '\\$\\\n$abc', 2),
+           ("literal", '\\$\\\n(foo)', 6),
+       ] for n in (400, 800, 1600)},
     **{f"quoted-lines-{n}": (
         'false && x="\n' + "`: ` abcdefghijklmnopqrstuvwxyz\n" * n + '"\necho "$?"', "1")
        for n in (200, 400, 800)},

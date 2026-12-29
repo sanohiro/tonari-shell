@@ -10267,6 +10267,18 @@ echo "[$x]"
                     self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
                                      (0, output.encode(), b""), (shell, source))
 
+    def test_double_quote_continued_names_preserve_input_boundaries(self):
+        for part, value in [('$\\\n{abc}', 'A'), ('\\$\\\n$abc', '$A'),
+                            ('\\$\\\n(foo)', '$(foo)'), ('$\\\n\\\n{abc}', 'A')]:
+            code = ('abc=A\nx="\n' + part * 400 +
+                    '"; read -r v\nv=next\nprintf "%s:%s" "$x" "$v"\n')
+            for shell in self.shells_for():
+                proc = subprocess.run([shell], input=code.encode(), capture_output=True,
+                                      cwd=self.cwd, env=self.env, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                 (0, ("\n" + value * 400 + ":v=next").encode(), b""),
+                                 (shell, part))
+
     def test_double_quote_continuation_inside_history_expansion(self):
         # History inserts an extra continued newline before the opener.
         setup = "set -o history -H\nv=cat\nhistory -s " + r"$'\\\n('" + '\nx="$\\\n'
