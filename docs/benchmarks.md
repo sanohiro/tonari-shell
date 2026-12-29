@@ -1,5 +1,49 @@
 # Startup and execution / 起動と実行性能
 
+<a id="joined-1230"></a>
+## 2026-12-30 · Continued names in generated functions / 生成した関数の行継続
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C, rustc 1.96.0,
+`cargo build --release --locked`, GNU file / .text bytes,
+`0995955` 4,053,688 / 3,463,793, candidate 4,054,528 / 3,464,561.
+No macOS run. Median ms after five warmups, interleaved with GNU Bash 5.3.20.
+Each function begins with `f() { set --` on the first line. Split the
+name in `${name:-$v}` across a backslash and newline in each argument.
+Verify the argument count and first value. Conditional lists have a 131,098-byte
+comment, repeated `: || {` groups, and a 150,000-byte footer. Verify both line numbers.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case joined-word-2048 --case joined-word-4096 \
+  --case conditional-groups-64 --case conditional-groups-128 --case conditional-groups-256
+taskset -c 8 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 3 --timing both --case joined-word-8192
+```
+
+| Case | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| `joined-word-2048` | 2.398 / 1.876 (2.719) / 3.463 | 3.143 / 2.480 / 4.488 |
+| `joined-word-4096` | 5.483 / 3.153 (3.188) / 6.684 | 6.296 / 3.900 / 7.348 |
+| `conditional-groups-64` | 6.996 / 1.649 (1.688) / 2.339 | 7.548 / 2.197 / 3.226 |
+| `conditional-groups-128` | 18.214 / 2.067 (3.316) / 2.723 | 18.400 / 2.795 / 3.617 |
+| `conditional-groups-256` | 52.290 / 2.575 (2.910) / 3.048 | 51.122 / 3.550 / 3.966 |
+| `joined-word-8192` | 7769.815 / 6.735 (9.433) / 14.793 | 7874.896 / 9.166 / 22.577 |
+
+The initial 8,192-word probe timed out at five seconds. Retrying with
+a 45-second limit returned `8192 aa` after 6.19 seconds. At 131,113 bytes
+before the harness's extra newline, the fixture barely exceeds a 128 KiB
+buffer. The size of the gain is specific to that threshold and the inline
+function header. The old launch p95 was 9,915.265 ms, the final p95
+17.272 ms. The conditional groups still miss two thirds of Bash time.
+They retain validation of each list and the reader's footer visibility
+checks. Keep the bounded operand copy, header recognition and fragment check.
+
+引数ごとに変数名を改行で分け、引数の数と先頭の値を確認した。8,192 引数では
+最初の 5 秒の制限を超えた。入力が 128 KiB をわずかに超え、関数の開き括弧と
+コマンドが同じ行にあるため、先頭からの再解析を省く効果が特に大きい。
+条件付きグループでは関数内外の行番号を照合した。Bash の 2/3 には届かないが、
+後続の読み込み範囲を変えずに短縮できた。
+
 <a id="quoted-lines-1230"></a>
 ## 2026-12-30 · Multiline double quotes / 複数行の二重引用符
 

@@ -10379,6 +10379,33 @@ eval -- -z 2>/dev/null; printf '%s ' "$?"
 eval --help >/dev/null; echo "$?"
 """, 0, b"0:outer 0:outer 2:outer 127 2\n")
 
+    def test_continued_parameter_names_leave_the_following_input_intact(self):
+        source = r"""fallback=seed
+printf '<%s>' "${na\
+me:-$fallback}!" "${na\
+me:=$fallback}" "${na\
+me:+$name$fallback}" "$name"
+printf '<%s>' "${na\
+me%$fallback}" "${un\
+set:-$(printf sub)}" "${un\
+set:-'a}b'}"
+echo "$LINENO"
+"""
+        self.compare(source, 0, b"<seed!><seed><seedseed><seed><><sub><'a}b'>10\n")
+
+    def test_large_inline_function_and_conditional_group_boundaries(self):
+        for footer in (0, 150000):
+            source = ('flag=0\nf() { flag=1\n#' + 'z' * 131096 + '\n' +
+                      'false || {\n  flag=2\n}\ntrue && {\n  echo "$flag:$LINENO"\n}\n'
+                      '}; f\necho "after:$LINENO"\n#' + 'z' * footer + '\n')
+            path = self.cwd / "large-function"
+            path.write_text(source)
+            for shell in self.shells_for():
+                proc = subprocess.run([shell, path], capture_output=True,
+                                      cwd=self.cwd, env=self.env, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                 (0, b"2:8\nafter:11\n", b""))
+
     def test_eval_patterns_after_a_continued_line(self):
         test = r"""[[ x17 =~ \
             ^(x|y)([0-9]+)$ ]] && echo "${BASH_REMATCH[2]}"

@@ -131,8 +131,12 @@ pub(super) fn file_compound(
 ) -> std::io::Result<Option<(Vec<parser::Statement>, usize)>> {
     use std::io::{BufRead, Seek, SeekFrom};
 
+    // The first command can begin on the same line as the opening brace.
+    // This is just a hint. The parser still checks the whole physical unit.
+    let header = first.find('{').map_or(first, |i| &first[..=i]);
     if reader.buffer().len() < 64 * 1024
-        || !(parser::opens_function(first) || first.split_ascii_whitespace().next() == Some("case"))
+        || !(parser::opens_function(header)
+            || first.split_ascii_whitespace().next() == Some("case"))
     {
         return Ok(None);
     }

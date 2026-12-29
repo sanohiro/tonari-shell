@@ -1009,6 +1009,13 @@ CASES["aliases-200-list"] = listing_loop("alias -p", 100)
 CASES.update({
     "bindings-1000-prefix": eval_loop('compgen -A variable bench_var_99 >/dev/null',
                                      'compgen -A variable bench_var_999', "bench_var_999", count=500),
+    **{f"joined-word-{n}": (
+        'v=aa\nf() { set -- ' + '"${na\\\nme:-$v}" ' * n + '; echo "$# ${1}"; }; f\n', f"{n} aa")
+       for n in (2048, 4096, 8192)},
+    **{f"conditional-groups-{n}": (
+        'f() {\n#' + 'x' * 131096 + '\n' + '    : || {\n        :\n    }\n' * n +
+        '    echo f:$LINENO\n}\nf\necho ok:$LINENO\n#' + 'x' * 149998 + '\n',
+        f"f:{3*n + 3}\nok:{3*n + 6}") for n in (64, 128, 256)},
     "quoted-continued": ('x="\n' + 'abc\\\n' * 4000 + '"\necho "${#x}"', "12001"),
     "quoted-continued-name": ('abc=A\nx="\n' + 'abc$\\\n' * 800 +
                               'abc"\necho "${#x}"', "804"),

@@ -1,5 +1,35 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · A function larger than its read buffer / 読み込みバッファを超える関数
+
+On Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/lex5` (`0995955`,
+`5.2.0(1)-tonari`) repeatedly took seconds for the 8,192-argument
+[continued-name case](benchmarks.md#joined-1230) despite finishing half
+that input in milliseconds. The output `8192 aa` was correct. A function
+with its first command on the opening line missed the larger file probe.
+Every retry copied the remaining source for each joined name with a
+variable operand. Like [mvdan/sh's literal spans](https://github.com/mvdan/sh/blob/master/syntax/lexer.go#L165-L204),
+limit copying to the affected token where its end is unambiguous. Leave
+nested operands on the existing mapped path. Probe the header through
+the opening brace and validate a conditional brace group as a fragment
+when a long footer prevents reading the entire function in advance.
+Check `tests/shell.py -k continued_parameter_names -k large_inline_function`.
+
+関数の開き括弧と最初の命令が同じ行にあると、大きなファイルの先読みが働かず、
+再解析するたびに行継続した名前ごとに残りのソース全体をコピーしていた。
+引数が 4,096 から 8,192 に増えるとミリ秒から秒単位になったが、出力は一致した。
+境界が明確な場合にコピーをその展開までに限定し、複雑なオペランドは従来の
+位置対応を保つ。関数は開き括弧までで判定し、長い後続部分のため先読みできない
+場合は条件付きグループを断片として検証する。
+
+Independent review of tree `e4284937` found no introduced differences in
+400 differential cases. Local checks added 891 continued operands and
+128 conditional groups. Run `tests/shell.py -k continued_parameter_names
+-k large_inline_function -k compound -k heredoc` against Bash 5.2 and 5.3.
+
+独立レビューの 400 件に加え、行継続したオペランド 891 件と条件付きグループ
+128 件を照合した。今回の変更による新しい差は見つからなかった。
+
 ## 2026-12-30 · Continued dollar before a backtick / 行継続したドル記号とバッククォート
 
 Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/lex1`, Tonari 1.0.2

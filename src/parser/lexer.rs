@@ -236,13 +236,20 @@ fn dollar_word(
                 *chars = cursor;
                 return Ok(());
             }
-            if suffix.starts_with('}') {
-                input.push('}');
+            // A plain operand such as $fallback cannot hide a closing
+            // brace. Join only this expansion, not the rest of the file.
+            // Nested substitutions and quotes still need the source map.
+            let plain = suffix
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+                .count();
+            if suffix[plain..].starts_with('}') {
+                input.push_str(&suffix[..=plain]);
                 let mut cursor = input.chars();
                 dollar_word(&mut cursor, word, quoted, assignment, quoting)?;
                 let consumed = input.len() - cursor.as_str().len();
                 let physical = if consumed > boundary {
-                    end + 1
+                    end + (consumed - boundary)
                 } else {
                     let mut tail = prefix;
                     for _ in 0..consumed {

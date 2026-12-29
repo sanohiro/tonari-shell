@@ -845,6 +845,12 @@ impl BodyFragment {
                 Some("if" | "for" | "while" | "until" | "case" | "select" | "{")
             ) && !first.contains("<<")
                 && close != "esac"
+                // A conditional group can also start after a command.
+                // Let the fragment parser verify the complete list.
+                && !first.trim_ascii_end().strip_suffix('{').is_some_and(|prefix| {
+                    let prefix = prefix.trim_ascii_end();
+                    prefix.ends_with("||") || prefix.ends_with("&&")
+                })
             {
                 return false;
             }
