@@ -1,5 +1,32 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Restoring a history hint / 履歴候補の復元
+
+Following [memchr's byte filtering](https://github.com/BurntSushi/memchr/blob/master/src/arch/generic/packedpair.rs#L17-L27),
+`PrefixHint::find` checks the byte after the longest shared prefix so far.
+A mismatch rules out both a hit and a longer prefix. A failed refinement
+can retain the earlier winner for [Backspace](benchmarks.md#hint-prefix-1230).
+Independent review covered local and shared history, Japanese input and
+queued acceptance on the corrected tree `97088dec`.
+
+既知の最長共通部分の次の 1 バイトが違えば、候補にも最長記録の更新にも
+ならない。絞り込みに失敗した場合は元の候補を保存し、元の入力に戻ったら
+再利用する。修正版は通常履歴と共有履歴、日本語、先行入力でも確認した。
+
+Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/hint2`, Tonari 1.0.2
+(`5.2.0(1)-tonari`, source tree `2c9cc727`). With `save apple fruit`
+behind 18 unrelated lines, type `save a`, wait for the hint, type `!`,
+Backspace, then send `p`, Right and Enter together after the hint returns.
+The trial repeatedly passed only `ap` instead of `apple` and `fruit`.
+It returned the cached index while retaining the failed query, so queued
+input could prevent a new scan. Restoring both the query and the index
+fixes `python3 tests/shell.py target/debug/tonari -k history_hint_acceptance_after`.
+
+上記の試作では、入力ミスを消して候補が戻った直後に 1 文字と右矢印、Enter を
+続けて送ると、期待の 2 引数の代わりに `ap` だけが繰り返し渡った。不一致の
+検索文字列を残したまま行番号だけ返しており、先行入力で再検索できなかった。
+検索文字列と行番号の両方を復元して、上記の端末試験で確認した。
+
 ## 2026-12-30 · One literal search per expansion / 配列置換の検索準備
 
 One array expansion prepared the same pattern and replacement for every element.

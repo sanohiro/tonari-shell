@@ -1,5 +1,40 @@
 # Startup and execution / 起動と実行性能
 
+<a id="hint-prefix-1230"></a>
+## 2026-12-30 · History prefix recovery / 履歴候補の再表示
+
+WSL2 x86-64, Ryzen 9 5950X, rustc 1.96.0, `cargo build --release --locked`.
+GNU whole file / .text bytes, `fcc7975` 4,045,856 / 3,456,561, filter trial
+4,045,920 / 3,456,625, final 4,048,184 / 3,458,865. The filter trial predates
+the array identity fix, which the PTY workload does not exercise. No macOS run.
+21 interleaved samples after two warmups, median ms from paste to visible
+suggestion or Backspace to redisplay. The two possible hits precede N newer
+misses with the same 240-byte prefix. The last acceptance checks both arguments.
+
+```sh
+taskset -c 6 python3 tools/bench_hint_prefix.py "$old" "$new"
+taskset -c 6 python3 tools/bench_history.py "$old" "$new" --local-hints --runs 31
+```
+
+| N | Paste, old / filter / final | Backspace, old / filter / final | Repeat after Ctrl-C, old / final |
+|---:|---:|---:|---:|
+| 8,192 | 0.988 / 0.422 / 0.371 | 0.897 / 0.265 / 0.113 | 0.297 / 0.274 |
+| 16,384 | 1.698 / 0.614 / 0.520 | 1.526 / 0.456 / 0.123 | 0.334 / 0.312 |
+| 32,768 | 2.760 / 0.952 / 0.747 | 2.724 / 0.758 / 0.140 | 0.304 / 0.292 |
+
+At 32,768 the final paste ranged from 0.649 to 0.949 ms and recovery from
+0.104 to 0.209 ms. Ordinary 3-byte hints at this size, oldest and newest,
+went from 0.268 to 0.243 and 0.095 to 0.097 ms. Oldest-hit p95 rose from
+0.348 to 0.454 ms. Single-key refinement and redraw medians stayed below
+0.090 ms. Bash has no corresponding automatic suggestion. Retain both the
+filter and restoration after fixing queued acceptance in the trial.
+
+先頭 240 バイトが共通の不一致 N 行の奥に候補を 2 行置き、貼り付けから表示、
+誤入力を消してから再表示までを交互に各 21 回測った。最後に右矢印と Enter で
+確定した 2 引数を検証した。3 バイトの通常入力では最古の候補の p95 は
+0.348 → 0.454 ms に増えたが、絞り込みと再描画の中央値は 0.090 ms 未満。
+Bash に同じ自動表示はない。先行入力の問題を修正し、比較の省略と復元を採用した。
+
 <a id="array-find-1230"></a>
 ## 2026-12-30 · Repeated literal substitution / 配列の文字列置換
 

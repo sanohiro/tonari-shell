@@ -15687,6 +15687,25 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         enter(br"save \~/Pr" + b"\t")
         self.assertEqual((self.cwd / "result").read_text(), "<~/Private/>")
 
+    def test_history_hint_acceptance_after_correcting_a_miss(self):
+        history = self.cwd / "history"
+        history.write_text("save apple fruit\n" + "".join(f"echo padding{i}\n" for i in range(18)))
+        self.env["HISTFILE"] = str(history)
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""save() { printf '%s\\n' "$@" >result; }\r""")
+        self.read_until(fd, b"\x1b[?2004h")
+        os.write(fd, b"save a")
+        hint = b"\x1b[2mpple fruit\x1b[0m"
+        self.read_until(fd, hint)
+        os.write(fd, b"!")
+        self.read_until(fd, b"!")
+        time.sleep(.02)
+        os.write(fd, b"\x7f")
+        self.read_until(fd, hint)
+        os.write(fd, b"p\x1b[C\r")
+        self.read_until(fd, b"\x1b[?2004h")
+        self.assertEqual((self.cwd / "result").read_bytes(), b"apple\nfruit\n")
+
     def test_completion_queued_hint_acceptance(self):
         self.env["LC_ALL"] = "en_US.UTF-8"
         for i, key in enumerate((b"\x1b[C", b"\x06", b"\x05", b"\x1b[F", b"\x1bf", b"\x1b[1;5C")):

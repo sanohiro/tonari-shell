@@ -1,5 +1,17 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-30 · Correcting a hint / 履歴候補の入力訂正
+
+With `save apple fruit` in saved history, `save a`, `!`, Backspace, `p`,
+Right and Enter should pass `apple` and `fruit` even when the last three
+keys arrive together. Tonari uses fish 4.0.2's Right acceptance convention.
+GNU Bash 5.2 has no automatic inline suggestion and Right at end rings the bell.
+See `tests/shell.py -k history_hint_acceptance_after`.
+
+保存済みの `save apple fruit` を上記の手順で呼ぶ。最後の 3 キーをまとめて
+送っても 2 引数を渡す。右矢印で候補を採用する操作は fish 4.0.2 に合わせた。
+GNU Bash 5.2 は候補を自動表示せず、行末の右矢印でベルが鳴る。
+
 ## 2026-12-27 · Repeated reads on shared files / 共有したファイルの反復読み込み
 
 ```bash
