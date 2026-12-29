@@ -1881,24 +1881,27 @@ fn long_separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> 
     // A few distinct scalars usually cover a record. Only index the
     // whole set if collisions or many distinct scalars cause long scans.
     let mut recent = [None; 64];
-    let mut displaced = None;
+    let mut displaced = [None; 2];
     // Short records cannot repay an index, and hits near the front of
     // IFS cost less than a full scan. Count the bytes actually searched.
     let mut budget = ifs.len().saturating_mul(32).max(16 * 1024);
     let mut bits = Vec::new();
-    for (i, sep) in text.match_indices(|c: char| {
+    for (i, c) in text.char_indices().filter(|&(i, c)| {
         let slot = &mut recent[c as usize % 64];
         if let Some((key, found)) = *slot
             && c == key
         {
             return found;
         }
-        if let Some((key, found)) = displaced
-            && c == key
-        {
-            return found;
+        for entry in displaced {
+            if let Some((key, found)) = entry
+                && c == key
+            {
+                return found;
+            }
         }
-        if budget == 0 && text.len() >= 128 {
+        // A collision near the end cannot pay for a new Unicode bitmap.
+        if budget == 0 && (!bits.is_empty() || text.len() - i >= 128) {
             if bits.is_empty() {
                 bits = delimiter_bits(ifs);
             }
@@ -1907,7 +1910,7 @@ fn long_separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> 
                 .is_some_and(|word| word & (1u64 << (c as u32 % 64)) != 0);
         }
         let mut scanned = 0;
-        let found = if !c.is_ascii() && (text.len() < 128 || slot.is_none()) {
+        let found = if !c.is_ascii() && (text.len() - i < 128 || slot.is_none()) {
             // These probes cannot use the scan budget. Searching the
             // whole scalar avoids checking every shared UTF-8 final byte.
             ifs.contains(c)
@@ -1915,7 +1918,16 @@ fn long_separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> 
             let at = if c.is_ascii() {
                 memchr::memchr(c as u8, ifs.as_bytes())
             } else {
-                separator_position(ifs.as_bytes(), c)
+                // A run of separators often hits near the start of IFS.
+                // Check a short prefix before preparing a substring finder.
+                let early = if matches!(slot, Some((_, true))) {
+                    ifs.char_indices()
+                        .take(8)
+                        .find_map(|(i, key)| (key == c).then_some(i))
+                } else {
+                    None
+                };
+                early.or_else(|| separator_position(ifs.as_bytes(), c))
             };
             scanned = at.map_or(ifs.len(), |i| i + c.len_utf8());
             at.is_some()
@@ -1923,11 +1935,11 @@ fn long_separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> 
         if let Some(old) = slot.replace((c, found)) {
             // Each slot has one free first touch. Only charge evictions.
             budget = budget.saturating_sub(scanned);
-            displaced = Some(old);
+            displaced = [Some(old), displaced[0]];
         }
         found
     }) {
-        if !visit(i, sep) {
+        if !visit(i, &text[i..i + c.len_utf8()]) {
             break;
         }
     }

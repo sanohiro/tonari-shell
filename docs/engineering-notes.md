@@ -1,5 +1,30 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Long IFS near the end of a field / 長い IFS と入力の末尾
+
+PR #150 review of `8a35c85` found two costs in `word::long_separators`.
+With 127 colons and U+10FFFD in `IFS`, 126 evictions scan 16,506 bytes.
+For `!aġš` repeated 32 times this leaves one character. Building a
+139,264-byte bitmap for it costs more than another search. Use the
+remaining byte count to gate construction and keep using an existing
+bitmap to the end. Keep two displaced results so a cycle of three keys
+can reuse hits and misses. With more colliding keys, a previous hit
+justifies checking the first eight scalars before preparing a finder.
+Always search the full set on a prefix miss. The callback still stops
+the scan on request.
+
+PR #150 の初版で、`IFS` にコロン127個と U+10FFFD、入力に `!aġš` を
+32回指定すると、最後の1文字の直前で探索量が上限を超え、139,264 B の表を
+作っていた。残りのバイト数で作成を判断し、作成済みなら末尾まで使う。
+同じ場所に入る3文字には、追い出された2件の一致・不一致を再利用する。
+さらに多くの文字が衝突する場合、前回一致していれば先頭8文字を先に調べる。
+そこになければ全体を検索し、呼び出し側が終了を指示したら走査を止める。
+
+Check both sides of the cutoff and the late match with
+`REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k long_ifs`.
+`set --` と `read` の2形式で境界前後と末尾の区切りを照合した。
+[Timing and controls / 計測と対照例](benchmarks.md#pr150-ifs-review)
+
 ## 2026-12-30 · Separate observations during PR #150 review / PR #150 のレビューで確認した別件
 
 Reproduced with both `/tmp/tonari-merge.AAllJdQs/base-release` (`15e8240`)

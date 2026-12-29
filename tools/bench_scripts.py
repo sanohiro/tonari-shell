@@ -525,6 +525,15 @@ echo "$i"
     "mixed-ifs-final-collision": eval_loop('set -- $v', 'echo "$# ${#1}"', "1 132",
         "set -f; IFS='" + "う" * 200 + "\U0010fffd'; v='" +
         ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456" * 4)[:-1] + "p'", 5000),
+    "mixed-ifs-final-budget": eval_loop('set -- $v', 'echo "$# ${#1}"', "1 128",
+        "set -f; IFS='" + ":" * 127 + "\U0010fffd'; v='" + "!aġš" * 32 + "'", 5000),
+    **{f"mixed-ifs-early-triple-{n}": eval_loop('set -- $v', 'echo "$#:${#1}"', f"{n * 3}:0",
+        "set -f; IFS='山岱峱" + "東" * 22 + "'; v='" + "山岱峱" * n + "'", 1200)
+       for n in (85, 170, 341)},
+    "mixed-ifs-early-four": eval_loop('set -- $v', 'echo "$#:${#1}"', "1020:0",
+        "set -f; IFS='山岱峱崱" + "東" * 22 + "'; v='" + "山岱峱崱" * 255 + "'", 1200),
+    "mixed-ifs-miss-four": eval_loop('set -- $v', 'echo "$#:${#1}"', "1:240",
+        "set -f; IFS='" + "東" * 170 + "'; v='" + "山岱峱崱" * 60 + "'", 2500),
     **{f"mixed-ifs-tiny-{label}-{n}": eval_loop(
         'set -- $v', 'echo "$# ${#1}"', f"1 {n}",
         f"set -f; IFS='{chars}'; v='{text[:n]}'", 800)

@@ -10127,6 +10127,30 @@ read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
             fields = "".join(f"<{field}>" for field in text.split(sep))
             self.compare(source, 0, (fields * 2).encode(), minimum=(5, 3))
 
+    def test_long_ifs_collisions_at_the_scan_budget_boundary(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        # Cycling four misses exhausts the budget after 127 characters.
+        # Nine bytes remain then, plus the padding around the 128-byte cutoff.
+        left = "!aġš" * 32
+        sep = "\U0010fffd"
+        for tail in ("", "x" * 118, "x" * 119, "x" * 120):
+            row = left + tail + sep + "end"
+            source = (f"set -f; IFS='{':' * 127}{sep}'; v='{row}'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -ra a <<< "$v"; printf '<%s>' "${a[@]}"
+read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y" """)
+            self.compare(source, 0, (f"<{left}{tail}><end>" * 3).encode(), minimum=(5, 3))
+        # Three colliding keys must retain both hits and misses.
+        source = (f"set -f; IFS='山峱{'東' * 22}'; v='{'山岱峱' * 40}end'; " +
+                  r"""set -- $v; printf '<%s>' "$@"
+read -ra a <<< "$v"; printf '<%s>' "${a[@]}" """)
+        self.compare(source, 0, (("<><岱>" * 40 + "<end>") * 2).encode(), minimum=(5, 3))
+        # With more keys than the cache can keep, mix early hits, late hits and misses.
+        source = (f"set -f; IFS='山岱{'東' * 22}崱'; v='{'山岱峱崱' * 40}end'; " +
+                  r"""set -- $v; printf '<%s>' "$@"
+read -ra a <<< "$v"; printf '<%s>' "${a[@]}" """)
+        self.compare(source, 0, (("<><><峱>" * 40 + "<end>") * 2).encode(), minimum=(5, 3))
+
     def test_long_ifs_repeated_collisions_and_record_changes(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         # These four distinct characters have the same low six bits.

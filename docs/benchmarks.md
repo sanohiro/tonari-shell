@@ -1,5 +1,73 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pr150-ifs-review"></a>
+## 2026-12-30 · Long IFS review / 長い IFS の再検証
+
+Linux x86-64 WSL2, Ryzen 9 5950X, rustc 1.96.0,
+`cargo build --release --locked`, GNU Bash 5.3.20. The draft
+(`8a35c85`, `$old`) and revised PR (`$new`) use the same tools from the
+revised tree. Seven interleaved runs, milliseconds, medians and the
+revised p95. Mixed cases use C.UTF-8. The host was shared during these
+runs, so small changes within the spread are inconclusive.
+
+```sh
+taskset -c 14 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case mixed-ifs-final-budget --case mixed-ifs-early-triple-85 --case mixed-ifs-early-triple-170 \
+  --case mixed-ifs-early-triple-341 --case mixed-ifs-early-four --case mixed-ifs-miss-four \
+  --case mixed-ifs-evict-small-22 --case mixed-ifs-evict-4096 --case mixed-ifs-middle-four \
+  --case mixed-ifs-evict-late --case mixed-ifs-many-keys-4096 --case mixed-ifs-emoji-many \
+  --case mixed-ifs-alternating-4096 --case mixed-ifs-long --case runtime-ifs
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-final-budget` | 15.185 / 8.818 (9.683) / 31.974 | 16.722 / 10.283 / 41.456 |
+| `mixed-ifs-early-triple-85` | 9.972 / 6.518 (7.916) / 159.717 | 10.592 / 5.219 / 146.846 |
+| `mixed-ifs-early-triple-170` | 16.945 / 6.983 (12.371) / 313.576 | 21.011 / 8.371 / 304.431 |
+| `mixed-ifs-early-triple-341` | 34.478 / 14.113 (20.206) / 675.118 | 36.493 / 14.449 / 684.759 |
+| `mixed-ifs-early-four` | 35.260 / 20.904 (21.834) / 673.280 | 43.462 / 23.906 / 703.801 |
+| `mixed-ifs-miss-four` | 7.418 / 7.476 (12.614) / 46.855 | 8.829 / 9.136 / 54.804 |
+| `mixed-ifs-evict-small-22` | 8.841 / 8.578 (30.593) / 41.384 | 9.574 / 10.526 / 42.515 |
+| `mixed-ifs-evict-4096` | 1.873 / 0.585 (0.911) / 3.461 | 2.969 / 1.853 / 5.428 |
+| `mixed-ifs-middle-four` | 2.548 / 1.096 (1.702) / 4.389 | 3.587 / 2.148 / 5.779 |
+| `mixed-ifs-evict-late` | 2.269 / 0.857 (1.560) / 76.731 | 3.660 / 2.119 / 77.922 |
+| `mixed-ifs-many-keys-4096` | 1.043 / 0.896 (1.197) / 10.829 | 1.962 / 1.970 / 17.207 |
+| `mixed-ifs-emoji-many` | 4.099 / 1.181 (1.858) / 15.112 | 5.264 / 2.332 / 16.677 |
+| `mixed-ifs-alternating-4096` | 0.851 / 0.783 (0.949) / 8.332 | 1.774 / 1.648 / 9.665 |
+| `mixed-ifs-long` | 0.798 / 0.804 (0.830) / 5.653 | 2.603 / 2.282 / 11.240 |
+| `runtime-ifs` | 3.597 / 3.539 (3.808) / 9.916 | 6.598 / 6.600 / 15.790 |
+
+On CPU 6, use `--noprofile --norc -c` and the `mixed-ifs-final-budget`
+values, C.UTF-8. Run `for ((i=0;i<5000;i++)); do OP; done`. Check
+`echo "$#:${#1}"` for `set`, `echo "${#a[@]}:${#a[0]}"` for `read -a`
+(both `1:128`), and `echo "${#x}:${#y}"` for `read` (`128:0`).
+Rotate the four programs for ten launches and discard the first each.
+Whole-script medians in ms with the revised range.
+
+| Operation | Main 15e8240 | Draft | Revised (min–max) | Bash |
+|---|---:|---:|---:|---:|
+| `set -- $v` | 9.811 | 17.349 | 9.918 (9.581–30.052) | 34.574 |
+| `read -ra a <<< "$v"` | 42.271 | 52.418 | 40.722 (38.049–52.105) | 671.482 |
+| `read -r x y <<< "$v"` | 39.580 | 47.346 | 39.073 (37.614–57.058) | 644.960 |
+
+Keeping two displaced keys alone still left `mixed-ifs-early-four`
+at 46.062 ms versus main's 32.246 in the CPU 6 launch test
+(1,200 splits, nine measured launches). A 32-byte tail cutoff with
+the ranked finder kept for long records also missed it at 43.743 ms.
+Checking the prefix after hits gave 22.811 versus 26.413 on main
+and 39.012 on the draft in the repeat. Using `str::find(char)` for
+all charged Unicode probes up to 512 bytes instead slowed
+`mixed-ifs-miss-four` to 79.320 versus 14.259 on main (CPU 10,
+five already-started trials). Retain the suffix filter on misses.
+GNU draft and revised file / .text bytes were 4,069,464 / 3,477,809
+and 4,070,192 / 3,478,513.
+
+共有ホスト上で起動後と起動込みを交互に測定した。表の単位はミリ秒。
+末尾の1文字で表を作らず、`set` と `read` の2形式とも変更前に近い時間に
+戻った。退避を2件に増やすだけでは4文字の衝突で遅く、直前が一致なら
+先頭8文字を先に調べる方式を採用した。512 B 以下を一律に `find` で探すと、
+末尾バイトだけ共通する不一致で遅くなる。小差は測定のばらつきに注意。
+
 <a id="pr150-pipe-control"></a>
 ## 2026-12-30 · Multiline command substitution control / 複数行のコマンド置換の対照試験
 
