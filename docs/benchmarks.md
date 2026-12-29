@@ -1,5 +1,61 @@
 # Startup and execution / 起動と実行性能
 
+<a id="ifs-suffix-1230"></a>
+## 2026-12-30 · Displaced UTF-8 separators / 衝突で追い出した区切り文字の再検索
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8, rustc 1.96.0,
+`cargo build --locked --release`, Bash 5.3.20. Interleaved medians in ms.
+The earlier `102a081` build (`short2`, 4,064,704 file / 3,473,457 .text B)
+has the same separator implementation as `cbdf1e1`. The reviewed candidate
+`674a7980` also includes the intervening substitution work, 4,069,488 /
+3,477,937 B. Cases split unquoted words, check the result and exclude
+filename expansion. The long collision cases use 64 iterations, the emoji
+prefix case 280 and the small sets 2,500.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case mixed-ifs-evict-small-22 --case mixed-ifs-evict-small-44 --case mixed-ifs-evict-small-88 \
+  --case mixed-ifs-evict-small-176 --case mixed-ifs-middle-three --case mixed-ifs-middle-four \
+  --case mixed-ifs-evict-late --case mixed-ifs-emoji-many --case mixed-ifs-evict-4096 \
+  --case mixed-ifs-last-byte --case mixed-ifs-unicode-keys-4096 --case mixed-ifs-long \
+  --case mixed-ifs-evict-early
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mixed-ifs-evict-small-22` | 8.961 / 7.878 (9.318) / 40.808 | 10.355 / 9.231 / 41.306 |
+| `mixed-ifs-evict-small-44` | 7.877 / 6.131 (6.389) / 39.799 | 9.278 / 7.155 / 40.311 |
+| `mixed-ifs-evict-small-88` | 7.401 / 5.305 (5.702) / 40.893 | 8.517 / 6.562 / 41.892 |
+| `mixed-ifs-evict-small-176` | 7.037 / 6.507 (9.094) / 45.327 | 8.082 / 7.381 / 44.732 |
+| `mixed-ifs-middle-three` | 66.358 / 1.863 (2.008) / 3.327 | 67.256 / 2.938 / 4.833 |
+| `mixed-ifs-middle-four` | 38.117 / 2.127 (2.346) / 3.902 | 40.555 / 3.135 / 5.309 |
+| `mixed-ifs-evict-late` | 38.906 / 1.573 (1.639) / 62.974 | 39.647 / 2.446 / 64.465 |
+| `mixed-ifs-emoji-many` | 5.064 / 3.548 (3.696) / 13.928 | 5.831 / 4.242 / 15.276 |
+| `mixed-ifs-evict-4096` | 37.424 / 1.518 (1.718) / 3.084 | 38.043 / 2.415 / 4.286 |
+| `mixed-ifs-last-byte` | 1.255 / 1.009 (1.023) / 12.376 | 1.964 / 1.664 / 13.440 |
+| `mixed-ifs-unicode-keys-4096` | 0.587 / 0.591 (0.623) / 12.034 | 1.216 / 1.169 / 13.076 |
+| `mixed-ifs-long` | 0.695 / 0.667 (0.688) / 5.193 | 1.346 / 1.248 / 6.075 |
+| `mixed-ifs-evict-early` | 1.076 / 1.013 (1.221) / 498.314 | 1.910 / 1.914 / 498.986 |
+
+A default substring finder improved `mixed-ifs-evict-4096` from 42.06 to
+1.79 ms but slowed `mixed-ifs-emoji-4096` from 6.94 to 20.64 ms.
+Checking for the last byte alone missed the problem when `あ` was also
+present (7.80 to 26.33 ms). Searching again on a hit made late matches
+expensive. Ranking both suffix bytes helped the three- and four-byte
+controls. For `月` repeated 4,096 times and `眈蜈霈` repeated 14 times
+followed by `xx`, even both suffix bytes match. This remains a hard
+case at 10.21 ms for `b19a7660` versus 43.84 before and Bash 6.10.
+The first ranked implementation also regressed on small sets. A final-byte
+miss check up to 512 B brought 22 copies of `東` from 12.45 to 8.11 ms
+in review (original 9.65 ms). Independent checks matched 2,695 boundary
+records including 512 and 513 B, both forms of `read` and partial reads.
+
+起動後と起動込みの中央値はミリ秒。従来の区切り検索を持つ版と比較し、
+サイズ差には置換処理の変更も含む。既定のバイト選択では絵文字が遅く、
+ヒット時に再検索すると末尾にある区切りで時間が増えた。末尾側の2バイトを
+優先し、512 B 以下では末尾バイトがないときの準備も省いた。末尾2バイト
+まで同じ文字列は改善後も Bash より遅い例がある。
+
 <a id="empty-replace-1230"></a>
 ## 2026-12-30 · Skip matcher setup on empty lists / 空の一覧で照合の準備を省く
 

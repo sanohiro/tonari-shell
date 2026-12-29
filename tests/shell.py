@@ -10085,6 +10085,17 @@ read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """,
 read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
             self.compare(source, 0, (f"<{'x' * (size - 7)}><雪>" * 2).encode(), minimum=(5, 3))
 
+    def test_long_ifs_shared_bytes_preserve_late_delimiters(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        for left, sep, prefix in [("山岱峱" * 16, "山", "東" * 100),
+                                  ("A😁B😂" * 16, "😂", "あ" + "😀" * 100)]:
+            text = left + "tail"
+            source = (f"set -f; IFS='{prefix}{sep}'; v='{text}'; " +
+                      r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
+            fields = "".join(f"<{field}>" for field in text.split(sep))
+            self.compare(source, 0, (fields * 2).encode(), minimum=(5, 3))
+
     def test_long_ifs_repeated_collisions_and_record_changes(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         # These four distinct characters have the same low six bits.

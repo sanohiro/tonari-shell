@@ -1,5 +1,21 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · UTF-8 separator positions / UTF-8 区切り文字の位置
+
+`long_separators` charges the bytes searched on a cache eviction. It
+therefore needs a position, even for a late hit. Rust's `find(char)` can
+verify many candidates when different characters end in the same byte.
+Use [memchr's ranking hook](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/mod.rs#L677-L691)
+to favor the suffix in its [byte pair filter](https://github.com/BurntSushi/memchr/blob/2.8.3/src/arch/all/packedpair/mod.rs#L163-L202).
+The full encoded scalar still determines the match. Test a shared prefix,
+a shared final byte, late delimiters and small sets with `tests/shell.py`
+`-k long_ifs` and the [scaling cases](benchmarks.md#ifs-suffix-1230).
+
+長い `IFS` でキャッシュの項目が入れ替わるときは、走査量を数えるため
+一致位置が要る。東と山のように最終バイトが共通の文字や、先頭が共通の
+絵文字では候補が増える。memchr に末尾側のバイトを優先させ、最終判定には
+文字全体を使う。小さい集合で準備のほうが高くつく場合も回帰試験に含めた。
+
 ## 2026-12-30 · Empty replacement subjects / 空の位置引数・配列の置換
 
 The [memchr prefilter](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/searcher.rs#L877-L939)

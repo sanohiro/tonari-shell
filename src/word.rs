@@ -1915,7 +1915,7 @@ fn long_separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> 
             let at = if c.is_ascii() {
                 memchr::memchr(c as u8, ifs.as_bytes())
             } else {
-                ifs.find(c)
+                separator_position(ifs.as_bytes(), c)
             };
             scanned = at.map_or(ifs.len(), |i| i + c.len_utf8());
             at.is_some()
@@ -1931,6 +1931,33 @@ fn long_separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &str) -> 
             break;
         }
     }
+}
+
+// UTF-8 scalars in the same range often share a prefix. Favor the
+// last two bytes for filtering. The finder verifies the whole scalar.
+fn separator_position(ifs: &[u8], c: char) -> Option<usize> {
+    struct Suffix(u8, u8);
+    impl memchr::arch::all::packedpair::HeuristicFrequencyRank for Suffix {
+        fn rank(&self, byte: u8) -> u8 {
+            if byte == self.0 {
+                0
+            } else if byte == self.1 {
+                1
+            } else {
+                2
+            }
+        }
+    }
+    let mut bytes = [0; 4];
+    let needle = c.encode_utf8(&mut bytes).as_bytes();
+    let rank = Suffix(needle[needle.len() - 1], needle[needle.len() - 2]);
+    // For a small set a cheap miss can cost less than building the finder.
+    if ifs.len() <= 512 {
+        memchr::memchr(rank.0, ifs)?;
+    }
+    memchr::memmem::FinderBuilder::new()
+        .build_forward_with_ranker(rank, needle)
+        .find(ifs)
 }
 
 fn delimiter_bits(ifs: &str) -> Vec<u64> {

@@ -535,6 +535,25 @@ echo "$i"
         f"set -f; IFS='{'東' * n}'; v=山", 1600) for n in (1024, 2048, 4096)},
     "mixed-ifs-tiny-shared-many": eval_loop('set -- $v', 'echo "$#:$1"', "1:山岱峱崱嵱嶱己帱幱庱",
         "set -f; IFS='" + "東" * 4096 + "'; v=山岱峱崱嵱嶱己帱幱庱", 200),
+    **{f"mixed-ifs-evict-{n}": eval_loop('set -- $v', 'echo "$#:${#1}"', "1:44",
+        f"set -f; IFS='{'東' * n}'; v='{'山岱峱' * 14}xx'", 64)
+       for n in (1024, 2048, 4096)},
+    **{f"mixed-ifs-evict-small-{n}": eval_loop('set -- $v', 'echo "$#:${#1}"', "1:240",
+        f"set -f; IFS='{'東' * n}'; v='{'月眈蜈霈' * 60}'", 2500)
+       for n in (22, 44, 88, 176)},
+    "mixed-ifs-evict-early": eval_loop('set -- $v', 'echo "$#"', "108",
+        "set -f; IFS='山岱峱" + "東" * 4096 + "'; v='" + "山岱峱" * 36 + "'", 200),
+    **{f"mixed-ifs-emoji-{n}": eval_loop('set -- $v', 'echo "$#:$1"', "1:" + "A😁B😂" * 16,
+        f"set -f; IFS='{'😀' * n}'; v='{'A😁B😂' * 16}'", 280) for n in (1024, 2048, 4096)},
+    **{f"mixed-ifs-emoji-{label}": eval_loop('set -- $v', 'echo "$#:$1"', "1:" + "A😁B😂" * 16,
+        f"set -f; IFS='{chars}'; v='{'A😁B😂' * 16}'", 280)
+       for label, chars in [("front", "あ" + "😀" * 4096), ("end", "😀" * 4096 + "あ"),
+                            ("many", "あ" * 5 + "😀" * 4096)]},
+    **{f"mixed-ifs-middle-{label}": eval_loop('set -- $v', 'echo "$#:$1"', "1:" + seq * 14 + "xx",
+        f"set -f; IFS='{sep * 4096}'; v='{seq * 14}xx'", 64)
+       for label, sep, seq in [("three", "山", "岱峱崱"), ("four", "😀", "🌀🍀🎀")]},
+    "mixed-ifs-evict-late": eval_loop('set -- $v', 'echo "$#:${43}"', "43:xx",
+        "set -f; IFS='" + "東" * 4096 + "山岱峱'; v='" + "山岱峱" * 14 + "xx'", 64),
     "mixed-ifs-short": eval_loop('set -- $v', 'echo "$# ${#1}"', "12 0",
         "IFS='月" + "雪" * 4096 + "'; v='" + "月" * 12 + "'", 1600),
     "mixed-ifs-early": eval_loop('set -- $v', 'echo "$# ${#1}"', "22 0",
