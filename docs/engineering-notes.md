@@ -1,5 +1,55 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Long lines and function boundaries / 長い行と関数の終端
+
+[esbuild's line tracker](https://github.com/evanw/esbuild/blob/master/internal/logger/logger.go#L1163-L1190)
+reuses a known line range. Tonari passes the entire remaining suffix
+to `lex_words` at each command substitution. In `with_source_lines`
+check existing coverage before trimming or searching that suffix.
+Remember an already scanned single line for the duration of lexing.
+A separate scoped range leaves `FIRST_LINE` and alias mappings untouched.
+
+For `f() { x=$(echo first)` the opening brace already identifies the
+outer delimiter. `compound_boundary` previously tried closing parentheses
+in subsequent assignments, reparsing successively longer prefixes.
+Use the same function-header check as `file_compound`. Only the parser
+can accept a candidate. [Measurements](benchmarks.md#parse-subst-lines)
+
+置換のたびに未読部分の末尾まで改行を探していた。既存の改行索引か、
+現在の字句解析で1行と確認済みの範囲に入れば再走査を省く。
+関数の先頭行にコマンド置換もある場合は、内側の `)` ごとに先頭から
+解析し直すのを避け、関数の `}` を先に探す。終端はパーサーが検証する。
+
+Review found a regression on x86-64 WSL2 in
+`/tmp/tonari-loops.GNvekRr9/line2-gnu` (`5.2.0(1)-tonari`,
+experimental build from `22a4fb7`). With the following file on stdin,
+the new probe printed `<//>` without a warning. Bash 5.3.20 and
+the baseline printed `<A/)/}>` and one here-document warning.
+
+```bash
+f() { : $(:)
+: $(: <<A
+A)
+}
+read a; read b; read c
+A
+)
+}
+echo "<$a/$b/$c>"
+```
+
+Confirmed cause and fix. The speculative parser lost `SHARED_INPUT`
+and treated `A)` as data until the later `A`. Scope it across both
+lookahead paths and restore it before execution. Run
+`test_function_lookahead_keeps_compact_heredoc_input` with and without
+9,000 bytes of padding. Named files and `-c` still prefer the later
+exact delimiter as [documented](compatibility.md).
+
+試作では通常ファイルを標準入力にすると、先読み中に共有入力の設定が外れ、
+後続の `read` に渡す3行を消費した。2種類の先読み中にもこの設定を保ち、
+実行前に戻して修正した。ファイル名指定と `-c` は従来どおり後の完全な
+終端を優先する。
+
 ## 2026-12-30 · Prefill a new pipe with builtin output / 組み込みの出力を空のパイプに先に書く
 
 [GNU Bash checks](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/redir.c#L462-L492)

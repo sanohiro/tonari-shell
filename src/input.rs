@@ -1434,6 +1434,9 @@ fn run(
             && (session.source_depth > 0 || !session.history_enabled)
             && matches!(result, Err(parser::Error::Incomplete(_)))
         {
+            // A speculative parse must close a compact here-document at
+            // the same point as the ordinary reader, before a following read.
+            let _shared = crate::ScopedCell::enter(&parser::SHARED_INPUT, from_stdin);
             // Refill a short window only when the regular file still has data.
             // This avoids reparsing the entire old window one line at a time.
             if retry

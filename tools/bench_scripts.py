@@ -1235,6 +1235,9 @@ CASES.update({
            ("dense", "a${v}" * 128, 128, 256),
        ]},
     "core-parse-functions": (function_source() + '; echo "$v"', "199"),
+    **{f"parse-subst-{label}-{n}": (
+        "f() { { " + "".join(f"x=$(echo {i:05d}){sep}" for i in range(n)) + " } | cat; }; echo ok\n", "ok")
+       for label, sep in (("line", ";"), ("split", "\n")) for n in (4000, 8000, 16000)},
     "syntax-control": ("echo ok", "ok"),
     "core-copy-arithmetic": eval_loop('x=$((i+1))', 'echo "$x"', "20000", "x=0", 20000),
     "core-trim": eval_loop('x=${p##*/}', 'echo "$x"', "name", "p=dir/path/name", 20000),

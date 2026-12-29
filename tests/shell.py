@@ -304,6 +304,25 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                     p = subprocess.run([TONARI], env=self.env, capture_output=True, timeout=5, **mode)
                     self.assertEqual((p.returncode, p.stdout), (0, b"echo BAD:a\n"), p.stderr)
 
+    def test_function_lookahead_keeps_compact_heredoc_input(self):
+        source = ('f() { : $(:)\n: $(: <<A\nA)\n}\n'
+                  'read a; read b; read c\nA\n)\n}\necho "<$a/$b/$c>"\n')
+        path = self.cwd / "input.sh"
+        for size in (0, 9000):
+            script = source if not size else source.replace(": $(: <<A", "#" + "x" * size + "\n: $(: <<A")
+            path.write_text(script)
+            for shell in self.shells_for(5):
+                for pipe in (True, False):
+                    with path.open("rb") as f:
+                        mode = {"input": script.encode()} if pipe else {"stdin": f}
+                        p = subprocess.run([shell], env=self.env, capture_output=True, timeout=5, **mode)
+                        self.assertEqual((p.returncode, p.stdout), (0, b"<A/)/}>\n"), p.stderr)
+                        self.assertEqual(p.stderr.count(b"here-document"), 1, p.stderr)
+            for args in (["-c", script], [path]):
+                p = subprocess.run([TONARI, *args], cwd=self.cwd, env=self.env, input=b"",
+                                   capture_output=True, timeout=5)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<//>\n", b""))
+
     def test_history_in_fragment_uses_lexer_context(self):
         for sh in self.shells_for(5):
             for opening, closing in (("if :; then\nfor i in 1; do", "done\nfi"),
@@ -8926,6 +8945,14 @@ cat メモ- 3- six
             "shopt -s expand_aliases\nif true; then\n  if true; then alias greet='echo ok'; fi\nfi\n"
             'greet\nf(){\n echo "$LINENO"\n}\nf\n')
         self.compare(":", 0, b"ok\n7\n")
+
+    def test_substitutions_on_one_long_function_line(self):
+        body = 'x=$(echo "$LINENO");' * 280
+        (self.cwd / "lines").write_text(
+            f'f() {{ {body} echo "$x"; }}\nf\n'
+            'g() { x=$(echo "$LINENO")\n'
+            'echo "$x" "$(echo "$LINENO")"\n}\ng\n')
+        self.compare(". ./lines", 0, b"1\n3 4\n")
 
     def test_repeated_substitution_keeps_its_invocation_and_source_line(self):
         body = ('f() {\n#' + 'x' * 4500 + '\n'

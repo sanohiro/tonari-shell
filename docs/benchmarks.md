@@ -1,5 +1,63 @@
 # Startup and execution / 起動と実行性能
 
+<a id="parse-subst-lines"></a>
+## 2026-12-30 · Substitution positions and function lookahead / 置換の位置と関数の先読み
+
+Native WSL2 Linux x86-64, Ryzen 9 5950X, rustc 1.96.0 GNU
+`cargo build --release --locked`, Bash 5.3.20. The driver defines a
+function with distinct five-digit arguments to `echo` in command
+substitutions. The body is parsed but never called. Separators are
+semicolons (`line`) or newlines (`split`), one byte either way.
+The script prints `ok`. With `--timing syntax` it must exit 0 silently.
+
+1. Cache the known range. On CPU 16, seven interleaved runs,
+   `parse-subst-line-16000` fell from 114.969 to 18.847 ms after
+   startup (Bash 22.305), and from 113.430 to 19.376 with `-n`
+   (17.627). Split lines still took 91.886 ms after startup.
+2. Probe the function brace first. On CPU 18, nine runs, the split
+   case at 4k / 8k / 16k fell from 15.843 / 30.659 / 80.704 to
+   4.735 / 9.011 / 18.125 ms (Bash 5.479 / 10.807 / 20.766).
+   Review required restoring shared stdin during the probe.
+3. A further trial reused the reader's starting line and skipped the
+   second binary search for a substitution without a newline. On CPU
+   22, eleven runs, 16k split took 20.055 → 19.740 ms (Bash 22.979),
+   while 4k took 5.371 → 5.916 (7.025) and 8k 10.829 → 11.241
+   (13.282). The GNU file grew by 936 bytes. Reject the mixed result.
+
+GNU file / .text bytes were 4,070,192 / 3,478,513 (`22a4fb7`),
+4,070,832 / 3,479,089 (range), 4,070,832 / 3,479,025 (brace),
+4,071,768 / 3,479,985 (rejected) and 4,071,152 / 3,479,345 (shared stdin fixed).
+The last version versus `22a4fb7` follows. Medians in ms with varying
+host load. The parser still misses 2/3 of Bash time for these functions.
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `parse-subst-line-4000` | 12.269 / 5.613 (6.020) / 6.539 | 13.258 / 7.100 / 8.072 |
+| `parse-subst-line-8000` | 35.983 / 10.624 (11.357) / 12.757 | 37.874 / 12.907 / 14.290 |
+| `parse-subst-line-16000` | 125.788 / 22.237 (30.045) / 26.422 | 125.082 / 22.964 / 25.169 |
+| `parse-subst-split-4000` | 18.126 / 5.503 (6.184) / 5.991 | 20.703 / 7.017 / 7.665 |
+| `parse-subst-split-8000` | 44.841 / 11.949 (14.975) / 14.243 | 38.121 / 11.313 / 12.925 |
+| `parse-subst-split-16000` | 134.004 / 24.651 (34.218) / 31.923 | 124.766 / 26.575 / 27.532 |
+| `core-parse-functions` | 1.046 / 1.035 (1.232) / 1.155 | 1.751 / 1.626 / 1.949 |
+| `syntax-control` | 0.429 / 0.478 (0.577) / 0.496 | 2.011 / 1.817 / 2.641 |
+
+```sh
+taskset -c 16 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case parse-subst-line-4000 --case parse-subst-line-8000 --case parse-subst-line-16000 \
+  --case parse-subst-split-4000 --case parse-subst-split-8000 --case parse-subst-split-16000 \
+  --case core-parse-functions --case syntax-control
+```
+```sh
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k buffered -k source_line -k lineno \
+  -k substitution -k physical_lines -k lookahead -k heredoc -k shared_stdin
+```
+
+1行の関数は改行の探索範囲を再利用し、改行を挟む関数は外側の閉じ括弧を
+先に探すことで短縮した。引数の異なるコマンド置換を使い、関数の定義だけを
+測った。開始行の検索を減らす追加案は入力の大きさによって遅くなり、
+サイズも増えたため見送った。標準入力の修正後も両方の短縮は再現したが、
+Bash 比 2/3 の目標には届かなかった。
+
 <a id="pipeline-prefill-1230"></a>
 ## 2026-12-30 · Builtin producer before consumer startup / 読み手を起動する前の組み込み出力
 
