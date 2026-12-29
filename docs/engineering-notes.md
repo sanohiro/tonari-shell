@@ -1,5 +1,31 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Distant positional slices / 位置引数の末尾付近の切り出し
+
+[Ruby rb_str_subpos](https://github.com/ruby/ruby/blob/v3_4_0/string.c#L2885-L2923)
+can walk backwards for a short distance. Tonari's `stored_slice` already
+chooses the nearer end for a known length. Pass positional operands through
+that path in both prepared assignments and word expansion. A first distant
+request records the physical slot. A second request may count it. A slice
+must never discard a completed count for another argument. Otherwise two
+short suffixes with a large length bound can force two full scans per visit.
+Check `tests/shell.py -k positional_slice` with Bash 5.3.20 and the
+[alternating operands](benchmarks.md#arg-far-1230).
+
+位置引数でも、文字数が分かるときは近い端から切り出す。初回は場所だけ
+記録し、同じ引数への再要求で初めて数える。他の引数ですでに調べた文字数は
+切り出しのために追い出さない。これで長い引数を交互に使うときの全走査を
+防げる。通常の展開とループ用代入の両方で、`shift` 後の参照位置も確認した。
+
+Separate observation on Linux x86-64, cause unconfirmed. With
+`set -- abc` followed by `echo "${#18446744073709551615}/${18446744073709551615:0:1}/${1:0:1}"`,
+GNU Bash 5.3.20 prints `0/a/a`. Both
+`/tmp/tonari-perf2.DSnkv8DT/base` (`6a1bd74`) and `deep3` (`ef1a5011`)
+print `0//a` reproducibly. No change to index semantics here.
+
+別件。上記の極端な引数番号では GNU Bash の `0/a/a` に対し、変更前後の
+Tonari で `0//a` を再現した。原因未確認。今回の変更対象外とした。
+
 ## 2026-12-30 · Arguments passed to source / source に渡す引数
 
 GNU Bash 5.3.20 `builtins/source.def` and `remember_args` in

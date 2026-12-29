@@ -692,8 +692,11 @@ impl Modification {
                     .or_else(|| env.session.positional_value(name))
                 {
                     let part = stored_slice(text, start, len, || {
-                        if env.shadows(name) || name.starts_with(|c: char| c.is_ascii_digit()) {
+                        if env.shadows(name) {
                             return None;
+                        }
+                        if name.starts_with(|c: char| c.is_ascii_digit()) {
+                            return env.session.positional_slice_count(name);
                         }
                         env.session
                             .stored_char_count(name, !env.has_pending_assignments())

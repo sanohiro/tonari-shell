@@ -2121,7 +2121,10 @@ fn resolve_simple_rhs<'s>(
                 {
                     return None;
                 }
-                return crate::word::substring(src, off, len).ok();
+                return crate::word::stored_slice(src, off, len, || {
+                    session.positional_slice_count(&modify.name)
+                })
+                .ok();
             }
             None
         }

@@ -1,5 +1,71 @@
 # Startup and execution / 起動と実行性能
 
+<a id="arg-far-1230"></a>
+## 2026-12-30 · Distant positional slices / 位置引数の末尾付近の切り出し
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8, GNU Bash 5.3.20.
+`cargo build --release --locked` with rustc 1.96.0. File / .text bytes
+`13f721d` 4,062,976 / 3,471,857 to tree `ef1a5011` 4,064,448 / 3,473,137.
+Read four characters 512 times starting eight characters before the end,
+or at the midpoint. The cold case replaces the argument on each of 300
+visits. The last three cases run 256 pairs of expansions. Interleaved ms.
+
+```sh
+taskset -c 12 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case scalar-slice-far-mixed-4096 --case scalar-slice-far-mixed-8192 --case scalar-slice-far-mixed-16384 \
+  --case scalar-slice-far-ascii-16384 --case scalar-slice-far-middle-16384 --case scalar-slice-far-cold \
+  --case scalar-slice-variable-short --case scalar-slice-arg-short --case scalar-slice-arg-utf8 \
+  --case scalar-slice-element-short --case scalar-slice-fallback-end --case scalar-slice-array-write \
+  --case scalar-slice-far-tails --case scalar-slice-far-count --case scalar-slice-far-joined
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `scalar-slice-far-mixed-4096` | 0.912 / 0.582 (0.777) / 69.748 | 2.867 / 1.811 / 82.650 |
+| `scalar-slice-far-mixed-8192` | 1.163 / 0.666 (0.861) / 162.741 | 2.052 / 1.370 / 145.426 |
+| `scalar-slice-far-mixed-16384` | 1.698 / 0.615 (0.716) / 279.429 | 2.627 / 1.562 / 262.446 |
+| `scalar-slice-far-ascii-16384` | 0.823 / 0.638 (0.780) / 55.658 | 1.654 / 1.353 / 50.722 |
+| `scalar-slice-far-middle-16384` | 1.206 / 1.189 (1.598) / 220.133 | 2.318 / 2.309 / 226.586 |
+| `scalar-slice-far-cold` | 1.806 / 1.736 (2.005) / 419.877 | 3.136 / 2.913 / 433.705 |
+| `scalar-slice-variable-short` | 6.257 / 6.399 (6.607) / 61.369 | 7.060 / 7.080 / 61.228 |
+| `scalar-slice-arg-short` | 5.745 / 5.806 (6.010) / 59.520 | 6.728 / 6.859 / 60.448 |
+| `scalar-slice-arg-utf8` | 2.148 / 2.102 (2.549) / 58.947 | 2.954 / 2.817 / 60.547 |
+| `scalar-slice-element-short` | 6.712 / 6.967 (7.598) / 70.830 | 7.613 / 7.781 / 71.208 |
+| `scalar-slice-fallback-end` | 1.922 / 1.592 (7.804) / 154.721 | 2.810 / 2.042 / 154.902 |
+| `scalar-slice-array-write` | 5.732 / 6.162 (13.527) / 138.691 | 6.325 / 7.790 / 144.676 |
+| `scalar-slice-far-tails` | 5.588 / 5.404 (7.109) / 344.809 | 6.375 / 7.106 / 333.190 |
+| `scalar-slice-far-count` | 4.012 / 5.880 (7.182) / 193.997 | 7.741 / 7.097 / 189.619 |
+| `scalar-slice-far-joined` | 3.362 / 5.085 (17.755) / 399.243 | 8.353 / 6.049 / 422.264 |
+
+Build load raised the spread in the last rows. Swap the two Tonari
+executables for a second comparison. Values below remain in old / new order.
+
+```sh
+taskset -c 20 python3 tools/bench_scripts.py "$old" --previous "$new" --bash "$bash53" \
+  --runs 9 --timing started --case scalar-slice-far-count --case scalar-slice-far-joined --case scalar-slice-far-tails \
+  --case scalar-slice-array-write --case scalar-slice-far-mixed-16384
+```
+
+| Case | Running, old / new (p95) / Bash |
+|---|---:|
+| `scalar-slice-far-count` | 0.951 / 1.002 (1.597) / 89.735 |
+| `scalar-slice-far-joined` | 1.646 / 1.029 (1.881) / 225.973 |
+| `scalar-slice-far-tails` | 0.717 / 0.763 (1.111) / 141.204 |
+| `scalar-slice-array-write` | 0.862 / 0.952 (1.109) / 53.684 |
+| `scalar-slice-far-mixed-16384` | 1.822 / 0.746 (1.099) / 317.146 |
+
+Independent review rejected immediate counting. With two 32,768-character
+arguments (`a雪é🌊` and `b川ñ🐼` repeated), 1,600 pairs of
+`x=${1:k:m}` and `y=${2:k:m}` with `k=-4` and `m=100000` went from
+1.13 to 12.36 ms. After delaying the count, seven interleaved runs gave
+0.93 → 0.93 ms. A midpoint slice followed by `${#2}` took 4.24 → 3.80 ms.
+Repeating the distant slice on one argument took 14.40 → 1.03 ms.
+
+末尾の 8 文字手前または中央から 4 文字ずつ 512 回切り出した。変更のたび
+引数を設定し直す場合と交互に使う場合も比較した。ビルド負荷の変動が
+大きかったので順序を逆にして再測定した。初回から数える案は交互の参照で
+遅くなるため棄却。繰り返しが分かるまで待つ案ではこの遅延が解消した。
+
 <a id="source-argv-1230"></a>
 ## 2026-12-30 · Source arguments / source の引数
 

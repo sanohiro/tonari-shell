@@ -23,7 +23,7 @@ pub(crate) struct Arguments {
     // Size when installed or compacted. Consuming a single leading operand
     // must stay O(1), even when the original count is near a power of two.
     original: usize,
-    // Last physical index and character count plus one. Pinned traversals
+    // Physical index and character count, each plus one. Pinned traversals
     // can refer to different offsets in the same immutable argument list.
     char_count: Cell<(u32, u32)>,
 }
@@ -63,18 +63,28 @@ impl Positional {
         self.as_slice().len()
     }
 
-    pub(crate) fn char_count(&self, index: usize) -> Option<usize> {
+    pub(crate) fn char_count(&self, index: usize, for_slice: bool) -> Option<usize> {
         let (args, index) = match self {
             Self::Owned(args) => (args, index),
             Self::Shared(args, offset) => (args.as_ref(), offset.checked_add(index)?),
         };
+        let key = index.checked_add(1)?;
         let (cached, count) = args.char_count.get();
-        if count != 0 && cached as usize == index {
-            return Some((count - 1) as usize);
+        if cached as usize == key {
+            if count != 0 {
+                return Some((count - 1) as usize);
+            }
+        } else if for_slice {
+            // A slice can proceed without a count. Wait for a second request
+            // and never evict a computed length for a speculative scan.
+            if count == 0 {
+                args.char_count.set((u32::try_from(key).ok()?, 0));
+            }
+            return None;
         }
         let value = args.values.as_slice().get(index)?;
         let n = crate::word::character_count(value);
-        if let (Ok(key), Ok(count)) = (u32::try_from(index), u32::try_from(n + 1)) {
+        if let (Ok(key), Ok(count)) = (u32::try_from(key), u32::try_from(n + 1)) {
             args.char_count.set((key, count));
         }
         Some(n)

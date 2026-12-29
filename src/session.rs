@@ -3169,9 +3169,14 @@ impl Session {
         self.positional.as_slice().get(index).map(String::as_str)
     }
 
+    pub(crate) fn positional_slice_count(&self, name: &str) -> Option<usize> {
+        self.positional
+            .char_count(Self::positional_index(name)?, true)
+    }
+
     pub(crate) fn stored_char_count(&self, name: &str, follow_refs: bool) -> Option<usize> {
         if let Some(index) = Self::positional_index(name) {
-            return self.positional.char_count(index);
+            return self.positional.char_count(index, false);
         }
         let name = if follow_refs && self.is_nameref(name) {
             self.scalar_reference_target(name)?

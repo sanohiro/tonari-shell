@@ -343,6 +343,21 @@ echo "$i"
         "n=; set -- " + "🌊" * n, 512) for n in (4096, 8192, 16384)},
     "scalar-slice-count-change": eval_loop('set -- aaaa; n=${#1}; set -- 🌊; m=${#1}',
         'echo "$n $m"', "4 1", "n=; m=", 5000),
+    **{f"scalar-slice-far-{kind}-{n}": eval_loop('x=${1:k:4}', 'echo "$x"', text[k:k+4],
+        f"x=; k={k}; set -- {text}", 512)
+       for n in (4096, 8192, 16384)
+       for kind, text, k in [("ascii", "abcd" * (n // 4), n - 8),
+                             ("mixed", "a雪é🌊" * (n // 4), n - 8),
+                             ("middle", "a雪é🌊" * (n // 4), n // 2)]},
+    "scalar-slice-far-cold": eval_loop('set -- "$s"; x=${1:16376:4}', 'echo "$x"', "a雪é🌊",
+        "x=; s=" + "a雪é🌊" * 4096, 300),
+    **{f"scalar-slice-far-{label}": eval_loop(body, 'echo "$x/$y"', expected,
+        "x=; y=; set -- " + "a雪é🌊" * 2048 + " " + "b川ñ🐼" * 2048, 256)
+       for label, body, expected in [
+           ("tails", "x=${1: -4:100000}; y=${2: -4:100000}", "a雪é🌊/b川ñ🐼"),
+           ("count", "x=${1:4096:4}; y=${#2}", "a雪é🌊/8192"),
+           ("joined", 'x="[${1:8184:4}]"; y="${1:8188:4}"', "[a雪é🌊]/a雪é🌊")
+       ]},
     **{f"scalar-slice-{label}-{kind}": eval_loop(
         'x=${' + expr + '}', 'echo "$x"', str(len(text)) if expr.startswith("#") else text[2:5],
         f"s='{text}'; set -- \"$s\"; a=(\"$s\"); j=0; k=2; l=3; x=", count)

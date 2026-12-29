@@ -2580,6 +2580,17 @@ shift; echo "last ${#1}"
 """, 0, ("aaaa 4 4\n🌊 1 1\néé 2 2\n4 1\n4 1\nbefore 1\nfn 2\nshift 4\n"
          "source 4\nshift 2\nafter 1\nfailed 1\nlast 2\n").encode())
 
+    def test_positional_slice_uses_current_character_count(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare("""s=a雪é🌊; for ((i=0;i<9;++i)); do s+=$s; done
+set -- "$s" "x$s"
+x=; k=2044
+for arg; do
+    x=${1:k:4}; echo "${#1}/$x/${1:k:4}/${1: -2044:4}"
+    shift
+done
+""", 0, "2048/a雪é🌊/a雪é🌊/a雪é🌊\n2049/🌊a雪é/🌊a雪é/a雪é🌊\n".encode())
+
     def test_loop_positional_snapshot_survives_replacement_and_shift(self):
         self.compare(r"""set -- 'a b' '' z
 for p; do
