@@ -1,5 +1,32 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Arguments passed to source / source に渡す引数
+
+GNU Bash 5.3.20 `builtins/source.def` and `remember_args` in
+`builtins/common.c` save the caller's positional parameters for explicit
+operands. Tonari already owned the expanded strings. After the file opens,
+use [Rust Vec::split_off](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/vec/mod.rs)
+to move the string handles to the temporary argument list. Keep a copy
+of the last operand for `$_`. With at most one argument or a reusable
+literal loop template, use the original copy path. With no arguments
+the script still uses its caller's frame.
+
+引数を明示した `source` では呼び出し元の位置引数を退避する。展開済みの
+文字列を再度すべて複製していたので、ファイルが開けてから引数用の領域へ
+所有権を移す。末尾は `$_` のために残す。引数が 1 個以下の場合とループで
+使い回す固定のコマンドは従来どおり。引数なしなら呼び出し元の位置引数を使う。
+
+The first owning-iterator trial (`ea7cc62b`) cloned the last word even
+on an open failure. The revised tree `e250312c` passed 72 probes,
+including interrupted calls, redirects, `RETURN` traps and `source -p`.
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k source_arguments`
+and the [source comparisons](benchmarks.md#source-argv-1230).
+The four visits exercise setup on iteration three and reuse on four.
+
+初版では開けなかったときにも末尾をコピーしていた。修正後は割り込み、
+リダイレクト、`RETURN` トラップなど 72 件を独立に確認した。上記の試験は
+ループを 4 周し、3 周目に作るテンプレートが次の周でも使えることを確認する。
+
 ## 2026-12-30 · Counting positional arguments / 位置引数の文字数
 
 A variable remembered its UTF-8 character count while every `${#1}`

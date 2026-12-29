@@ -24,6 +24,15 @@ def eval_loop(body, check, expected, setup="", count=2000):
     return (f'{setup}\nfor ((i=0; i<{count}; i++)); do {body}; done\n{check}', expected)
 
 
+def source_arguments(n, cached=False):
+    values = [f"{i:04}-" + "q" * 60 for i in range(n)]
+    caller = ["outer", "caller"] if cached else values
+    args = " ".join(values) if cached else '"$@"'
+    return eval_loop(f"source ./source-args.sh {args}", 'echo "$got/$#/$1/$_"',
+                     f"{n}/{len(caller)}/{caller[0]}/{values[-1]}",
+                     "set -- " + " ".join(caller), 400)
+
+
 # The last command prints a result that the driver checks on every run.
 def late_case(count, mode):
     misses = [f"no{i}" for i in range(count)]
@@ -521,6 +530,10 @@ echo "$i"
     "review-pwd": ("for ((i=0;i<5000;i++)); do pwd || exit; done >/dev/null\n"
                    '[[ $(pwd) == "$PWD" ]] && echo ok', "ok"),
 
+    **{f"source-argv-{n}": source_arguments(n) for n in (3, 64, 128, 256)},
+    "source-argv-cached": source_arguments(128, cached=True),
+    "source-argv-absent": eval_loop('. ./absent "$arg"', 'echo "$?/${#_}"', "1/131072",
+        "exec 2>/dev/null; printf -v arg '%131072s' ''", 100),
     "source-functions-repeat": eval_loop(". ./source-definitions.sh", 'echo "$v"', "199", count=25),
     "source-literal-wrappers": ("".join(f"fn{k}() {{\n echo ok\n}}\n" for k in range(400))
                                 + "fn399", "ok"),
@@ -1172,6 +1185,8 @@ def main():
         (home / "rows").write_text("".join(f"record {i}\n" for i in range(2000)))
         if not args.case or "source-functions-repeat" in args.case:
             (home / "source-definitions.sh").write_text(function_source())
+        if not args.case or any(case.startswith("source-argv-") for case in args.case):
+            (home / "source-args.sh").write_text("got=$#\n")
         if not args.case or {"size-source-group", "size-source-footer"}.intersection(args.case):
             # Cross the whole-file parser threshold with identical executable bodies.
             body = "{\n" + "".join(

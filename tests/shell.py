@@ -6392,6 +6392,37 @@ printf '%(%B)T\n' 0""")
             self.assertEqual((result.returncode, result.stdout), (0, b"janvier\nJanuary\nJanuary\n"), shell)
             self.assertEqual(result.stderr.count(b"unavailable_locale"), 2, (shell, result))
 
+    def test_source_arguments_preserve_loop_templates_and_last_operand(self):
+        (self.cwd / "args").write_text('printf "<%s>" "$@"; shift; return 4\n')
+        self.compare("""set -- outer caller
+for i in 1 2 3 4; do
+    . ./args one '' 'two words'
+    echo "|$?|$_|$*"
+    source ./args "$@" "end $i"
+    echo "|$?|$_|$*"
+done
+. ./args
+echo "|$?|$_|$*"
+""", 0, b"""<one><><two words>|4|two words|outer caller
+<outer><caller><end 1>|4|end 1|outer caller
+<one><><two words>|4|two words|outer caller
+<outer><caller><end 2>|4|end 2|outer caller
+<one><><two words>|4|two words|outer caller
+<outer><caller><end 3>|4|end 3|outer caller
+<one><><two words>|4|two words|outer caller
+<outer><caller><end 4>|4|end 4|outer caller
+<outer><caller>|4|./args|caller
+""", minimum=5)
+
+    def test_source_arguments_follow_path_options_and_set_scope(self):
+        (self.cwd / "change").write_text('set -- changed "$1"\n')
+        self.compare("""set -- outer caller
+f(){ source -p . -- change "$@" end; echo "$_|$*"; }
+f from function
+. -p. change "$@" tail
+echo "$_|$*"
+""", 0, b"end|from function\ntail|changed outer\n", minimum=(5, 3))
+
     def test_source_captures_top_level_debug_arguments(self):
         for content, args, expected in ((":", "", b"2|end top"), (":", " X Y", b"2|end top"),
                                         ("", " X Y", b"1|changed")):

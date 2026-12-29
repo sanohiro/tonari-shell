@@ -199,7 +199,7 @@ fn sourced(
     session: &mut Session,
     script: Script,
     path: &Path,
-    args: &[String],
+    args: Vec<String>,
     status: u8,
 ) -> Flow {
     // Guard the interpreter stack if startup files source one another recursively.
@@ -208,16 +208,17 @@ fn sourced(
         return Flow::Unwind(1);
     }
     let _reader = crate::input::enter_string_reader();
-    let tracked_args = !args.is_empty() && session.shopt.extdebug;
-    if !args.is_empty() && (tracked_args || session.shopt.compat <= 44) {
+    let explicit = !args.is_empty();
+    let tracked_args = explicit && session.shopt.extdebug;
+    if explicit && (tracked_args || session.shopt.compat <= 44) {
         session
             .debug_base
             .get_or_init(|| session.positional.as_slice().to_vec());
     }
-    let old = (!args.is_empty()).then(|| {
+    let old = explicit.then(|| {
         std::mem::replace(
             &mut session.positional,
-            crate::session::Positional::owned(Vec::from(args).into_iter()),
+            crate::session::Positional::owned(args.into_iter()),
         )
     });
     let outer_set_args = std::mem::take(&mut session.source_set_args);
@@ -232,7 +233,7 @@ fn sourced(
             .push(crate::session::DebugArguments::Positional(
                 session.positional.snapshot(),
             ));
-    } else if args.is_empty() {
+    } else if !explicit {
         let path = path.to_string_lossy();
         let name = session
             .source_names
@@ -263,7 +264,7 @@ fn sourced(
     session.current_command = callsite;
     // The filename belongs to the input reader. Explicit debug arguments
     // belong to the source invocation and remain visible to its RETURN trap.
-    if args.is_empty() {
+    if !explicit {
         session.debug_args.pop();
     }
     let result = crate::traps::returning(session, result);
@@ -276,20 +277,22 @@ fn sourced(
     {
         session.positional = old;
     }
-    session.source_set_args = outer_set_args || args.is_empty() && session.source_set_args;
+    session.source_set_args = outer_set_args || !explicit && session.source_set_args;
     result
 }
 
-pub fn source_file(session: &mut Session, words: &[String], status: u8, fatal: bool) -> Flow {
+pub fn source_file(
+    session: &mut Session,
+    words: &mut Vec<String>,
+    reusable: bool,
+    status: u8,
+    fatal: bool,
+) -> Flow {
     let command = words[0].as_str();
     let failure = if fatal {
         Flow::Exit(1)
     } else {
         Flow::Continue(1)
-    };
-    let finish = |flow| match flow {
-        Flow::Return(n) => Flow::Continue(n),
-        other => other,
     };
     let mut args = &words[1..];
     let mut search = None;
@@ -320,6 +323,24 @@ pub fn source_file(session: &mut Session, words: &[String], status: u8, fatal: b
             Flow::Continue(2)
         };
     };
+    let index = words.len() - args.len();
+    let run = |session: &mut Session, words: &mut Vec<String>, file, path: Option<&Path>| {
+        // Reusable loop commands need their original words. Otherwise move
+        // the operands only after opening the script, leaving the last one
+        // for $_. With one operand the two owners still need separate copies.
+        let params = if reusable || words.len() <= index + 2 {
+            Vec::from(&words[index + 1..])
+        } else {
+            let params = words.split_off(index + 1);
+            words.push(params.last().unwrap().clone());
+            params
+        };
+        let path = path.unwrap_or_else(|| Path::new(&words[index]));
+        match sourced(session, file, path, params, status) {
+            Flow::Return(n) => Flow::Continue(n),
+            other => other,
+        }
+    };
     let direct = name.contains('/');
     let inherited = (search.is_none() && !direct && session.shopt.sourcepath)
         .then(|| session.scalar_setting("PATH"))
@@ -330,7 +351,7 @@ pub fn source_file(session: &mut Session, words: &[String], status: u8, fatal: b
             Path::new(name),
         ) {
             Ok(Some((path, file))) => {
-                return finish(sourced(session, file, &path, &args[1..], status));
+                return run(session, words, file, Some(&path));
             }
             Ok(None) => {}
             Err((path, e)) => {
@@ -349,7 +370,7 @@ pub fn source_file(session: &mut Session, words: &[String], status: u8, fatal: b
         return failure;
     }
     match open_script(Path::new(name)) {
-        Ok(file) => finish(sourced(session, file, Path::new(name), &args[1..], status)),
+        Ok(file) => run(session, words, file, None),
         Err(e) => {
             diagnostic!("{command}: {name}: {}", crate::builtins::os_message(&e));
             failure
@@ -370,7 +391,7 @@ pub(crate) fn debugger(session: &mut Session) -> Flow {
                 .debug_base
                 .get_or_init(|| session.positional.as_slice().to_vec());
             let errexit = std::mem::replace(&mut session.errexit, false);
-            let result = sourced(session, script, path, &[], 0);
+            let result = sourced(session, script, path, Vec::new(), 0);
             session.errexit = errexit;
             match result {
                 Flow::Return(n) => Flow::Continue(n),
@@ -410,7 +431,7 @@ fn optional(session: &mut Session, path: &Path, status: u8) -> Option<Flow> {
         Ok(file) if file.metadata.is_file() && file.metadata.len() == 0 => {
             Some(Flow::Continue(status))
         }
-        Ok(file) => Some(match sourced(session, file, path, &[], status) {
+        Ok(file) => Some(match sourced(session, file, path, Vec::new(), status) {
             Flow::Return(_) => Flow::Continue(session.traps.before_return),
             other => other,
         }),

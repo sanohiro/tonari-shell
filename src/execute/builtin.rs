@@ -590,11 +590,13 @@ pub(super) fn eval_builtin(
             session.discard_status = Some(reader_status(session, in_stage_child));
             session.tested_eval |= session.tested_depth > 0;
             let flow = if matches!(builtin, Builtin::Source) {
+                let fatal = !session.interactive && posix_special(cmd, session);
                 crate::source_file(
                     session,
-                    &cmd.words,
+                    &mut cmd.words,
+                    cmd.reusable_words,
                     last_status,
-                    !session.interactive && posix_special(cmd, session),
+                    fatal,
                 )
             } else {
                 crate::input::eval_builtin(session, args, last_status, posix_special(cmd, session))

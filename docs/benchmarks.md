@@ -1,5 +1,48 @@
 # Startup and execution / 起動と実行性能
 
+<a id="source-argv-1230"></a>
+## 2026-12-30 · Source arguments / source の引数
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, GNU
+`cargo build --release --locked` with rustc 1.96.0. File / .text bytes
+`7f97ce9` 4,061,216 / 3,470,385, iterator trial `fd4a4496`
+4,062,480 / 3,471,537, final `e250312c` 4,062,976 / 3,471,857.
+Pass distinct 65-byte strings to `source ./source-args.sh "$@"` 400 times.
+Check the argument count inside and outside, caller's first operand,
+`$_`, status and stderr. Compare a literal template with 128 arguments
+and 100 failed opens with one 128 KiB operand.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case source-argv-3 --case source-argv-64 --case source-argv-128 \
+  --case source-argv-256 --case source-argv-cached --case source-argv-absent
+```
+```sh
+taskset -c 24 python3 tests/compat/source_review.py "$bash53" "$new" --first "$old" \
+  --runs 21 --case source-trap-frame --case source-args --case source-path --case source-fullpath
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `source-argv-3` | 3.439 / 3.523 (4.203) / 5.280 | 5.206 / 5.567 / 7.185 |
+| `source-argv-64` | 5.571 / 5.163 (6.865) / 22.402 | 7.010 / 5.360 / 20.137 |
+| `source-argv-128` | 10.174 / 8.307 (9.669) / 55.441 | 10.215 / 8.184 / 52.722 |
+| `source-argv-256` | 12.112 / 7.779 (12.074) / 72.243 | 13.953 / 10.756 / 86.404 |
+| `source-argv-cached` | 4.933 / 4.789 (6.825) / 31.540 | 6.516 / 6.417 / 39.552 |
+| `source-argv-absent` | 1.363 / 1.364 (1.660) / 64.497 | 2.334 / 2.260 / 63.944 |
+
+The compatibility driver passed 196 witnesses. With 1,000 failed opens
+the first trial cost 12.75 → 16.34 ms on CPU 20. Deferring the last
+operand copy brought this to 11.44 [9.32, 15.00] ms. For 1,000 calls
+with 256 distinct 65-byte command-line arguments, a C.UTF-8 shell
+with a one-line `got=$#` script took 22.834 → 15.603 ms
+(Bash 142.787). Three 5-byte arguments over 6,000 calls took
+39.670 → 39.463 (Bash 56.228). The small case remains above two thirds.
+
+展開した 65 バイトの引数を 400 回渡した。引数が多いほど差が大きい。
+ループで再利用する固定引数や失敗する場合も比較した。互換性の照合は
+196 件が通過した。5 バイトの引数 3 個を渡す短い例は Bash 比 2/3 を超える。
+
 <a id="argv-count-1230"></a>
 ## 2026-12-30 · Positional character counts / 位置引数の文字数
 
