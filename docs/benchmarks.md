@@ -1,5 +1,76 @@
 # Startup and execution / 起動と実行性能
 
+<a id="glob-open-counts"></a>
+## 2026-12-30 · Directory opens per glob / glob 1回で開くディレクトリ数
+
+Tonari `48e5ce4` (`cargo build --locked`), GNU Bash 5.3.20, x86-64
+WSL2 Linux 6.18.58.1, C locale. One expansion per process on the
+[`glob-recursive` fixture](../tools/bench_scripts.py). Count directory
+opens with inotify, watching closes too to separate consecutive opens.
+Only unnamed events on the watched directory itself count. Both shells
+returned the exact expected NUL-separated paths in order. Set `bash53`
+to the reference executable's path. These counts do not measure latency.
+
+| Pattern | Directories | Tonari opens | Bash opens | Arguments |
+|---|---:|---:|---:|---:|
+| `tree/*/*/*.rs` | 97 | 97 | 97 | 80 |
+| `tree/**/*.rs` | 97 | 194 | 194 | 80 |
+| `tree/**/*.{rs,txt}` | 97 | 388 | 388 | 1,280 |
+
+全ファイルの深さを揃え、固定階層・再帰・波括弧での2パターンを比較した。
+各ディレクトリ自身へのオープンは順に1回・2回・4回。両シェルとも引数の
+全バイトと順序が期待どおりだった。これは列挙の重複を調べる試験で、
+実行時間や `getdents64` の回数は測っていない。
+
+```sh
+cargo build --locked
+python3 - target/debug/tonari "$bash53" <<'PY'
+import ctypes, os, pathlib, struct, subprocess, sys, tempfile
+
+libc = ctypes.CDLL(None)
+shells = [os.path.abspath(s) for s in sys.argv[1:]]
+with tempfile.TemporaryDirectory() as home:
+    os.chdir(home)
+    root = pathlib.Path("tree")
+    for i in range(16):
+        for j in range(5):
+            leaf = root / f"d{i:02}" / f"s{j}"
+            leaf.mkdir(parents=True)
+            (leaf / "lib.rs").touch()
+            for k in range(15):
+                (leaf / f"item-{k:02}.txt").touch()
+    dirs = [root] + [p for p in root.rglob("*") if p.is_dir()]
+    rs, txt = (sorted(root.rglob(p)) for p in ("*.rs", "*.txt"))
+    for pattern in ("tree/*/*/*.rs", "tree/**/*.rs", "tree/**/*.{rs,txt}"):
+        expected = b"".join(os.fsencode(p) + b"\0" for p in (rs + txt if "{" in pattern else rs))
+        for shell in shells:
+            fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+            assert fd >= 0
+            for path in dirs:
+                watch = libc.inotify_add_watch(fd, os.fsencode(path), 0x30)
+                assert watch >= 0
+            script = r"""shopt -s globstar; printf '%s\0' """ + pattern
+            p = subprocess.run([shell, "--norc", "--noprofile", "-c", script],
+                               env=dict(LC_ALL="C", HOME=home, PATH="/usr/bin:/bin"),
+                               capture_output=True)
+            assert (p.returncode, p.stderr, p.stdout) == (0, b"", expected)
+            opens = 0
+            while True:
+                try:
+                    buf = os.read(fd, 65536)
+                except BlockingIOError:
+                    break
+                i = 0
+                while i < len(buf):
+                    wd, mask, _, n = struct.unpack_from("iIII", buf, i)
+                    assert wd >= 0  # reject queue overflow
+                    opens += n == 0 and (mask & 0x40000020) == 0x40000020
+                    i += 16 + n
+            os.close(fd)
+            print(pattern, shell, len(dirs), opens)
+PY
+```
+
 <a id="pr150-ifs-review"></a>
 ## 2026-12-30 · Long IFS review / 長い IFS の再検証
 

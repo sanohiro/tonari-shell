@@ -1,5 +1,24 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Where recursive globs revisit directories / 再帰 glob で同じ場所を開く理由
+
+At `48e5ce4`, [`paths`](../src/pattern.rs) collects directories with
+`descendants` for `**`, then calls `visit_names` again for the next
+wildcard. `Field::finish` repeats the walk for each brace alternative.
+Linux already batches names with `getdents64`. The
+[open counts and argv check](benchmarks.md#glob-open-counts) suggest
+testing [Bun's traversal and fast-glob's grouping](performance-references.md#directory-walks)
+separately. Check dotfiles, symlinks, duplicate matches and order within
+each group before timing `glob-recursive`. Run
+`python3 tests/shell.py target/debug/tonari -k test_glob_options_and_recursive_symlinks`.
+
+`**` で `descendants` がディレクトリを集め、次のワイルドカードで
+`visit_names` が同じ場所を開く。波括弧でパターンが増えると、その都度
+`Field::finish` から探索する。Linux は既に名前をまとめて読んでいる。
+[オープン回数と引数の検証](benchmarks.md#glob-open-counts)から、探索中の
+名前照合と、複数パターン間での列挙の共有を別々に試す価値がある。
+隠しファイル・リンク・重複・各展開内の順序を守った場合の速度は未測定。
+
 ## 2026-12-30 · Long IFS near the end of a field / 長い IFS と入力の末尾
 
 PR #150 review of `8a35c85` found two costs in `word::long_separators`.
