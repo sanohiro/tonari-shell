@@ -845,6 +845,13 @@ echo "$#"
     "glob-utf8-mixed-40k": ('set -- unstructured/*.txt; echo "$#"', "40000"),
     "glob-utf8-100k": ('set -- numbered/*.txt; echo "$# $1 ${100000}"',
                       "100000 numbered/記録-000000.txt numbered/記録-099999.txt"),
+    **{f"mapfile-batch-{label}": eval_loop(f"mapfile -t {option} a <batch-{label}",
+        'echo "${#a[@]}/${a[0]}/${a[8191]}"', f"8192/{row}/{row}", count=24)
+       for label, row, option in [("utf8", "雪だるま", ""), ("ascii", "abcdef", ""),
+                                  ("nul", "abcdef", "-d ''")]},
+    **{f"mapfile-batch-{n}": eval_loop(f"mapfile -t a <batch-{n}",
+        'echo "${#a[@]}/${a[1040]}"', "2080/" + "雪" * 20 + "x" * (n - 61), count=160)
+       for n in (63, 64)},
     "mapfile-wide": ('mapfile -t records <wide; echo "${#records[@]} ${#records[4095]}"', "4096 4095"),
     "external-monitored": (
         'set -m; for ((i=0; i<16; i++)); do /usr/bin/true || exit 1; done; echo "$i"', "16",
@@ -1306,6 +1313,12 @@ def main():
             numbered.mkdir()
             for i in range(100000):
                 (numbered / f"記録-{i:06}.txt").touch()
+        if not args.case or any(c.startswith("mapfile-batch-") for c in args.case):
+            for label, line in [("utf8", "雪だるま\n"), ("ascii", "abcdef\n"), ("nul", "abcdef\0")]:
+                (home / f"batch-{label}").write_bytes(line.encode() * 8192)
+            for n in (63, 64):
+                line = "雪" * 20 + "x" * (n - 61) + "\n"
+                (home / f"batch-{n}").write_bytes(line.encode() * 2080)
         if not args.case or "mapfile-wide" in args.case:
             (home / "wide").write_bytes((b"x" * 4095 + b"\n") * 4096)
         if not args.case or "glob-subdirs" in args.case:

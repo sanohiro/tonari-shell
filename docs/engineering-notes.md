@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · UTF-8 at a buffer boundary / バッファ境界の UTF-8
+
+[ripgrep's line buffer](https://github.com/BurntSushi/ripgrep/blob/14.1.1/crates/searcher/src/line_buffer.rs#L406-L472)
+separates complete records from the unfinished tail.
+[simdutf8's basic API](https://github.com/rusticstuff/simdutf8/blob/v0.1.5/src/basic.rs#L1-L44)
+illustrates whole-block validation. Tonari can use `std::str::from_utf8`
+once on complete short lines with an ASCII delimiter. Sample the first and
+last 128 bytes of blocks of at least 256 bytes. Keep per-record checks
+for a non-ASCII prefix, a pending line, skipped or limited input, embedded
+NULs in non-NUL-separated data and failed validation. That preserves
+completed records and the seekable file position on error.
+[Boundary and throughput checks](benchmarks.md#map-block-1230)
+
+区切りが ASCII で短い行が続くときは、最後の区切りまでまとめて UTF-8 を
+検証する。先頭が非 ASCII の場合や、持ち越し行、件数制限、読み飛ばし、
+行中の NUL、一括検証の失敗時は行単位で処理する。異常行の前までの代入と、
+通常ファイルで次に読める位置を保つ。依存ライブラリは追加しなかった。
+
 ## 2026-12-30 · Reusing mapfile destinations / mapfile の上書き先の再利用
 
 [Rust's Cow](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/borrow.rs#L196-L212)

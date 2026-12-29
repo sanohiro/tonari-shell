@@ -1,5 +1,66 @@
 # Startup and execution / 起動と実行性能
 
+<a id="map-block-1230"></a>
+## 2026-12-30 · Validating short records / 短い行の一括検証
+
+Linux x86-64 WSL2, Ryzen 9 5950X, LC_ALL=C, rustc 1.96.0,
+`cargo build --locked --release`, Bash 5.3.20. Isolated trees
+`b19a7660` (4,069,360 / 3,477,809 B file / .text) and
+`c03d0391` (4,068,456 / 3,477,041 B). Medians in ms. CPU 10
+had high variation under concurrent load, so repeat in reverse order
+on CPU 24. Each batch has 8,192 lines read 24 times, except that the
+63 and 64 B cases use 2,080 lines read 160 times.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing both --case mapfile-batch-utf8 --case mapfile-batch-ascii --case mapfile-batch-nul \
+  --case mapfile-lines --case mapfile-wide --case mapfile-trapped-pipe \
+  --case mapfile-batch-63 --case mapfile-batch-64
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `mapfile-batch-utf8` | 10.808 / 11.961 (14.781) / 41.855 | 14.181 / 9.921 / 46.293 |
+| `mapfile-batch-ascii` | 8.688 / 7.028 (9.500) / 37.912 | 8.942 / 7.717 / 33.427 |
+| `mapfile-batch-nul` | 8.333 / 8.139 (10.563) / 34.255 | 8.986 / 7.763 / 38.682 |
+| `mapfile-lines` | 5.450 / 4.327 (6.988) / 7.885 | 6.282 / 4.977 / 9.250 |
+| `mapfile-wide` | 13.346 / 12.929 (13.746) / 70.348 | 28.866 / 28.999 / 137.921 |
+| `mapfile-trapped-pipe` | 10.922 / 11.039 (11.436) / 11.311 | 12.111 / 12.099 / 13.292 |
+| `mapfile-batch-63` | 44.237 / 44.611 (56.293) / 208.490 | 23.122 / 22.776 / 105.514 |
+| `mapfile-batch-64` | 20.511 / 20.705 (41.196) / 103.329 | 22.445 / 22.302 / 105.178 |
+
+```sh
+taskset -c 24 python3 tools/bench_scripts.py "$old" --previous "$new" --bash "$bash53" \
+  --runs 15 --timing started --case mapfile-batch-utf8 --case mapfile-batch-ascii --case mapfile-batch-nul \
+  --case mapfile-lines --case mapfile-wide --case mapfile-trapped-pipe \
+  --case mapfile-batch-63 --case mapfile-batch-64
+```
+
+| Case | Running, old / new (p95) / Bash |
+|---|---:|
+| `mapfile-batch-utf8` | 5.097 / 5.232 (9.350) / 23.020 |
+| `mapfile-batch-ascii` | 4.298 / 3.043 (3.925) / 17.808 |
+| `mapfile-batch-nul` | 4.539 / 3.022 (3.711) / 19.061 |
+| `mapfile-lines` | 1.344 / 1.079 (1.625) / 4.103 |
+| `mapfile-wide` | 13.013 / 13.412 (15.200) / 70.709 |
+| `mapfile-trapped-pipe` | 10.545 / 10.548 (11.856) / 11.351 |
+| `mapfile-batch-63` | 20.981 / 20.705 (24.841) / 100.674 |
+| `mapfile-batch-64` | 17.665 / 17.679 (18.288) / 89.792 |
+
+The initial full-block trial `fb84e419` slowed 63-byte lines
+(`雪` × 20 followed by `xx` and newline) from 20.30 to 29.40 ms in
+review. Capping validation at the final complete line (`deb7cf7b`)
+gave 19.42 to 21.25 ms and the aligned 64-byte case 18.05 to
+19.81. Sampling for ASCII first kept both close and preserved the
+short ASCII and NUL gains. The USR1 trap case bypasses this code
+and remains above the two-thirds target. Verify with `tests/shell.py
+-k mapfile`. Review checked 204 additional boundary inputs.
+
+短い ASCII 行と NUL 区切りの効果を、CPU を変えて新旧逆順でも確認した。
+63 B の行では読み込み末尾で文字が分断され、初案は検証済みの行まで
+再度検証した。最後の区切りまでに限定し、冒頭が ASCII のときだけ
+まとめて検証する。USR1 の処理が必要な経路は今回の対象外で目標を上回る。
+
 <a id="map-origin-1230"></a>
 ## 2026-12-30 · Overwrite existing rows / mapfile の既存行を上書き
 

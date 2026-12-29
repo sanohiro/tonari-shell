@@ -184,7 +184,7 @@ fn records(
     let mut skip = options.skip;
     let delimiter = options.delimiter.bytes();
     let delim = delimiter[0];
-    let mut append = |bytes: &[u8], has_nul: bool| -> io::Result<()> {
+    let mut append = |bytes: &[u8], has_nul: bool, store: &mut dyn FnMut(&str)| -> io::Result<()> {
         if skip > 0 {
             skip -= 1;
             return Ok(());
@@ -201,17 +201,33 @@ fn records(
         let buf = reader.fill_buf()?;
         if buf.is_empty() {
             if !pending.is_empty() {
-                append(&pending, true)?;
+                append(&pending, true, store)?;
             }
             break;
         }
         let n = buf.len();
         let has_nul = delim != 0 && memchr::memchr(0, buf).is_some();
-        // Only the unfinished record at the end of a buffer spans two reads.
+        // For short, mostly ASCII records, validate the complete lines
+        // together. A split scalar or invalid input needs per-record checks
+        // so we still commit every valid line before the first error.
+        let block = if !has_nul
+            && options.limit == 0
+            && options.skip == 0
+            && delim.is_ascii()
+            && n >= 256
+            && buf[..128].is_ascii()
+            && memchr::memchr(delim, &buf[..128]).is_some()
+            && let Some(last) = memchr::memrchr(delim, &buf[n - 128..])
+        {
+            std::str::from_utf8(&buf[..=n - 128 + last]).ok()
+        } else {
+            None
+        };
         let mut start = 0;
         let last = *delimiter.last().unwrap();
         for i in memchr::memchr_iter(last, buf) {
-            let record = &buf[start..=i];
+            let begin = start;
+            let record = &buf[begin..=i];
             if delimiter.len() > 1 && !record.ends_with(delimiter) {
                 // A UTF-8 delimiter can begin in the previous buffer and end
                 // here. Check only its missing prefix across that boundary.
@@ -230,10 +246,15 @@ fn records(
                 0
             };
             let result = if pending.is_empty() {
-                append(&record[..record.len() - remove], has_nul)
+                if let Some(text) = block {
+                    store(&text[begin..start - remove]);
+                    Ok(())
+                } else {
+                    append(&record[..record.len() - remove], has_nul, store)
+                }
             } else {
                 pending.extend_from_slice(record);
-                let result = append(&pending[..pending.len() - remove], true);
+                let result = append(&pending[..pending.len() - remove], true, store);
                 pending.clear();
                 result
             };

@@ -5746,6 +5746,24 @@ done""", 0, b"<AB><CD><2><5>\n<BEFORE><AB><CD><99><2><102>\n<AB><CD><2><5>\n<AB>
                 self.assertEqual((result.returncode, result.stdout), (1, b"2\n"))
                 self.assertTrue(result.stderr)
 
+    def test_mapfile_keeps_records_across_buffer_boundaries(self):
+        for n in (65532, 65533, 65534, 65535, 65536):
+            text = "x\n" * (n // 2) + "y" * (n % 2) + "🌸\n" + "雪\n" * 100 + "tail"
+            (self.cwd / "rows").write_text(text)
+            for opt in ("-t", ""):
+                items = text.splitlines(keepends=not opt)
+                self.compare(f"mapfile {opt} a <rows; " +
+                             r"""printf '<%s>' "${#a[@]}" "${a[-102]}" "${a[-2]}" "${a[-1]}" """,
+                             0, f"<{len(items)}><{items[-102]}><{items[-2]}><tail>".encode(), minimum=5)
+
+    def test_mapfile_bad_batch_leaves_file_suffix(self):
+        (self.cwd / "rows").write_bytes(b"ok\n" * 300 + b"\xff\ntail\n")
+        p = self.command(TONARI, r"""exec 3<rows; mapfile -tu3 a
+printf '%s/%s/%s' "$?" "${#a[@]}" "${a[-1]}"
+IFS= read -ru3 next; printf '/%s/%s' "$?" "$next" """)
+        self.assertEqual((p.returncode, p.stdout), (0, b"1/300/ok/0/tail"))
+        self.assertTrue(p.stderr)
+
     def test_invalid_utf8_mapfile_keeps_completed_records(self):
         for opts in ("", "-n 8", "-O 0", "-C : -c 1"):
             src = f"mapfile -t {opts} a; echo \"$?:${{a[*]}}\""
