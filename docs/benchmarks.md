@@ -1,5 +1,67 @@
 # Startup and execution / 起動と実行性能
 
+<a id="single-fold-1230"></a>
+## 2026-12-30 · Single-character folded matches / 大文字小文字を無視する 1 文字の照合
+
+Linux x86-64 WSL2, Ryzen 9 5950X, GNU Bash 5.3.20, C.UTF-8.
+`cargo build --release --locked`, rustc 1.96.0. The two trial trees
+include the same provisional IFS change `e6cbf574`. File / .text bytes
+`4d99a7f2` 4,066,928 / 3,475,569 to `f534831d` 4,068,080 / 3,476,593.
+Replace `k` under `nocasematch` 48 times in a string of 32,768 letters,
+then replace only the final letter of the input by `🍙` or `K`.
+Compare 256 pairs of `KK` (20 iterations), short fields (4,000)
+and a two-character pattern. Interleaved ms.
+
+```sh
+taskset -c 12 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case literal-unicode-probe-ascii --case literal-unicode-probe-mixed --case literal-unicode-probe-kelvin \
+  --case literal-unicode-probe-dense --case literal-unicode-probe-short --case literal-unicode-probe-near \
+  --case literal-unicode-array --case literal-unicode-short --case literal-unicode-fields-hit \
+  --case literal-unicode-fields-escape-4096 --case literal-unicode-absent --case literal-unicode-first
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `literal-unicode-probe-ascii` | 0.908 / 0.880 (1.248) / 12.062 | 2.029 / 1.811 / 13.107 |
+| `literal-unicode-probe-mixed` | 17.361 / 3.594 (5.256) / 56.840 | 12.739 / 4.751 / 42.583 |
+| `literal-unicode-probe-kelvin` | 13.768 / 3.572 (5.167) / 67.682 | 19.406 / 8.830 / 83.557 |
+| `literal-unicode-probe-dense` | 0.958 / 0.895 (1.271) / 51.829 | 2.108 / 1.831 / 46.843 |
+| `literal-unicode-probe-short` | 4.685 / 5.335 (12.060) / 12.268 | 5.953 / 5.775 / 13.156 |
+| `literal-unicode-probe-near` | 3.521 / 3.518 (5.815) / 16.683 | 6.070 / 5.669 / 21.901 |
+| `literal-unicode-array` | 0.956 / 0.877 (0.952) / 6.831 | 2.156 / 2.069 / 8.556 |
+| `literal-unicode-short` | 1.241 / 1.577 (1.802) / 1264.736 | 3.445 / 3.631 / 1694.475 |
+| `literal-unicode-fields-hit` | 2.113 / 2.115 (2.313) / 9.467 | 3.154 / 3.101 / 11.472 |
+| `literal-unicode-fields-escape-4096` | 2.082 / 2.017 (2.337) / 32.820 | 2.958 / 2.847 / 35.624 |
+| `literal-unicode-absent` | 0.964 / 0.889 (1.047) / 4.997 | 1.804 / 1.740 / 6.375 |
+| `literal-unicode-first` | 0.625 / 0.594 (0.697) / 4.695 | 1.517 / 1.457 / 5.862 |
+
+Reverse order on CPU 24 for the short controls and primary cases.
+
+```sh
+taskset -c 24 python3 tools/bench_scripts.py "$old" --previous "$new" --bash "$bash53" \
+  --runs 13 --timing started --case literal-unicode-probe-short --case literal-unicode-probe-ascii --case literal-unicode-probe-kelvin \
+  --case literal-unicode-probe-mixed --case literal-unicode-probe-dense --case literal-unicode-probe-near
+```
+
+| Case | Running, old / new (p95) / Bash |
+|---|---:|
+| `literal-unicode-probe-short` | 5.033 / 4.798 (7.126) / 12.743 |
+| `literal-unicode-probe-ascii` | 0.823 / 0.921 (1.388) / 12.987 |
+| `literal-unicode-probe-kelvin` | 14.145 / 4.890 (10.160) / 64.038 |
+| `literal-unicode-probe-mixed` | 13.097 / 3.655 (6.948) / 52.687 |
+| `literal-unicode-probe-dense` | 0.886 / 0.870 (1.130) / 49.967 |
+| `literal-unicode-probe-near` | 4.075 / 4.364 (6.486) / 20.144 |
+
+Tree `c9238bc7` used `folded_starts` on all short Unicode literals,
+improving the mixed miss (12.784 → 3.196 ms) but slowing the larger
+dense control (2,048 pairs, 20 iterations, 2.018 → 2.346 ms). The
+single-character specialization retained the mixed-input improvement.
+Independent review checked 116,952 bytes against GNU Bash.
+
+ASCII の末尾 1 文字を絵文字またはケルビン記号に変え、全体の結果を比較した。
+最初の案は 2,048 組の連続一致で悪化。1 文字の照合に絞った案は順序を逆に
+しても混在入力で改善した。独立レビューで 116,952 バイトを比較した。
+
 <a id="fold-array-1230"></a>
 ## 2026-12-30 · Folded array literals / 大文字小文字を無視する配列置換
 

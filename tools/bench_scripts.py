@@ -436,6 +436,17 @@ echo "$i"
        ]},
     "literal-unicode-fields-empty": eval_loop('d=("${@//$p/X}")', 'echo "${#d[@]}"', "0",
         r"shopt -s nocasematch; set --; printf -v p '%04096d' 0; p='\'$p", 2000),
+    **{f"literal-unicode-probe-{label}": eval_loop('d=${s//k/Q}', 'echo "$d"', expected,
+        "shopt -s nocasematch; s='" + s + "'", count)
+       for label, s, expected, count in [
+           ("ascii", "a" * 32768, "a" * 32768, 48),
+           ("mixed", "a" * 32767 + "🍙", "a" * 32767 + "🍙", 48),
+           ("kelvin", "a" * 32767 + "K", "a" * 32767 + "Q", 48),
+           ("dense", "KK" * 256, "QQ" * 256, 20),
+           ("short", "KIK🍙雪", "QIQ🍙雪", 4000),
+       ]},
+    "literal-unicode-probe-near": eval_loop('d=${s//kg/Q}', 'echo "${#d}"', "4097",
+        "shopt -s nocasematch; s='" + "K" * 4096 + "雪'", 80),
     "literal-unicode-array": eval_loop('d=("${a[@]//$p/X}")', 'echo "${#d[@]}/${d[0]}"',
         "64/雪雪雪雪雪", "shopt -s nocasematch; p=雪; for ((j=0;j<10;j++)); do p+=$p; done; "
         "a=(); for ((j=0;j<64;j++)); do a+=(雪雪雪雪雪); done", 10),

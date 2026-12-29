@@ -437,6 +437,19 @@ fn substitute_inner(
                 memchr::memmem::find_iter(lower.as_bytes(), pattern.as_bytes())
                     .any(&mut replace_at);
             }
+        } else if let Some(first) = needle.chars().next()
+            && first.len_utf8() == needle.len()
+        {
+            // A folded scalar may have a different UTF-8 width. Emit the
+            // original span directly, including for ampersand expansion.
+            let folded = crate::pattern::lower_char(first, locale);
+            for (at, c) in text.char_indices() {
+                if (c == first || crate::pattern::lower_char(c, locale) == folded)
+                    && emit(at, Some(c.len_utf8()))
+                {
+                    break;
+                }
+            }
         } else if needle.len() <= 32 {
             text.char_indices().any(|(start, _)| replace_at(start));
         } else {

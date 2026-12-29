@@ -9440,6 +9440,16 @@ a=("$@"); printf '<%s>' "${a[@]//-/_}" "${@//-/_}"
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (0, "".join(f"<{s}>" for s in expected).encode(), b""))
 
+    def test_folded_single_character_replacement_uses_original_span(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""shopt -s nocasematch patsub_replacement
+a=("LKkK雪" "k" "ç" "" "Kk"); p=k; r='<&>'
+printf '[%s]' "${a[@]//$p/$r}" "${a[@]/$p/$r}"
+p=K; printf '[%s]' "${a[@]//$p/$r}"
+""", 0, ("[L<K><k><K>雪][<k>][ç][][<K><k>]"
+         "[L<K>kK雪][<k>][ç][][<K>k]"
+         "[L<K><k><K>雪][<k>][ç][][<K><k>]").encode(), minimum=(5, 2))
+
     def test_folded_literal_mapper_preserves_array_matches(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         self.compare(r"""shopt -s nocasematch

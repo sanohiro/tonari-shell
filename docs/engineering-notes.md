@@ -1,5 +1,23 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Single-character folded matches / 大文字小文字を無視する 1 文字の照合
+
+[Go EqualFold](https://github.com/golang/go/blob/go1.25.0/src/strings/strings.go#L1194-L1256)
+handles exact character equality before case conversion. Keep Tonari's
+locale-dependent mapping. With one folded scalar, compute the pattern
+value once, test each original character and pass its original byte
+span directly to the replacement writer. A single non-ASCII character
+used to cause a full prefix test at every position. Confirm with
+`tests/shell.py -k folded_single_character` and
+[the mixed-text controls](benchmarks.md#single-fold-1230).
+The first version reused the multi-character search for short patterns.
+It slowed dense hits, so keep this optimization specific to one scalar.
+
+1 文字を検索するときは照合用の小文字を一度求め、元の文字と同じなら変換を
+省く。対象に非 ASCII が 1 文字混ざるだけで全ての位置から接頭辞を比較していた。
+一致箇所は元の文字のバイト幅で渡す。`K` と `K` が一致しても `&` は元の表記を使う。
+複数文字用の検索を短いパターン全般に広げる案は密な一致で遅くなり見送った。
+
 ## 2026-12-30 · Case-insensitive array substitution / 大文字小文字を無視する配列置換
 
 [The memchr Finder](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/mod.rs#L411-L469)
