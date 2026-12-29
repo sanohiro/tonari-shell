@@ -1,5 +1,81 @@
 # Startup and execution / 起動と実行性能
 
+<a id="oss-musl-1230"></a>
+## 2026-12-30 · Distribution check after seven optimizations / 7 件の高速化後の配布版確認
+
+Linux x86-64 WSL2, Ryzen 9 5950X, same ext4 volume. Build both snapshots
+with `sh tools/build-release.sh` using nightly-2026-11-20 and separate native
+PGO training. Both are stripped musl static PIEs, no NEEDED entries.
+Whole-file / .text bytes, `9b7d008` 3,065,784 / 2,824,192, `9e68b0a`
+3,066,648 / 2,824,922 (+864 / +730). Both below the 3,300,000-byte
+guideline. Profile training itself can vary. No macOS or arm64 measurements.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing started --case literal-array-needle --case literal-array-template \
+  --case literal-array-hit --case ansi-output-parameter --case ansi-output-printf \
+  --case ansi-output-limited --case ansi-output-tsv --case ansi-output-dense \
+  --case mixed-ifs-shared --case quoted-lines-800 --case quoted-braces-1600 \
+  --case conditional-groups-256 --case joined-word-4096
+taskset -c 6 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing started --case ansi-output-mixed --case mixed-ifs-last-byte \
+  --case mixed-ifs-collision --case quoted-continued --case quoted-continued-name \
+  --case quoted-scan-dense --case quoted-scan-short
+taskset -c 6 python3 tools/bench_hint_prefix.py "$old" "$new" --entries 32768
+taskset -c 6 python3 tools/bench_ansi.py "$old" "$new" "$bash53" --runs 9
+taskset -c 8 python3 tools/bench.py "$new" --compare-tonari Previous "$old" --bash "$bash53" --case core --runs 41
+taskset -c 8 python3 tools/bench.py "$old" --compare-tonari New "$new" --bash "$bash53" --case prompt --case startup --runs 101
+```
+
+Median ms in a running shell, new p95 in parentheses. Bash 5.3.20.
+Use the individual records below for input sizes, loops and whole-script times.
+
+| Case | Original | After seven (p95) | Bash |
+|---|---:|---:|---:|
+| `literal-array-needle` | 72.332 | 1.244 (1.578) | 8.459 |
+| `literal-array-template` | 24.385 | 1.215 (2.248) | 4.243 |
+| `literal-array-hit` | 10.866 | 8.913 (9.087) | 48.183 |
+| `ansi-output-parameter` | 12.273 | 3.813 (4.166) | 54.458 |
+| `ansi-output-printf` | 12.041 | 4.101 (4.360) | 88.808 |
+| `ansi-output-limited` | 11.441 | 2.302 (2.897) | 65.686 |
+| `ansi-output-tsv` | 12.036 | 10.917 (13.184) | 47.997 |
+| `ansi-output-dense` | 5.168 | 4.958 (6.862) | 6.097 |
+| `mixed-ifs-shared` | 14.976 | 3.112 (5.430) | 70.090 |
+| `quoted-lines-800` | 65.858 | 0.876 (1.595) | 0.723 |
+| `quoted-braces-1600` | 96.194 | 0.863 (1.138) | 0.940 |
+| `conditional-groups-256` | 43.124 | 2.483 (2.625) | 2.915 |
+| `joined-word-4096` | 6.024 | 3.323 (3.508) | 7.208 |
+| `ansi-output-mixed` | 4.854 | 4.741 (7.128) | 9.418 |
+| `mixed-ifs-last-byte` | 2.404 | 2.978 (3.225) | 12.347 |
+| `mixed-ifs-collision` | 6.272 | 1.049 (1.175) | 14.335 |
+| `quoted-continued` | 0.427 | 0.549 (0.751) | 0.501 |
+| `quoted-continued-name` | 0.543 | 0.563 (0.655) | 0.530 |
+| `quoted-scan-dense` | 3.964 | 3.743 (3.832) | 3.616 |
+| `quoted-scan-short` | 1.784 | 1.779 (1.983) | 2.395 |
+
+With 32,768 misses before the wanted history row, paste-to-hint was
+12.539 → 0.813 ms (new range 0.727–1.044), Ctrl-C then repeat 0.325 →
+0.336, Backspace after a miss 11.934 → 0.163 (0.124–0.859). Dense ANSI
+parsing was 7.080 → 3.259 (3.024–3.505, Bash 11.212), dense `@E` 3.160 →
+1.608 (1.568–1.740, Bash 3.320). On a reversed 21-run check, short quoted
+parsing cost 1.566 → 1.655 ms for 4,096 assignments. Short `@E` went
+from 2.083 to 2.046 ms. Keep the large dense gains. The GNU TSV loss
+did not repeat here. The last-byte collision loss did.
+
+The first prompt initially took 1.872 → 1.962 ms. Reversing binary order
+and sampling 101 times gave 1.716 → 1.725 (p95 2.447 → 2.394, Bash 2.697).
+Exec-to-prompt was 0.880 → 0.871, `-c :` 0.258 → 0.266 (p95 0.351 → 0.318).
+The 41-run external, pipeline, boolean builtins and 100-redirection medians
+were 0.681 → 0.694, 1.574 → 1.592, 0.279 → 0.284 and 0.583 → 0.574.
+Direct `true` took 0.419 ms. No consistent prompt or launch improvement.
+
+Linux 配布版は個別に PGO 学習した。ファイル全体は 864 バイト増、機械語は
+730 バイト増で、維持目安内。表は起動済みの中央値と改善後の p95。長い共通部分を
+持つ履歴候補や連続したエスケープで短縮した。短い引用の解析は少し遅くなった。
+GNU 版での短いタブ区切りの低下は配布版で再現しなかったが、区切り文字との
+末尾バイトの衝突は遅くなった。起動時間は順序を変えて再測定し、安定した短縮は
+確認できなかった。macOS と arm64 は未計測。
+
 <a id="joined-1230"></a>
 ## 2026-12-30 · Continued names in generated functions / 生成した関数の行継続
 

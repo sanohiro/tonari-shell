@@ -1,5 +1,79 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Separate observations during performance work / 性能改善中に見つけた別件
+
+Linux x86-64 WSL2, C.UTF-8. The following differences reproduced on
+`/tmp/tonari-oss-9b7d008/base` (`9b7d008`) and `join1` (tree `e4284937`),
+Tonari 1.0.2, `5.2.0(1)-tonari`. Run each line with `-c` in a fresh shell.
+No cause or compatibility disposition is assumed here. They are outside
+the changes to scanning and preparation.
+
+以下は Linux で変更前と変更後の両方に再現した。各行を独立したシェルの `-c`
+で実行した。原因と互換性上の扱いは未確定。今回の走査・準備処理の変更からは
+分けて記録する。
+
+| Input / 入力 | Tonari | Bash 5.2.37 | Bash 5.3.20 |
+|---|---|---|---|
+| `printf '%s' $'\xc3'$'\xa9'` | UTF-8 error, status 2 | `é` | `é` |
+| `v='\c\\n'; printf '%s' "${v@E}"` | `1c 6e` | `1c 6e` | `1c 0a` |
+| `x=A; printf '[%s]' "${v:=$'\x24x'}"` | `[$x]` | `[A]` | `[A]` |
+| `set --; set -u; a=(); : "${@//x/$missing}"; echo OK` | unbound, status 127 | `OK` | `OK` |
+| `a=(1 3); printf '<%s>' "${a[@]//3/$((a[0]=7))}"` | `<1><7>` | `<7><7>` | `<7><7>` |
+| `a=(ab a#ab); p='#ab'; printf '<%s>' "${a[@]/$p/X}"` | `<ab><aX>` | `<X><a#ab>` | `<X><a#ab>` |
+| `printf '<%.Q>' x` | `<''>` | `<>` | `<>` |
+| `printf '<%.*Q>' 2 xxxx` | `<xx>` | `<xxxx>` | `<xx>` |
+
+A separate shared-history probe on `8f008b3` found that after another
+session appended `echo zed NEW`, Right still accepted `echo zed OLD`
+during an active edit on a small journal. With 4,200 entries it accepted
+the new line. The intended mid-edit refresh point is unresolved.
+
+別セッションで `echo zed NEW` を追加した直後、編集中の右矢印が短い共有履歴では
+`echo zed OLD` を、4,200 件の履歴では新しい行を採用した。編集中の更新時点は
+仕様を含めて未確認。
+
+The large-function review also reproduced two line-number differences
+on `0995955` and `e4284937`. Start with `name=seed` on line 1, then split
+the first `name` on line 2 after `na` with a backslash and newline.
+`echo "${name+$name}$(echo $LINENO):$LINENO"` prints `seed3:2` in both
+Tonari builds and `seed2:2` in Bash 5.3.20. In the analogous
+`k=${name:+$LINENO}x` assignment, Tonari stores `2x` and Bash stores
+`3x`. The review found no change in those outcomes.
+
+1 行目で `name=seed` とし、2 行目の最初の変数名を `na` の直後で行継続すると、
+上記の 2 例では展開後の行番号が Bash 5.3.20 と異なる。いずれも大きな関数の
+高速化の前後で同じ結果だった。
+
+### Script and PTY regression checks / スクリプトと端末の回帰確認
+
+For the [distribution comparison](benchmarks.md#oss-musl-1230) through
+`9e68b0a`, 50 focused tests passed on the static build. With GNU builds
+on Pengwin WSL2 x86-64, `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new"`
+ran 1,123 tests with 12 failures, one error and ten skips. The same failing
+names and counts reproduced on `9b7d008` in its 1,120-test run. The three
+tests added later also pass on the original binary. The root causes remain
+unconfirmed. Reproduce with `-k` and the suffixes below.
+
+| Test name after `test_` | Observation / 観測 |
+|---|---|
+| `distribution_login_profile`, `interactive_tonari_rc`, `login_flags_and_plain_command_startup` | Pengwin banner or missing rbenv during login / ログイン時のバナーや rbenv の診断 |
+| `accepted_completion_uses_argument_separator`, `native_completion_insertion_listing_and_typeahead`, `quoted_directory_completion_keeps_plain_component_open` | Extra slash on a directory symlink / ディレクトリのリンクに余分なスラッシュ |
+| `picker_expansion_keeps_preview_order_after_directory_changes` | 80 vs 81 entries / 候補数の差 |
+| `reverse_search_accepts_same_escaped_command_as_bash` | Timed out waiting for `selected=second-foo bar` / 期待する出力に到達せず |
+| `styled_prompt_echo_and_midline_edit` | Prompt redrawn during edit / 編集時にプロンプトを再描画 |
+| `alt_enter_edits_multiline_as_one_draft` | Missing `firstX` file / 期待したファイルなし |
+
+Separately `test_export_completion_tab_submits_array_variable_name` intermittently
+missed the `selection` file on two trial builds. Repeating the single test
+12 times each on `base` and `lex3` produced six errors each. It passed in
+the final run. No test expectations were relaxed.
+
+静的配布版で関連 50 試験が通った。GNU 版の全体試験では失敗 12、エラー 1、
+スキップ 10。変更前と失敗・エラーの名前と
+件数が一致し、後から追加した 3 試験も変更前で個別に通った。原因は未確定。
+試作で別途失敗した環境変数の補完は、変更前と試作を各 12 回試すとともに
+6 回ファイルが見つからなかった。最終実行では成功した。期待値は緩めていない。
+
 ## 2026-12-30 · A function larger than its read buffer / 読み込みバッファを超える関数
 
 On Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/lex5` (`0995955`,
