@@ -1,5 +1,27 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pr150-pipe-control"></a>
+## 2026-12-30 · Multiline command substitution control / 複数行のコマンド置換の対照試験
+
+PR #150 review, Linux x86-64 WSL2, Ryzen 9 5950X, C.UTF-8. Pipe
+`if false; then\n`, then `x=$(\n: i)\n` with `i` replaced by 0 through
+N−1, followed by `fi\necho OK\n`. Launch without arguments, pass the
+whole input to `subprocess.run`, and check only `OK` plus a newline,
+status 0 and empty stderr. Rotate the order for eight launches per
+program and discard the first. GNU builds use `cargo build --release --locked`.
+
+| Assignments | Main 15e8240, ms | Proposed 8a35c85, ms | GNU Bash 5.3.20, ms |
+|---:|---:|---:|---:|
+| 96 | 10.104 | 10.647 | 2.614 |
+| 192 | 32.706 | 32.732 | 3.273 |
+| 384 | 140.520 | 133.376 | 4.800 |
+
+This separate input still scales poorly on both revisions. The PR
+optimizes standalone array, subshell and function headers.
+パイプで複数行のコマンド置換を含む代入を繰り返した。新旧ともに文数を
+倍にすると処理時間は約4倍に近づいた。配列・サブシェル・関数の開始行を
+短縮した今回の処理とは別の入力で、未解決の対照例として記録する。
+
 <a id="perf-loop-1230"></a>
 ## 2026-12-30 · Combined native release check / 一連の改善後の配布版
 

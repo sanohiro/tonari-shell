@@ -1,5 +1,62 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Separate observations during PR #150 review / PR #150 のレビューで確認した別件
+
+Reproduced with both `/tmp/tonari-merge.AAllJdQs/base-release` (`15e8240`)
+and `head-release` (`8a35c85` in the same directory), `5.2.0(1)-tonari`
+on Linux x86-64 WSL2, C.UTF-8. Reference GNU Bash 5.3.20. Both
+revisions exhibit these differences. Causes remain unconfirmed.
+
+- `a=1; printf '<%s>' "${a[@]}$((a++))" "$a"` prints `<21><2>`
+  instead of `<11><2>`. With `unset a` and
+  `printf '<%s>' "${a[@]}${a:=new}" "$a"` it prints `<newnew><new>`
+  instead of `<new><new>`. The first expansion appears to see the later
+  write. With `check` as `$0`, `"${00}" "${#00}" "${00:0:2}"` also
+  gives `<><0><>` instead of `<check><5><ch>` without `set -u`.
+- Feed the script below on stdin, first through a pipe and then from a
+  regular file. Bash prints `1:E` with a here-document warning both
+  times. Tonari does the same on the pipe and prints `2:z` without a
+  warning on the file.
+- For the quoted form, send `a="$(cat <<E\nx\nE)"\nread x\n:\necho "got $x $a"\n`
+  with actual newlines through either input. Bash prints `got : x` and
+  Tonari prints `got  x`. The line containing `:` should reach `read`.
+- With `sep=:; declare -n IFS=sep; f(){ sep=Y; }; g(){ printf "<%s>" "$*"; }`,
+  run `sep=, msg=$(f <<< x; g left right) eval 'printf "%s\n" "$msg"'`
+  twice in a loop. Both Tonari versions print `<leftYright>` twice.
+  GNU Bash prints `<left:right>` twice.
+- A piped `if false; then` containing repeated multiline `x=$(` assignments
+  still shows increasing work per statement. See the
+  [separate control](benchmarks.md#pr150-pipe-control).
+
+```sh
+{
+a=$(cat <<E
+a
+E)
+read x
+echo "1:$x"
+exit
+}
+E
+)
+read y
+echo "2:$y"
+exit
+}
+z
+```
+
+Linux x86-64 WSL2、C.UTF-8 で変更前後の両方に再現した。引用した
+`${a[@]}` に続けて同じ変数を書き換えると、スカラーや未設定の変数では
+先の展開にも変更後の値が現れた。`${00}` とその長さ・部分文字列は
+`set -u` なしでも `$0` と異なる。上の入力は通常ファイルを標準入力にした
+ときだけ、パイプなら `read` に渡る `E` が渡らず、後の `z` まで進んだ。
+引用付きの短縮終端ではどちらの入力でも `:` の行が `read` に渡らなかった。
+`IFS` を名前参照にした上記の例では、結合に使われた文字が Bash の
+`:` に対して `Y` だった。パイプで複数行のコマンド置換を繰り返す場合も、
+変更前後ともに文あたりの時間が増えた。
+いずれも原因未確認で、今回の変更とは別に記録する。
+
 ## 2026-12-30 · Combined verification after #149 / #149 後のまとめての検証
 
 Compared the code at `6a1bd74` and review tree `539c8a33` on Linux
