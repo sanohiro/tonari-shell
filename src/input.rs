@@ -542,7 +542,7 @@ pub(crate) fn still_open(
     let line = text.as_bytes();
     let plain = |b: &u8| !b.is_ascii() || b.is_ascii_alphanumeric() || b" _-+:./=,\t\n".contains(b);
     match reason {
-        Some(CompoundEnd(close)) => {
+        Some(CompoundEnd(close, _)) => {
             // A complete, independent command with no outer terminator can only
             // extend the pending body. Never defer quotes, here-docs or syntax errors.
             if close == "esac" {
@@ -722,6 +722,7 @@ struct BodyFragment {
     here: Option<parser::HereDocHint>,
     in_case_arm: bool,
     elif: bool,
+    short_header: bool,
     nested: Option<Box<BodyFragment>>,
 }
 
@@ -767,6 +768,27 @@ fn may_be_complete(line: &str) -> bool {
     single % 2 == 0 && double % 2 == 0 && group == 0 && !line.contains("<<")
 }
 
+// Exact standalone headers cannot close their enclosing command. Record the
+// pending delimiter and let the fragment parser check the original text.
+fn body_opener(line: &str) -> Option<parser::Incomplete> {
+    use parser::Incomplete::*;
+    let header = line.trim_matches([' ', '\t', '\n']);
+    if header == "(" {
+        Some(Subshell)
+    } else if let Some(name) = header.strip_suffix("=(") {
+        crate::word::is_identifier(name.strip_suffix('+').unwrap_or(name))
+            .then_some(Message("unfinished array assignment"))
+    } else if parser::opens_function(header) {
+        Some(if header.ends_with('{') {
+            CompoundEnd("}", 0)
+        } else {
+            Message("expected a function body")
+        })
+    } else {
+        None
+    }
+}
+
 impl BodyFragment {
     // The most recent lexer result may belong to a fragment rather than
     // the whole command. Finished fragments retain no lexical context.
@@ -795,11 +817,11 @@ impl BodyFragment {
     ) -> bool {
         let more = self.extend(*reason, before, line, session, true);
         if more
-            && matches!(reason, Some(parser::Incomplete::CompoundEnd("then")))
+            && let Some(parser::Incomplete::CompoundEnd("then", room)) = *reason
             && self.text.is_empty()
             && !blank_or_comment(line, session)
         {
-            *reason = Some(parser::Incomplete::CompoundEnd("elif"));
+            *reason = Some(parser::Incomplete::CompoundEnd("elif", room));
         }
         more
     }
@@ -812,28 +834,47 @@ impl BodyFragment {
         session: &Session,
         outer: bool,
     ) -> bool {
-        let close = match reason {
-            Some(parser::Incomplete::CompoundEnd(close)) => close,
+        let (close, room) = match reason {
+            Some(parser::Incomplete::CompoundEnd(close, room)) => (close, room),
             // A complete command has balanced parentheses, so it cannot
             // supply the one that ends a subshell or substitution.
             Some(
                 parser::Incomplete::Subshell
                 | parser::Incomplete::Message("unterminated command substitution"),
-            ) if before >= LONG_GROUP => ")",
+            ) if before >= LONG_GROUP => (")", 0),
             _ => return still_open(reason, line, session),
         };
         if self.text.is_empty() {
             self.inner = None;
             self.in_case_arm = false;
             self.elif = false;
+            self.short_header = false;
             self.nested = None;
             self.here = None;
+            if before != 0
+                && line.len() < room
+                && close != "esac"
+                && !session.reads_aliases()
+                && let Some(reason) = body_opener(line)
+                // A small native stack can hit the parser's stack guard
+                // before the syntax depth limit. Keep a full segment free.
+                && crate::stack::has_parser_headroom()
+            {
+                self.short_header = true;
+                self.inner = Some(reason);
+                self.text.push_str(line);
+                return true;
+            }
         }
         if self.text.is_empty()
             && (still_open(reason, line, session)
                 || close == ")"
                     && may_be_complete(line)
-                    && still_open(Some(parser::Incomplete::CompoundEnd(close)), line, session))
+                    && still_open(
+                        Some(parser::Incomplete::CompoundEnd(close, 0)),
+                        line,
+                        session,
+                    ))
         {
             return true;
         }
@@ -873,9 +914,13 @@ impl BodyFragment {
         // Lines of the fragment are parsed again and again. Give up before that
         // costs more than a small part of one parse of the whole command.
         let branch = self.elif;
-        if (close == ")" || branch)
-            && ((self.text.len() + line.len()).saturating_pow(2) > before
-                || self.here.as_ref().is_some_and(|h| h.may_close_group(line)))
+        // Each nested level needs at least one input byte without aliases.
+        // Return to the outer parser before it can hit the nesting limit.
+        // This also bounds prefix reparsing inside a long subshell.
+        if self.short_header && self.text.len() + line.len() >= room
+            || (close == ")" || branch)
+                && ((self.text.len() + line.len()).saturating_pow(2) > before
+                    || self.here.as_ref().is_some_and(|h| h.may_close_group(line)))
         {
             self.text.clear();
             self.here = None;
@@ -895,7 +940,7 @@ impl BodyFragment {
             // header otherwise triggers a parse of the growing outer body.
             if outer
                 && self.text.len() >= 4096
-                && matches!(self.inner, Some(parser::Incomplete::CompoundEnd(_)))
+                && matches!(self.inner, Some(parser::Incomplete::CompoundEnd(..)))
             {
                 if self
                     .nested
@@ -917,8 +962,8 @@ impl BodyFragment {
         if close == "esac"
             && self.in_case_arm
             && !line.contains("esac")
-            && matches!(self.inner, Some(parser::Incomplete::CompoundEnd("esac")))
-            && still_open(Some(parser::Incomplete::CompoundEnd("")), line, session)
+            && matches!(self.inner, Some(parser::Incomplete::CompoundEnd("esac", _)))
+            && still_open(Some(parser::Incomplete::CompoundEnd("", 0)), line, session)
         {
             return true;
         }
@@ -938,7 +983,7 @@ impl BodyFragment {
                         self.text.clear();
                     } else {
                         self.in_case_arm = true;
-                        self.inner = Some(parser::Incomplete::CompoundEnd("esac"));
+                        self.inner = Some(parser::Incomplete::CompoundEnd("esac", 0));
                     }
                     return true;
                 }
@@ -973,14 +1018,14 @@ impl BodyFragment {
             }
             Err(parser::Error::Incomplete(reason)) => {
                 if branch
-                    && matches!(reason, parser::Incomplete::CompoundEnd("elif"))
+                    && matches!(reason, parser::Incomplete::CompoundEnd("elif", _))
                     && parser::validate_tail(&format!("{}\nfi", self.text), session, 1, false)
                 {
                     self.text.clear();
                     return true;
                 }
                 if close == "esac"
-                    && matches!(reason, parser::Incomplete::CompoundEnd("esac"))
+                    && matches!(reason, parser::Incomplete::CompoundEnd("esac", _))
                     && !self.in_case_arm
                     && line.contains(')')
                     && parser::session_source_at(
@@ -1417,7 +1462,7 @@ fn run(
                 && matches!(
                     result,
                     Err(parser::Error::Incomplete(parser::Incomplete::CompoundEnd(
-                        _
+                        ..
                     )))
                 )
                 && !session.reads_aliases()

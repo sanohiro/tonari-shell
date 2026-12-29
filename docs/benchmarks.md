@@ -1,5 +1,48 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pipe-fragments-1230"></a>
+## 2026-12-30 · Body fragments on stdin / パイプ内の複合コマンド
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, C locale. rustc 1.96.0
+GNU `cargo build --release --locked`. `74072cd` → tree `75579b19`,
+file / .text 4,058,592 / 3,468,017 → 4,059,424 / 3,468,849 bytes.
+Interleave processes and check `END`, empty stderr and status zero.
+The first column starts after a readiness marker. Both timings include
+EOF and exit. Median ms with candidate range. Other builds were active.
+
+```sh
+taskset -c 18 python3 tools/bench_input_followups.py --fragments --runs 9 "$old" "$new" "$bash53"
+```
+
+| Body | Started, old / new [min, max] / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| array 64 | 4.617 / 2.309 [2.149, 3.073] / 2.328 | 5.428 / 3.394 / 3.825 |
+| subshell 64 | 4.719 / 2.136 [1.957, 2.310] / 1.982 | 4.967 / 3.028 / 3.385 |
+| function 64 | 5.220 / 2.251 [2.216, 2.859] / 2.297 | 5.367 / 3.448 / 3.683 |
+| array 128 | 12.889 / 3.234 [2.883, 4.098] / 3.014 | 12.505 / 3.996 / 4.621 |
+| subshell 128 | 11.942 / 2.684 [2.411, 3.113] / 2.729 | 12.430 / 3.807 / 3.842 |
+| function 128 | 14.119 / 3.202 [2.943, 4.163] / 2.990 | 15.384 / 3.635 / 4.445 |
+| array 256 | 37.029 / 4.398 [4.208, 5.120] / 4.266 | 39.898 / 5.684 / 4.992 |
+| subshell 256 | 36.284 / 3.702 [3.488, 4.210] / 3.417 | 36.617 / 4.043 / 3.638 |
+| function 256 | 44.758 / 4.737 [4.395, 4.891] / 4.637 | 46.918 / 5.815 / 5.353 |
+| single-line 256 | 4.315 / 4.097 [4.025, 5.039] / 4.003 | 5.095 / 4.357 / 4.509 |
+| nested 256 | 11.947 / 10.920 [8.587, 17.248] / 7.695 | 7.968 / 7.699 / 5.438 |
+
+For the visible response, keep each shell open, write the same 256-command
+payload after `echo READY` and time the write through the `END` line.
+After one warm-up, 11 rotated samples gave 35.931 / 2.761 / 2.765 for
+arrays, 32.720 / 1.817 / 1.760 for subshells and 42.360 / 2.780 / 3.031
+for functions. In the initial trial, `rchar` and `syscr` in
+`/proc/PID/io` increased by the same number in both shells and both
+Tonari builds, 4,635 / 2,843 / 4,891 respectively. Keep the parser
+change. One read per byte still limits throughput compared to Bash.
+The nested control remains above target. No `perf` or `strace` available.
+
+最初の列は起動済みのシェルに入力を渡して終了まで、次の列は起動込み。
+別途 256 件で次の出力までを測った。読み込み回数はバイト数と同じで変わらず、
+短いコマンドの集まりでは外側の再解析を省く効果が大きかった。Bash と同様、
+1 バイトずつの読み取りが残り、入れ子の対照例も目標に届かない。
+
 <a id="long-ifs-1230"></a>
 ## 2026-12-30 · Repeated IFS lookups / 長い IFS の再検索
 

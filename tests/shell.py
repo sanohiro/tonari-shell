@@ -336,11 +336,30 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                     p = subprocess.run([sh], input=source.encode(), env=self.env, capture_output=True, timeout=5)
                     self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
 
+    def test_pipe_body_fragments_return_stdin_to_read(self):
+        for body, show, expected in (
+            ("a=(\n'fi' 'x y'\n)\na+=(\n')'\n)", 'printf "<%s>" "${a[@]}"; ', b"<fi><x y><)>"),
+            ("(\ncat <<'END'\nfi )\nEND\n)", "", b"fi )\n"),
+            ("f() {\nprintf fn\n}", "f; ", b"fn"),
+            ("function f {\nprintf fn\n}", "f; ", b"fn"),
+            ("f()\n{\nprintf fn\n}", "f; ", b"fn"),
+        ):
+            script = (f"if :; then\n{body}; fi; {show}IFS= read -r data\n"
+                      "echo BAD\nprintf '[%s]\\n' \"$data\"\n")
+            for shell in self.shells_for():
+                with self.subTest(shell=shell, body=body):
+                    p = subprocess.run([shell], input=script.encode(), env=self.env, cwd=self.cwd,
+                                       capture_output=True, timeout=5)
+                    self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected + b"[echo BAD]\n", b""))
+
     def test_piped_compound_commands_are_read_once(self):
         # A pipe is parsed line by line. Rereading the whole command for every
         # command in parentheses or escaped quote took minutes at these sizes.
         n = 12000
         cases = (
+            ("if false; then\n" + "a=(\n'x y' z\n)\n(\n:\n)\nf() {\n:\n}\n" * 3000 + "fi\necho end\n", b"end\n"),
+            ("if false; then\n(\n" + "if false; then\n:\nfi\n" * n + ")\nfi\necho end\n", b"end\n"),
+            ("{ " * 510 + "\n" + ":\n" * n + "}; " * 510 + "\necho end\n", b"end\n"),
             *((opening + "\n" + f"if [ $x = a ]; then\n echo b\nfi\n" * n + "echo end\n" + closing + "\n", b"end\n")
               for opening, closing in (("(", ")"), ("y=$(", ")\necho $y"), ("cat <(", ")"), ("f() (", ")\nf"))),
             ('y="' + "".join(f'"\\"{i}\\" $x ${{x}}\n'[1:] for i in range(n)) + '"\necho ${#y}\n', None),
@@ -353,10 +372,29 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                 stdout = b"%d\n" % sum(len(f'"{i}" z z\n') for i in range(n))
             self.assertEqual(r.stdout, stdout)
 
+    def test_piped_openers_check_outer_syntax_depth(self):
+        # The final header reaches Tonari's nesting limit before EOF.
+        for depth, header in ((511, b"("), (511, b"f() {"), (511, b"f()"),
+                              (509, b"f() {\n("), (509, b"(\n(\n(")):
+            with self.subTest(depth=depth, header=header):
+                p = subprocess.Popen([TONARI], env=self.env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    p.stdin.write(b"{ " * depth + b"\n" + header + b"\n")
+                    p.stdin.flush()
+                    self.assertEqual(p.wait(timeout=5), 2)
+                finally:
+                    p.kill()
+                    out, err = p.communicate()
+                self.assertEqual(out, b"")
+                self.assertIn(b"shell syntax nesting limit exceeded", err)
+
     def test_piped_syntax_errors_do_not_wait_for_more_input(self):
         for source in (b"if true; then :\nelse :\nelif true\n", b"if true; then\nelif true; then\n",
                        b"if false; then :\nelif true; then :\nelse :\nelif true; then\n",
                        b"if false; then :\nelif true; then\nelif true; then\n",
+                       b"if :; then\na=(\nx\n); fi; )\n", b"if :; then\n(\nfi\n",
+                       b"if :; then\nf() {\n;\n", b"if :; then\nf()\n:\n",
                        b"case x in\na) case y in\n b) :;;\n esac\n fi\n", b'echo "a\n\\\0x\n'):
             for shell in self.shells_for() if b"\0" not in source else (TONARI,):
                 with self.subTest(shell=shell, source=source):

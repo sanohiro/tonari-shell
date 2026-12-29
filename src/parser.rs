@@ -249,7 +249,8 @@ pub enum Incomplete {
     DoubleQuote,
     AnsiQuote,
     CasePattern,
-    CompoundEnd(&'static str),
+    // Terminator and remaining syntax depth available to a body fragment.
+    CompoundEnd(&'static str, usize),
     Subshell,
 }
 
@@ -299,7 +300,7 @@ impl Error {
             Self::Incomplete(Incomplete::DoubleQuote) => "unterminated double quote",
             Self::Incomplete(Incomplete::AnsiQuote) => "unterminated dollar-single-quoted string",
             Self::Incomplete(Incomplete::CasePattern) => "expected ')' after case pattern",
-            Self::Incomplete(Incomplete::CompoundEnd(_)) => "unfinished compound command",
+            Self::Incomplete(Incomplete::CompoundEnd(..)) => "unfinished compound command",
             Self::Incomplete(Incomplete::Subshell) => "unfinished subshell",
             Self::NulByte => "NUL in command text",
             Self::ArithmeticClose => "invalid closing parenthesis in arithmetic expression",
@@ -819,6 +820,8 @@ fn with_source_lines<T>(source: &str, lex: impl FnOnce() -> T) -> T {
     result
 }
 
+const MAX_SYNTAX_DEPTH: usize = 512;
+
 struct Reader {
     // Syntax-only file reads can refill after a complete lexical newline.
     // All spans remain relative to this reader's source.
@@ -1006,7 +1009,7 @@ impl Reader {
 
     fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         // Generated configure and eval scripts can legitimately nest hundreds of lists.
-        if self.depth >= 512
+        if self.depth >= MAX_SYNTAX_DEPTH
             || self.depth >= 8 && self.depth.is_multiple_of(8) && crate::stack_budget_exceeded()
         {
             return Err(Error::Invalid("shell syntax nesting limit exceeded"));
@@ -1185,18 +1188,20 @@ impl Reader {
         })
     }
 
+    fn unfinished_body(&self, end: &'static str) -> Error {
+        Error::Incomplete(Incomplete::CompoundEnd(end, MAX_SYNTAX_DEPTH - self.depth))
+    }
+
     fn expect(&mut self, keyword: &'static str) -> Result<(), Error> {
         if self.keyword() == Some(keyword) {
             self.tokens.pop_front();
             Ok(())
         } else if self.peek().is_none() {
-            Err(Error::Incomplete(
-                if matches!(keyword, "}" | "fi" | "done" | "esac") {
-                    Incomplete::CompoundEnd(keyword)
-                } else {
-                    Incomplete::Message("unfinished compound command")
-                },
-            ))
+            if matches!(keyword, "}" | "fi" | "done" | "esac") {
+                Err(self.unfinished_body(keyword))
+            } else {
+                Err(Error::incomplete_message("unfinished compound command"))
+            }
         } else {
             Err(Error::Invalid("unexpected token in compound command"))
         }
@@ -1768,7 +1773,7 @@ impl Reader {
         self.alias_at(false, Some(&[]))?;
         let pattern = match self.operand() {
             Some(Token::Word(word)) => CasePattern::new(word.word),
-            None => return Err(Error::Incomplete(Incomplete::CompoundEnd("esac"))),
+            None => return Err(self.unfinished_body("esac")),
             _ => return Err(Error::Invalid("expected a case pattern")),
         };
         self.alias_at(false, Some(&[]))?;
@@ -1852,7 +1857,7 @@ impl Reader {
             // Distinguish this boundary from an else body or an empty then.
             if self.tokens.is_empty() {
                 let boundary = if body.is_empty() { "then" } else { "elif" };
-                return Err(Error::Incomplete(Incomplete::CompoundEnd(boundary)));
+                return Err(self.unfinished_body(boundary));
             }
             branches.push((exact_box(condition), exact_box(body)));
             if self.keyword() != Some("elif") {

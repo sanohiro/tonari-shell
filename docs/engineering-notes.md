@@ -1,5 +1,76 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Small commands inside an open body / 複合コマンド内の短い入力
+
+In `input::BodyFragment::extend`, a standalone `a=(`, `a+=(`, `(` or
+function header restarted parsing at the beginning of the enclosing
+condition or loop. The sum of those prefixes grew quadratically.
+[mvdan/sh's assignment parser](https://github.com/mvdan/sh/blob/v3.11.0/syntax/parser.go#L1606-L1646)
+and GNU Bash 5.3 `parse.y` (`parse_compound_assignment`) keep track of
+the local construct. Tonari remembers the expected delimiter and validates
+the original fragment. It still parses the complete command before running
+it. Keep aliases, history expansion, case patterns and closing parentheses
+with their original readers.
+
+`a=(`、`a+=(`、`(` や関数の定義開始行が単独で現れると、毎回外側の条件文や
+ループの先頭から解析していた。内側の終端を覚えて原文の断片を検証し、実行前は
+全体を解析する。別名、履歴展開、case のパターン、外側の閉じ括弧に関わる
+入力は従来の経路で読む。
+
+Review of tree `a31573ca` found the same repeated work moved into a
+long inner subshell. With 800 inner `if` commands it went from 14.2
+to 429.3 ms. A fixed cap and a check for two more levels (`5af9c2cb`)
+still delayed syntax errors across multiple headers. It also forced
+the parent to parse even plain commands again at depth 510.
+Carry the remaining syntax depth in `CompoundEnd` and bound the new
+fragment by that many bytes, since each nested level consumes at least
+one byte with alias expansion off. Keep ordinary command handling even
+at depth 510. Near the native stack floor the full parser must see
+the header too. On the GNU build `feea8dae` with `ulimit -s 512`,
+207 opening braces followed by `(` on a new line delayed a diagnostic
+until EOF. The depth depends on the build and stack. Check by flushing
+the pipe without closing the writer.
+
+初版は内側に長いサブシェルを置くと同じ再解析を起こした。固定長の上限と
+残り 2 段の確認だけでは、複数行にまたがる入れ子のエラー通知が遅れ、
+深さ 510 の単純な入力でも毎行再解析された。残りの深さを伝えて断片のバイト数を
+制限し、スタックの余裕が少ないときは外側で解析する。上記の行数はビルドに
+依存する。書き込み側を開いたまま診断を確認する。
+
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k piped_ -k pipe_body`
+and the [pipe benchmarks](benchmarks.md#pipe-fragments-1230).
+The tests check the next `read`, status, long nested groups and prompt
+errors with the writer open.
+
+上記の試験で次の `read` が受け取る行、終了状態、大きな入れ子、
+書き込み側を閉じる前の構文エラーを確認できる。
+
+Independent review of tree `75579b19` passed 54 reduced-stack checks.
+A separate 24-run comparison at 512 and 768 KiB delayed all 24 nesting
+errors in `feea8dae`. Both `74072cd` and the final build gave 23 immediate
+errors and one genuinely incomplete command, verified by closing stdin.
+The 13 focused tests passed with both GNU Bash references, as did 72
+checks of the next reader.
+
+スタックを制限した独立レビュー 54 件が通過。別に 24 回確認したところ、
+中間版では 24 回ともエラーが遅れた。変更前と修正後は各 23 回が即時に
+エラーとなり、残り 1 回は EOF でも深さ超過がないことを確認した。
+両方の Bash で関連試験 13 件と次の読み手の確認 72 件が通過した。
+
+## 2026-12-30 · Open pipe diagnostics / 閉じていないパイプの診断
+
+On Pengwin WSL2 x86-64 write `if :; then\na=(\n;\n` to a pipe, flush
+and leave the writer open. Bash 5.2.37 and 5.3.20 report the syntax error
+on stderr while waiting. Tonari 1.0.2 at `6a1bd74`
+(`/tmp/tonari-pr149.Ry2gRMHF/fixed`, `5.2.0(1)-tonari`) also waits,
+but the diagnostic only appears after `)` or EOF. Reproduced with a
+250 ms open-writer check. No body command ran. Cause unconfirmed.
+
+上記の入力をパイプに書き、書き込み側を閉じずに 250 ms 待った。
+両方の Bash は構文エラーを直ちに標準エラーに出し、入力を待ち続けた。
+Tonari は `)` または EOF まで診断が出なかった。変更前から再現し、本文は
+実行されていない。原因未確認。
+
 ## 2026-12-30 · Repeated IFS lookups / 長い IFS の再検索
 
 In `word::separators`, `!` and `a` used the same one of 64 slots. Alternating
