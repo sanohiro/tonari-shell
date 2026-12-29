@@ -1,5 +1,65 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Two bytes before decoding / 復号前に 2 バイトを調べる
+
+`word::separators` can see the same UTF-8 final byte for `±`, `東`, `🌱`
+and `山`. Inspired by [memchr's byte pair filter](https://github.com/BurntSushi/memchr/blob/master/src/arch/generic/packedpair.rs#L17-L27),
+track the low six bits of each nonfinal IFS byte in a 64-byte table.
+ASCII-only sets fill the final-byte table directly.
+After a non-ASCII final-byte hit at a character boundary, there must be
+a preceding byte. A missing table entry rules out the delimiter. Two
+matching bytes still need a full scalar check, since separate characters
+can set both entries. This leaves single-character searches, short
+Unicode records and the large Unicode set cache unchanged.
+
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k mixed_ifs_byte_collisions`
+in a UTF-8 locale. The test uses three widths in one IFS and keeps `山` in
+the first field of both `set -- $v` and `read -r -a`. Independent review of
+`ad77b3e5` through the added fixtures in `da49d428` checked 306 first-byte
+and two-byte collision cases, 448 width combinations in both orders,
+576 other collisions and 19 boundary or failure cases.
+Incremental review of `7f70ae56` covered the ASCII loop and 180 cases on
+both builds including IFS changes, escaped input, cursor position and EOF.
+See the [filter trials](benchmarks.md#ifs-filter-1230).
+
+ASCII のみの IFS は各バイトを直接登録する。`±`、`東`、`🌱`、`山` は UTF-8 の末尾が同じ。
+IFS の各文字の末尾以外の
+バイトを下位 6 ビットで表に記録する。非 ASCII の文字の終端で候補に当たれば
+必ず直前のバイトがあり、表にない場合は復号せずに除外できる。別の文字が
+それぞれの表に一致することもあるので、残った候補は文字全体で確認する。
+単一の区切り文字、短い Unicode レコード、長い Unicode の IFS は従来通り。
+上記の試験では 3 種類の長さを混ぜ、単語分割と `read` の両方で `山` が
+最初のフィールドに残ることを確かめる。
+
+The final static build passed all 50 focused tests. On GNU, run
+`REFERENCE_BASH="$bash53" python3 tests/shell.py "$binary"` on both
+`9b7d008` and `7f70ae56` with the same 1,123 tests. The baseline had
+13 failures, two errors and ten skips. The final run had 12 failures,
+two errors and ten skips, all also seen on the baseline. Both runs
+included the intermittent missing `selection` file described below.
+The one extra baseline failure was the history recall timeout below.
+
+配布版で関連 50 件に合格。GNU 版は同じ 1,123 件を変更前後で実行し、
+変更前は失敗 13、エラー 2、スキップ 10、最終版は失敗 12、エラー 2、
+スキップ 10。失敗とエラーはすべて変更前にも発生し、両方で環境変数の
+補完試験が失敗した。変更前だけで発生した 1 件は次の履歴呼び出し。
+
+## 2026-12-30 · History recall during a baseline rerun / 変更前の履歴呼び出しの再試験
+
+Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/base` (`9b7d008`, Tonari 1.0.2,
+`5.2.0(1)-tonari`). During a full `tests/shell.py` rerun the Up key in the
+`truncate` subtest of `test_history_cold_prefix_stays_with_recalled_file`
+recalled `history >out; echo DON''E` from the preceding subtest instead of
+`echo 2499` after rewriting 2,500 rows. The wait timed out before the
+truncate step. It passed on the same binary in the earlier full run.
+Eight interleaved reruns per binary with `-k history_cold_prefix_stays`
+all passed on `9b7d008` and `7f70ae56`. Cause unconfirmed.
+
+変更前の同じ実行ファイルで全体試験を再実行した際、2,500 行の履歴を
+書き直した後の上矢印が `echo 2499` ではなく前の試験のコマンドを呼び出し、
+ファイルを空にする前にタイムアウトした。初回の全体試験と、変更前後を交互に
+各 8 回実行した個別試験では成功。原因未確認。
+
 ## 2026-12-30 · Separate observations during performance work / 性能改善中に見つけた別件
 
 Linux x86-64 WSL2, C.UTF-8. The following differences reproduced on

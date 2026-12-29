@@ -1,5 +1,122 @@
 # Startup and execution / 起動と実行性能
 
+<a id="ifs-filter-1230"></a>
+## 2026-12-30 · UTF-8 delimiter collisions / UTF-8 の区切り文字の衝突
+
+Linux x86-64 WSL2, Ryzen 9 5950X, same ext4 volume, Bash 5.3.20.
+Compare each trial to `9e68b0a` independently. Use
+`cargo build --release --locked` with rustc 1.96.0 for GNU and native
+musl PGO as in the [distribution check](#oss-musl-1230).
+The two extra cases use `山` in place of `🌱` in the [earlier workload](#mixed-ifs-1230)
+and 2,000 splits of `a:b;c/z` with 2,048 colons followed by `;/` as IFS.
+Check field count and the first and last fields or their lengths.
+
+```sh
+taskset -c 8 python3 tools/bench_scripts.py "$trial" --previous "$old" --bash "$bash53" \
+  --runs 13 --timing both --case runtime-ifs-5 --case mixed-ifs-ascii \
+  --case mixed-ifs-unicode --case mixed-ifs-shared --case mixed-ifs-last-byte --case mixed-ifs-collision
+taskset -c 12 python3 tools/bench_scripts.py "$trial" --previous "$old" --bash "$bash53" \
+  --runs 13 --timing both --case mixed-ifs-same-width --case mixed-ifs-long-ascii
+```
+
+Whole file / .text in bytes. Trial IDs are local trees.
+
+| Algorithm | GNU | musl |
+|---|---:|---:|
+| `9e68b0a` | 4,054,528 / 3,464,561 | 3,066,648 / 2,824,922 |
+| Last missed scalar `f86057c8` | 4,054,912 / 3,464,945 | 3,067,768 / 2,826,039 |
+| Width mask `99ccded4` | 4,055,256 / 3,465,265 | 3,066,776 / 2,825,056 |
+| Preceding byte `ad77b3e5` | 4,055,064 / 3,465,073 | 3,067,256 / 2,825,510 |
+| Direct ASCII setup + preceding byte `7f70ae56` | 4,056,472 / 3,466,481 | 3,067,448 / 2,825,719 |
+
+The one-entry miss cache cut `mixed-ifs-last-byte` from 3.261 to 1.860 ms
+in a running musl shell (Bash 13.140). It also raised `mixed-ifs-ascii`
+from 2.293 to 3.284 and `mixed-ifs-shared` from 2.741 to 4.026.
+A width mask per final byte cut the same collision from 3.548 to 1.761
+(Bash 14.488). Its `char_indices` setup cost 3.358 → 7.451 on long ASCII
+IFS (Bash 6.559). Both trials also slowed common splits on GNU, including
+the reversed 23-run `--timing started` pass. Reject both.
+The cache trial used CPUs 6 and 12 for GNU and musl. Reverse order on
+CPU 8 for the cache and 6 for the width mask.
+
+直前の不一致を覚えると、同じ文字が続く場合は速くなったが、通常の分割が
+遅くなった。末尾バイトごとに UTF-8 の長さを記録する案も、長い ASCII の IFS
+の準備で時間を使った。両案とも不採用。追加した 2 ケースでは、同じバイト数で
+末尾が一致する文字と、短いレコードで長い区切り文字列を使う場合を確認する。
+
+The preceding-byte filter (`ad77b3e5`) took the same-width musl case
+from 3.631 to 1.212 ms (Bash 13.369). But long ASCII IFS went from
+3.539 to 4.684 ms (Bash 6.965). Reversing order for 23 samples on CPU 6
+confirmed the loss, 3.526 → 4.537. Since ASCII bytes are all complete
+characters, fill that table directly in the final version.
+
+直前のバイトも調べると、文字の長さが同じ場合にも効いた。配布版で長い
+ASCII の IFS が約 3 割遅くなり、順序を逆にしても再現したので、ASCII だけなら
+文字境界の判定を省いて直接表に登録する。
+
+Final musl medians in ms. Each row pairs the previous implementation with
+the final version on the same CPU. The last two cases ran on CPU 12.
+
+| Case | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| `runtime-ifs-5` | 2.268 / 2.269 (2.650) / 16.299 | 2.614 / 2.569 / 16.881 |
+| `mixed-ifs-ascii` | 2.330 / 2.312 (2.398) / 16.083 | 2.679 / 2.713 / 17.273 |
+| `mixed-ifs-unicode` | 2.574 / 2.614 (2.782) / 17.698 | 2.952 / 2.932 / 18.589 |
+| `mixed-ifs-shared` | 2.667 / 2.651 (5.455) / 55.847 | 3.089 / 3.163 / 60.443 |
+| `mixed-ifs-last-byte` | 2.950 / 1.047 (1.141) / 12.352 | 3.300 / 1.329 / 13.209 |
+| `mixed-ifs-collision` | 1.021 / 0.994 (1.248) / 14.328 | 1.428 / 1.322 / 15.515 |
+| `mixed-ifs-same-width` | 3.249 / 1.053 (1.404) / 12.210 | 3.717 / 1.411 / 13.641 |
+| `mixed-ifs-long-ascii` | 3.135 / 2.263 (2.828) / 6.742 | 3.534 / 2.649 / 7.833 |
+
+With `--timing started --runs 23` and binaries reversed on CPU 6, musl
+last-byte collisions took 2.980 → 1.066, same-width 3.243 → 1.003 and long
+ASCII 3.056 → 2.198. Control medians changed by at most 0.074 ms.
+GNU took 3.022 → 1.006, 3.460 → 1.166 and 3.646 → 2.612 respectively
+in the original order. Keep the final version. The 64-slot cache still
+needs a full comparison if two different scalars alternate in one slot.
+
+表は配布版の中央値。バイナリの順序を入れ替えても 2 種類の衝突と長い ASCII
+の IFS が改善したため採用。長い Unicode の IFS で保存先が同じ文字が交互に
+来たときは、引き続き文字全体を再検索する。
+
+### Distribution from the original baseline / 開始時点からの配布版比較
+
+Build the original `9b7d008` and the final source with `sh tools/build-release.sh`.
+Repeat the [distribution commands](#oss-musl-1230) on CPU 12 with 11 samples
+for each script and ANSI case, 21 for history, 101 for prompt and startup.
+Medians in ms for running shells, new p95 in parentheses.
+
+| Case | Original | Final (p95) | Bash |
+|---|---:|---:|---:|
+| `literal-array-needle` | 69.669 | 0.949 (1.271) | 7.890 |
+| `ansi-output-printf` | 11.661 | 3.743 (6.013) | 87.391 |
+| `mixed-ifs-shared` | 13.008 | 2.929 (3.119) | 60.145 |
+| `mixed-ifs-last-byte` | 2.658 | 1.144 (1.252) | 13.529 |
+| `quoted-braces-1600` | 90.847 | 0.740 (1.097) | 0.833 |
+| `joined-word-4096` | 5.412 | 3.008 (3.069) | 6.398 |
+
+The final stripped static PIE has no NEEDED entries. Relative to `9b7d008`,
+the file grew by 1,664 bytes and .text by 1,527. The earlier final-byte
+loss is resolved. The 1,600-row quoted case still misses two thirds of Bash.
+With 32,768 history misses before the hit, paste to visible hint was 11.295 → 0.730
+(new range 0.593–0.855), repeat 0.312 → 0.293 and Backspace after a failed
+extension 10.953 → 0.127 (0.080–0.234). Dense ANSI parsing was 6.982 → 3.125
+(Bash 11.473), dense `@E` 3.177 → 1.628 (Bash 3.319). Short colored text
+cost 1.562 → 1.638 per 4,096 assignments, sparse 1.540 → 1.610 per 256.
+The gains on dense and alternating escapes outweigh these small losses.
+
+First prompt took 1.511 → 1.546 (Bash 2.269, just over two thirds).
+Reversing binaries on CPU 8 for 151 samples gave 1.457 → 1.441 (Bash
+2.210). Exec to prompt took 0.763 → 0.778 and 0.750 → 0.740. The `-c :`
+control took 0.257 → 0.264 and 0.249 → 0.257. No startup speedup.
+
+開始時点からの 8 件を配布版で再測定した。ファイル全体は 1,664 バイト増、
+機械語は 1,527 バイト増。上表は起動後の中央値と変更後の p95。末尾バイトの
+衝突による低下は解消。1,600 行の引用は Bash 比 2/3 に届かない。履歴候補、
+連続・交互のエスケープは改善した。短い色付き文字列とエスケープの少ない
+引用は少し遅くなった。プロンプトの差は計測順で逆転し、`-c :` は両方で
+7〜8 マイクロ秒増えた。起動の短縮は確認できない。
+
 <a id="oss-musl-1230"></a>
 ## 2026-12-30 · Distribution check after seven optimizations / 7 件の高速化後の配布版確認
 

@@ -9885,6 +9885,13 @@ read -r x y <<< "$v"; printf '<%s><%s>' "$x" "$y" """)
             expected = (f"<{left}><><{right}>" * 2) + f"<{left}><:{right}{sep}>"
             self.compare(source, 0, expected.encode(), minimum=(5, 3))
 
+        # Each of these delimiters ends in 0xb1, as does the non-delimiter 山.
+        left = "山" * 16
+        source = (f"IFS='±東🌱'; v='{left}±ab東cd🌱ef'; " +
+                  r"""set -- $v; printf '<%s>' "$@"
+read -r -a a <<< "$v"; printf '<%s>' "${a[@]}" """)
+        self.compare(source, 0, (f"<{left}><ab><cd><ef>" * 2).encode(), minimum=(5, 3))
+
     def test_count_pipeline(self):
         for name in ["alpha", "beta", "count"]:
             (self.cwd / name).touch()

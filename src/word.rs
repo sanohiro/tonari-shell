@@ -1852,12 +1852,21 @@ pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &st
             }
         }
     } else {
-        // ASCII entries are exact. Use the last byte of each UTF-8
-        // delimiter as a filter, then verify the complete scalar.
+        // The last byte identifies ASCII separators exactly. For UTF-8,
+        // filter on the preceding byte too before decoding the scalar.
         let mut candidates = [false; 256];
-        for (i, b) in ifs.bytes().enumerate() {
-            if ifs.is_char_boundary(i + 1) {
+        let mut prefix = [false; 64];
+        if ifs.is_ascii() {
+            for b in ifs.bytes() {
                 candidates[b as usize] = true;
+            }
+        } else {
+            for (i, b) in ifs.bytes().enumerate() {
+                if ifs.is_char_boundary(i + 1) {
+                    candidates[b as usize] = true;
+                } else {
+                    prefix[(b & 63) as usize] = true;
+                }
             }
         }
         for (i, b) in text.bytes().enumerate() {
@@ -1867,7 +1876,8 @@ pub(crate) fn separators(text: &str, ifs: &str, mut visit: impl FnMut(usize, &st
             let start = if b.is_ascii() {
                 i
             } else {
-                if !text.is_char_boundary(i + 1) {
+                if !text.is_char_boundary(i + 1) || !prefix[(text.as_bytes()[i - 1] & 63) as usize]
+                {
                     continue;
                 }
                 let c = text[..=i].chars().next_back().unwrap();
