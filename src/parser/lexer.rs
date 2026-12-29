@@ -210,6 +210,18 @@ fn dollar_word(
     if rest.starts_with('{') {
         let structural = |b: u8| b.is_ascii_alphanumeric() || b"_#{!:+-=?%/^,~@*".contains(&b);
         let mut end = rest.bytes().take_while(|&b| structural(b)).count();
+        // We already found the whole name in a simple ${identifier}.
+        if let Some(tail) = rest[end..].strip_prefix('}')
+            && is_identifier(&rest[1..end])
+        {
+            super::check_expansion_stack()?;
+            word.part(Part::Parameter {
+                name: parameter_name(&rest[1..end]),
+                quoted,
+            });
+            *chars = tail.chars();
+            return Ok(());
+        }
         if rest[end..].starts_with("\\\n") {
             while let Some(after) = rest[end..].strip_prefix("\\\n") {
                 end += 2 + after.bytes().take_while(|&b| structural(b)).count();
@@ -922,6 +934,32 @@ pub(super) fn quoted(
     double_quoted(chars, word, false)
 }
 
+fn quoted_literal_len(bytes: &[u8]) -> usize {
+    if matches!(bytes.first(), Some(b'"' | b'\\' | b'$' | b'`')) {
+        return 0;
+    }
+    if bytes.len() < 32 {
+        return bytes
+            .iter()
+            .position(|&b| matches!(b, b'"' | b'\\' | b'$' | b'`'))
+            .unwrap_or(bytes.len());
+    }
+    // Bound both searches. A nearby backtick must not cause another
+    // scan of the entire tail for the other three delimiters.
+    let mut offset = 0;
+    for block in bytes.chunks(512) {
+        let end = memchr::memchr3(b'"', b'\\', b'$', block).unwrap_or(block.len());
+        if let Some(i) = memchr::memchr(b'`', &block[..end]) {
+            return offset + i;
+        }
+        if end != block.len() {
+            return offset + end;
+        }
+        offset += block.len();
+    }
+    offset
+}
+
 fn double_quoted(
     chars: &mut Chars<'_>,
     word: &mut WordBuilder,
@@ -957,10 +995,7 @@ fn double_quoted(
             '`' => backquote(chars, word, true)?,
             _ => {
                 let rest = chars.as_str();
-                let end = rest
-                    .bytes()
-                    .position(|b| matches!(b, b'"' | b'\\' | b'$' | b'`'))
-                    .unwrap_or(rest.len());
+                let end = quoted_literal_len(rest.as_bytes());
                 word.literal(&start[..c.len_utf8() + end]);
                 *chars = rest[end..].chars();
             }

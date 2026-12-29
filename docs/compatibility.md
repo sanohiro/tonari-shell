@@ -1,5 +1,18 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+## 2026-12-30 · Continued history text / 履歴展開内の継続行
+
+In `tests/shell.py -k double_quote_continuation_inside_history`, `!!`
+inserts a backslash, newline and opening parenthesis after a continued dollar.
+GNU Bash 5.2.37 and 5.3.20 reported unexpected EOF in the `read` example.
+Feeding the expanded text literally consumes `a=wrong` as data. Tonari
+preserves this input boundary and the quoted here-document in the sibling
+test. See the [original witness](engineering-notes.md#2026-12-30--continued-dollar-before-a-backtick--行継続したドル記号とバッククォート).
+
+`!!` が行継続と開き括弧を挿入すると、上記の `read` の例で Bash 両版は
+入力末尾のエラーを出した。展開した文字列を直接与えた結果に合わせ、
+Tonari は `a=wrong` をデータとして渡す。引用したヒアドキュメントも同じ扱いにした。
+
 ## 2026-12-30 · UTF-8 field boundaries / UTF-8 の区切り
 
 In C.UTF-8, `IFS=月; read -ra a <<< "有月a"; printf '<%s>' "${a[@]}"`

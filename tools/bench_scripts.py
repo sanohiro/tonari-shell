@@ -1009,6 +1009,22 @@ CASES["aliases-200-list"] = listing_loop("alias -p", 100)
 CASES.update({
     "bindings-1000-prefix": eval_loop('compgen -A variable bench_var_99 >/dev/null',
                                      'compgen -A variable bench_var_999', "bench_var_999", count=500),
+    "quoted-continued": ('x="\n' + 'abc\\\n' * 4000 + '"\necho "${#x}"', "12001"),
+    "quoted-continued-name": ('abc=A\nx="\n' + 'abc$\\\n' * 800 +
+                              'abc"\necho "${#x}"', "804"),
+    **{f"quoted-lines-{n}": (
+        'false && x="\n' + "`: ` abcdefghijklmnopqrstuvwxyz\n" * n + '"\necho "$?"', "1")
+       for n in (200, 400, 800)},
+    **{f"quoted-braces-{n}": (
+        'shopt -s expand_aliases\nalias ll=ls\nv=ok\nx="\n' + 'abc ${v}\n' * n +
+        '"\necho "${#x}/$?"', f"{7*n + 1}/0") for n in (400, 800, 1600)},
+    **{f"quoted-scan-{label}": (
+        'v=x\n' + ('x="' + raw + '"\n') * count + 'echo "${#x}"', str(length))
+       for label, raw, count, length in [
+           ("long", "a" * 32768 + "$v", 32, 32769),
+           ("short", "ab$v", 2048, 3),
+           ("dense", "a${v}" * 128, 128, 256),
+       ]},
     "core-parse-functions": (function_source() + '; echo "$v"', "199"),
     "syntax-control": ("echo ok", "ok"),
     "core-copy-arithmetic": eval_loop('x=$((i+1))', 'echo "$x"', "20000", "x=0", 20000),

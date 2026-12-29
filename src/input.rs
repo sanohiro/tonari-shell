@@ -476,15 +476,41 @@ fn independent_assignment(line: &str) -> bool {
         let Some(i) = rest.find(['$', '"', '\\', '`', '\0', '\n']) else {
             return true;
         };
-        let next = &rest[i..];
-        let Some((name, tail)) = next.strip_prefix("${").and_then(|s| s.split_once('}')) else {
+        let Some(tail) = after_braced_name(&rest[i..]) else {
             return false;
         };
-        if !crate::word::is_identifier(name) {
-            return false;
-        }
         rest = tail;
     }
+}
+
+fn after_braced_name(text: &str) -> Option<&str> {
+    let (name, tail) = text.strip_prefix("${")?.split_once('}')?;
+    crate::word::is_identifier(name).then_some(tail)
+}
+
+// A dollar sign before a continued newline can introduce a substitution
+// on this line. Only the full parser knows where the enclosing quote ends.
+pub(crate) fn joined_quote(
+    reason: Option<parser::Incomplete>,
+    preceding: &[u8],
+    line: &str,
+) -> bool {
+    // A history expansion may insert several physical lines at once.
+    if !matches!(reason, Some(parser::Incomplete::DoubleQuote))
+        || !line
+            .trim_start_matches("\\\n")
+            .starts_with(['(', '{', '[', '$'])
+    {
+        return false;
+    }
+    // Only an expansion opener can change the quote context. A leading
+    // dollar may pair with the preceding one instead of opening $(...).
+    // Inspect a chain of empty continuations just once, at that token.
+    let mut rest = preceding;
+    while let Some(prefix) = rest.strip_suffix(b"\\\n") {
+        rest = prefix;
+    }
+    rest.len() < preceding.len() && rest.ends_with(b"$")
 }
 
 // After the parser identifies an open delimiter, ordinary physical lines
@@ -550,12 +576,20 @@ pub(crate) fn still_open(
             // check this physical line before reparsing the growing prefix.
             let mut bytes = line.iter();
             while let Some(&byte) = bytes.next() {
-                if matches!(byte, b'"' | 0 | b'`')
-                    || byte == b'\\' && bytes.next().is_none_or(|&b| b == 0)
+                if matches!(byte, b'"' | 0) || byte == b'\\' && bytes.next().is_none_or(|&b| b == 0)
                 {
                     return false;
                 }
-                if byte == b'$' && matches!(bytes.as_slice().first(), Some(b'(' | b'{' | b'[')) {
+                if byte == b'$'
+                    && bytes.as_slice().first() == Some(&b'{')
+                    && let Some(tail) = after_braced_name(&text[text.len() - bytes.len() - 1..])
+                {
+                    bytes = tail.as_bytes().iter();
+                    continue;
+                }
+                if byte == b'`'
+                    || byte == b'$' && matches!(bytes.as_slice().first(), Some(b'(' | b'{' | b'['))
+                {
                     return parser::double_quote_line(text, session);
                 }
             }
@@ -853,7 +887,12 @@ impl BodyFragment {
                     return true;
                 }
                 self.nested = None;
-            } else if still_open(self.inner, line, session) {
+            } else if !joined_quote(
+                self.inner,
+                &self.text.as_bytes()[..self.text.len() - line.len()],
+                line,
+            ) && still_open(self.inner, line, session)
+            {
                 return true;
             }
         }
@@ -1195,7 +1234,8 @@ fn run(
             // Preserve the enclosing lexer context when history is active.
             // Synthetic branch headers do not carry that context.
             let before = if session.histexpand { 0 } else { line_start };
-            if fragment.continues(&mut state.incomplete, before, line, session)
+            if !joined_quote(state.incomplete, &input[..line_start], line)
+                && fragment.continues(&mut state.incomplete, before, line, session)
                 || matches!(incomplete, parser::Incomplete::Subshell)
                     && line.contains(')')
                     && !session.reads_aliases()
@@ -1583,6 +1623,11 @@ fn text_units(
         }
         if !last
             && !expand_history
+            && !joined_quote(
+                state.incomplete,
+                &source.as_bytes()[start..end - line.len()],
+                line,
+            )
             && fragment.continues(
                 &mut state.incomplete,
                 end - line.len() - start,

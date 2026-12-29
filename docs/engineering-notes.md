@@ -1,5 +1,64 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Continued dollar before a backtick / 行継続したドル記号とバッククォート
+
+Linux x86-64 WSL2, `/tmp/tonari-oss-9b7d008/lex1`, Tonari 1.0.2
+(`5.2.0(1)-tonari`, trial source tree `eb2478d9`). Feed these lines on stdin.
+
+```bash
+v="$\
+(printf '%s' '`')"; read -r a  # `
+a=wrong
+echo "$v:$a"
+```
+
+The trial reproducibly printed a backtick and `:wrong`. Bash 5.2.37,
+5.3.20 and the previous Tonari printed a backtick and `:a=wrong` because
+`read` should consume that input. The standalone probe paired the literal
+backtick with the one in the comment, missing the actual closing quote.
+
+上の試作は標準入力で毎回バッククォートに続いて `:wrong` を出した。
+Bash 両版と変更前は `read` で次の行を読み `:a=wrong` を出す。
+継続行だけの解析がリテラルとコメントのバッククォートを対と解釈し、
+本来の閉じ引用符を見落とした。
+
+In the same build, `set -o history -H` and `v=cat` followed by the
+input below produced an event lookup error and `[]` instead of
+`[!NoSuchEvent]` on both stdin and PTY. The trial lost the here-document
+context. Reparse the line after the joined dollar, including across several
+empty continuations. Check `tests/shell.py -k double_quote_continuation_rechecks`.
+
+```bash
+x="$\
+(${v} <<'EOF'
+!NoSuchEvent
+EOF
+)"
+echo "[$x]"
+```
+
+同じ試作で履歴展開を有効にして上記を送ると、標準入力でも端末でもヒアドキュメントの
+文脈を失い、履歴検索エラーと `[]` になった。期待値は `[!NoSuchEvent]`。
+ドル記号から継続した次の行は元の文脈で解析する。空の継続行を挟む場合も試験した。
+
+The next trial (`/tmp/tonari-oss-9b7d008/lex4`, tree `d36eba6d`) had the
+same failures when `history -s` inserted the continued newline and opening
+parenthesis through `!!`. Skip leading continuations within expanded text
+as well. See `tests/shell.py -k double_quote_continuation_inside_history`.
+
+Following [simdjson's separate delimiter checks](https://github.com/simdjson/simdjson/blob/master/src/generic/stage1/json_string_scanner.h#L55-L65),
+bound both searches in `quoted_literal_len` to the same block. For complete
+backticks, reuse the physical line probe. A plain braced identifier cannot
+close a double quote even with aliases enabled. Independent review covered
+stdin, files, sourced text, interactive input and interruption. See the
+[measured scaling and rejected guards](benchmarks.md#quoted-lines-1230).
+
+次の試作でも履歴展開で継続行と開き括弧を挿入すると同じ問題が再現した。
+展開後の行頭にある継続も読み飛ばして判定する。通常文字列は同じ範囲内で
+区切りを探し、完結したバッククォートは物理行を検査する。単純な変数名は
+別名の有無によらず二重引用符を閉じない。標準入力、ファイル、読み込み、
+端末、中断を確認した。
+
 ## 2026-12-30 · Mixed field separators / 複数文字の IFS
 
 For `Word` expansion and `read`, combine [StringZilla's byte set](https://github.com/ashvardanian/StringZilla/blob/main/include/stringzilla/find/serial.h#L116-L121)

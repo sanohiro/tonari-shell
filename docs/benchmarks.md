@@ -1,5 +1,52 @@
 # Startup and execution / 起動と実行性能
 
+<a id="quoted-lines-1230"></a>
+## 2026-12-30 · Multiline double quotes / 複数行の二重引用符
+
+Ryzen 9 5950X, Linux x86-64 WSL2, C, rustc 1.96.0, `cargo build --release --locked`.
+GNU file / .text bytes, `a0c82b0` 4,051,752 / 3,462,257, final 4,053,688 /
+3,463,793. No macOS timing. Median ms over nine interleaved runs against Bash
+5.3.20. Lines contain a backtick command in a skipped branch. Braces expand
+a simple variable with alias expansion active. Scan cases are flat literals
+or short gaps. Controls join ordinary text and names across physical lines.
+
+```sh
+taskset -c 8 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case quoted-lines-200 --case quoted-lines-400 --case quoted-lines-800 \
+  --case quoted-braces-400 --case quoted-braces-800 --case quoted-braces-1600 \
+  --case quoted-scan-long --case quoted-scan-short --case quoted-scan-dense \
+  --case quoted-continued --case quoted-continued-name
+```
+
+| Case | Running, old / final (p95) / Bash | Launch, old / final / Bash |
+|---|---:|---:|
+| `quoted-lines-200` | 4.423 / 0.497 (0.694) / 0.419 | 6.580 / 1.846 / 2.003 |
+| `quoted-lines-400` | 22.770 / 1.029 (1.627) / 0.714 | 22.682 / 2.869 / 2.421 |
+| `quoted-lines-800` | 103.722 / 1.049 (1.339) / 0.804 | 83.053 / 2.423 / 2.461 |
+| `quoted-braces-400` | 7.543 / 0.654 (1.201) / 0.651 | 8.053 / 1.860 / 1.991 |
+| `quoted-braces-800` | 34.976 / 0.797 (0.972) / 0.720 | 34.464 / 2.043 / 2.161 |
+| `quoted-braces-1600` | 174.957 / 1.148 (1.590) / 1.087 | 162.380 / 2.594 / 3.256 |
+| `quoted-scan-long` | 2.451 / 2.037 (2.501) / 25.141 | 3.471 / 2.981 / 23.947 |
+| `quoted-scan-short` | 2.566 / 2.575 (2.706) / 2.648 | 3.443 / 3.444 / 3.603 |
+| `quoted-scan-dense` | 4.265 / 4.308 (4.922) / 4.157 | 4.115 / 4.025 / 5.395 |
+| `quoted-continued` | 0.546 / 0.612 (0.748) / 0.642 | 1.469 / 1.410 / 1.631 |
+| `quoted-continued-name` | 0.579 / 0.558 (0.615) / 0.453 | 1.186 / 1.227 / 1.365 |
+
+Guarding every continued line sent the 4,000-line control to 105.537 ms
+from 1.295 ms in a separate CPU 22 check. Guarding a continued dollar
+before *any* character still took 23.63 ms on 800 continued names vs
+0.34 ms when checking for expansion openers. Retain the bounded search
+and line probes with full parsing at ambiguous boundaries. Most short
+cases remain above two thirds of Bash time. Parameter-heavy text and
+backticks still require ordinary parsing of each expansion at the final
+closing quote. The long scan wins even though launch p95 reached 10.865 ms.
+
+バッククォートを実行しない分岐と、別名展開が有効なときの単純な変数展開を
+測った。行継続のたびに再解析する試作では 4,000 行が約 106 ms になった。
+展開の始まりを判定して再解析する版を採用した。短い入力の多くは Bash の
+2/3 という目標に届かない。閉じ引用符に到達した時点で各展開の通常解析が残る。
+表は起動済みと起動込みの各 9 回の中央値。
+
 <a id="mixed-ifs-1230"></a>
 ## 2026-12-30 · Multiple IFS characters / 複数文字の IFS
 

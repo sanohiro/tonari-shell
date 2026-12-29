@@ -10206,6 +10206,84 @@ show
             p = self.command(shell, source)
             self.assertEqual((p.returncode, p.stdout, p.stderr), (0, expected, b""))
 
+    def test_multiline_double_quote_keeps_substitutions_and_boundaries(self):
+        script = r"""v=ok
+x="start
+`printf first`
+`printf '%s' 'a"b'`
+`printf '%s' \
+last`
+end"
+shopt -s expand_aliases
+alias finish='printf done'
+y="start
+${v}${v}
+${missing:-"inner"}
+end"
+printf '<%s><%s>' "$x" "$y"
+finish
+"""
+        expected = b'<start\nfirst\na"b\nlast\nend><start\nokok\ninner\nend>done'
+        self.compare(script, 0, expected)
+        for shell in self.shells_for():
+            for source, status, output in [
+                (script, 0, expected),
+                ('printf before\nx="open\n`printf abc\n', 2, b'before'),
+            ]:
+                proc = subprocess.run([shell], input=source.encode(), capture_output=True,
+                                      cwd=self.cwd, env=self.env, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout), (status, output))
+                self.assertEqual(bool(proc.stderr), status != 0)
+
+    def test_double_quote_continuation_rechecks_the_next_physical_line(self):
+        # A continued dollar starts a command substitution. The closing
+        # quote and read below must run before another line is consumed.
+        for prefix, count in [('', 1), ('open\n', 1), ('open\n', 3)]:
+            joined = prefix + '$' + '\\\n' * count
+            read = ('v="' + joined +
+                    """(printf '%s' '`')"; read -r a # `
+a=wrong
+echo "$v:$a"
+""")
+            history = ('set -o history -H\nv=cat\nx="' + joined +
+                       """(${v} <<'EOF'
+!NoSuchEvent
+EOF
+)"
+echo "[$x]"
+""")
+            for source, output in [(read, prefix + "`:a=wrong\n"),
+                                   (history, "[" + prefix + "!NoSuchEvent]\n")]:
+                for shell in self.shells_for():
+                    proc = subprocess.run([shell], input=source.encode(), capture_output=True,
+                                          cwd=self.cwd, env=self.env, timeout=5)
+                    self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                     (0, output.encode(), b""), (shell, source))
+
+    def test_double_quote_continuation_inside_history_expansion(self):
+        # History inserts an extra continued newline before the opener.
+        setup = "set -o history -H\nv=cat\nhistory -s " + r"$'\\\n('" + '\nx="$\\\n'
+        for line, tail, expected in [
+            ("printf '%s' '`')\"; read -r a # `", 'a=wrong\necho "$x:$a"\n', b"`:a=wrong\n"),
+            (" ${v} <<'EOF'", '!NoSuchEvent\nEOF\n)"\necho "[$x]"\n', b"[!NoSuchEvent]\n"),
+        ]:
+            expanded = "\\\n(" + line + "\n"
+            for shell in self.shells_for():
+                proc = subprocess.run([shell], input=(setup + expanded + tail).encode(),
+                                      capture_output=True, cwd=self.cwd, env=self.env, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, expected, b""))
+            proc = subprocess.run([TONARI], input=(setup + "!!" + line + "\n" + tail).encode(),
+                                  capture_output=True, cwd=self.cwd, env=self.env, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                             (0, expected, expanded.encode()))
+
+    def test_double_quote_literal_block_boundaries(self):
+        for n in (30, 31, 32, 510, 511, 512, 513, 1023, 1024):
+            text = "雪" + "a" * n
+            source = 'v=ok; printf "<%s>" ' + " ".join(
+                '"' + text + end + '"' for end in ("", "$v", r'\"', '`printf tick`'))
+            self.compare(source, 0, "".join(f"<{text}{s}>" for s in ("", "ok", '"', "tick")).encode())
+
     def test_multiline_single_quote_keeps_input_boundaries(self):
         text = "雪\n" + "fi\n" * 700 + "😀"
         code = "v='" + text + "'\nprintf '%s' \"$v\"\n"
