@@ -1140,8 +1140,9 @@ fn paths(
             continue;
         }
         let end = rest.find('/').unwrap_or(rest.len());
-        let part = &rest[..end];
+        let mut part = &rest[..end];
         rest = &rest[end..];
+        let mut recursive = false;
         if options.globstar && part == "**" {
             while let Some(after) = rest.trim_start_matches('/').strip_prefix("**") {
                 if !(after.is_empty() || after.starts_with('/')) {
@@ -1152,35 +1153,51 @@ fn paths(
             }
             let trailing = !rest.is_empty() && rest.trim_start_matches('/').is_empty();
             rest = rest.trim_start_matches('/');
-            let mut found = Vec::new();
-            let mut pending = Vec::new();
-            for prefix in paths {
-                if std::path::Path::new(if prefix.is_empty() { "." } else { &prefix }).is_dir() {
-                    if !rest.is_empty() || !prefix.is_empty() {
-                        let root = if rest.is_empty() && !trailing && expanded && prefix != "/" {
-                            prefix.trim_end_matches('/')
-                        } else {
-                            &prefix
-                        };
-                        found.push(root.to_owned());
+            // Match the next wildcard while listing the directory for **.
+            // The stack visits siblings in a different order from the
+            // two-pass walk, so keep that walk for explicit unsorted output.
+            let next = rest.split('/').next().unwrap_or("");
+            if order::sort_mode(sorting).0 != "nosort"
+                && (has_magic(next, true) || options.extglob && extended::has_group(next))
+            {
+                recursive = true;
+                part = next;
+                rest = &rest[next.len()..];
+            } else {
+                let mut found = Vec::new();
+                let mut pending = Vec::new();
+                for prefix in paths {
+                    if std::path::Path::new(if prefix.is_empty() { "." } else { &prefix }).is_dir()
+                    {
+                        if !rest.is_empty() || !prefix.is_empty() {
+                            let root = if rest.is_empty() && !trailing && expanded && prefix != "/"
+                            {
+                                prefix.trim_end_matches('/')
+                            } else {
+                                &prefix
+                            };
+                            found.push(root.to_owned());
+                        }
+                        descendants(
+                            prefix,
+                            options.dotglob,
+                            &mut pending,
+                            Walk::Paths {
+                                terminal: rest.is_empty(),
+                                trailing,
+                                found: &mut found,
+                            },
+                        );
                     }
-                    descendants(
-                        prefix,
-                        rest.is_empty(),
-                        trailing,
-                        options.dotglob,
-                        &mut found,
-                        &mut pending,
-                    );
                 }
+                expanded = true;
+                // Adjacent globstars were collapsed above. Separated globstars may
+                // reach the same pathname through different matching components.
+                // Apply the requested ordering once, after the last component.
+                paths = found;
+                known_existing = rest.is_empty();
+                continue;
             }
-            expanded = true;
-            // Adjacent globstars were collapsed above. Separated globstars may
-            // reach the same pathname through different matching components.
-            // Apply the requested ordering once, after the last component.
-            paths = found;
-            known_existing = rest.is_empty();
-            continue;
         }
         let grouped = options.extglob && extended::has_group(part);
         if !grouped && !has_magic(part, true) {
@@ -1228,60 +1245,77 @@ fn paths(
         };
         let mut matched = Vec::new();
         let trailing = !rest.is_empty() && rest.bytes().all(|b| b == b'/');
-        for prefix in paths {
-            let dir = if prefix.is_empty() { "." } else { &prefix };
-            visit_names(
-                dir,
-                !rest.is_empty(),
-                options.globskipdots || options.ignore.is_some(),
-                if options.nocaseglob {
-                    directory::Prefix::Folded(literal_prefix.as_bytes())
-                } else {
-                    directory::Prefix::Exact(literal_prefix.as_bytes())
-                },
-                |raw, kind| {
-                    if required_extension.is_some_and(|suffix| !raw.to_bytes().ends_with(suffix)) {
-                        return;
-                    }
-                    let period = !options.dotglob || matches!(raw.to_bytes(), b"." | b"..");
-                    let matches = match &extended {
-                        Some(_) if folded_suffix.is_some() && raw.to_bytes().is_ascii() => {
-                            let bytes = raw.to_bytes();
-                            let suffix = folded_suffix.unwrap().as_bytes();
-                            (!period || !bytes.starts_with(b".") || part.starts_with('.'))
-                                && bytes.len() >= literal_prefix.len() + suffix.len()
-                                && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-                        }
-                        Some(group) => raw
-                            .to_str()
-                            .is_ok_and(|s| group.matches_in_locale::<false>(s, period)),
-                        None => {
-                            matcher
-                                .as_ref()
-                                .unwrap()
-                                .accepts(raw.to_bytes(), period, Some(raw))
-                        }
-                    };
-                    if !matches {
-                        return;
-                    }
-                    let Ok(name) = raw.to_str() else { return };
-                    let mut path = String::with_capacity(
-                        prefix.len()
-                            + name.len()
-                            + usize::from(collation != Collation::Bytes || !rest.is_empty()),
-                    );
-                    path.push_str(&prefix);
-                    path.push_str(name);
-                    if trailing {
-                        if kind != libc::DT_DIR && !std::path::Path::new(&path).is_dir() {
-                            return;
-                        }
-                        path.push_str(rest);
-                    }
-                    matched.push(path);
-                },
+        let skip_dots = options.globskipdots || options.ignore.is_some();
+        let filter = if options.nocaseglob {
+            directory::Prefix::Folded(literal_prefix.as_bytes())
+        } else {
+            directory::Prefix::Exact(literal_prefix.as_bytes())
+        };
+        let mut collect = |prefix: &str, raw: &CStr, kind| {
+            if required_extension.is_some_and(|suffix| !raw.to_bytes().ends_with(suffix)) {
+                return;
+            }
+            let period = !options.dotglob || matches!(raw.to_bytes(), b"." | b"..");
+            let matches = match &extended {
+                Some(_) if folded_suffix.is_some() && raw.to_bytes().is_ascii() => {
+                    let bytes = raw.to_bytes();
+                    let suffix = folded_suffix.unwrap().as_bytes();
+                    (!period || !bytes.starts_with(b".") || part.starts_with('.'))
+                        && bytes.len() >= literal_prefix.len() + suffix.len()
+                        && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+                }
+                Some(group) => raw
+                    .to_str()
+                    .is_ok_and(|s| group.matches_in_locale::<false>(s, period)),
+                None => matcher
+                    .as_ref()
+                    .unwrap()
+                    .accepts(raw.to_bytes(), period, Some(raw)),
+            };
+            if !matches {
+                return;
+            }
+            let Ok(name) = raw.to_str() else { return };
+            let mut path = String::with_capacity(
+                prefix.len()
+                    + name.len()
+                    + usize::from(collation != Collation::Bytes || !rest.is_empty()),
             );
+            path.push_str(prefix);
+            path.push_str(name);
+            if trailing {
+                if kind != libc::DT_DIR && !std::path::Path::new(&path).is_dir() {
+                    return;
+                }
+                path.push_str(rest);
+            }
+            matched.push(path);
+        };
+        if recursive {
+            let mut pending = Vec::new();
+            for prefix in paths {
+                descendants(
+                    prefix,
+                    options.dotglob,
+                    &mut pending,
+                    Walk::Matches {
+                        directories_only: !rest.is_empty(),
+                        skip_dots,
+                        visit: &mut |dir, raw, kind| {
+                            if filter.accepts(raw.to_bytes()) {
+                                collect(dir, raw, kind);
+                            }
+                        },
+                    },
+                );
+            }
+        } else {
+            for prefix in paths {
+                let dir = if prefix.is_empty() { "." } else { &prefix };
+                visit_names(dir, !rest.is_empty(), skip_dots, filter, |raw, kind| {
+                    collect(&prefix, raw, kind);
+                });
+            }
         }
         if matched.is_empty() {
             return;
@@ -1344,27 +1378,57 @@ fn filter_ignored(
     }
 }
 
-// The recursive component consumes zero or more directories. A symlink to a
-// directory can appear in a terminal **/ listing, but is never traversed here.
+enum Walk<'a> {
+    Paths {
+        terminal: bool,
+        trailing: bool,
+        found: &'a mut Vec<String>,
+    },
+    Matches {
+        directories_only: bool,
+        skip_dots: bool,
+        visit: &'a mut dyn FnMut(&str, &CStr, u8),
+    },
+}
+
+// A directory symlink under an explicit root can supply matches for the
+// next component, but ** itself must never recurse through the link.
 fn descendants(
     prefix: String,
-    terminal: bool,
-    trailing: bool,
     dotglob: bool,
-    found: &mut Vec<String>,
-    pending: &mut Vec<String>,
+    pending: &mut Vec<(String, bool)>,
+    mut walk: Walk<'_>,
 ) {
     let prefixed = !prefix.is_empty();
-    pending.push(prefix);
-    while let Some(dir) = pending.pop() {
+    let (directories_only, skip_dots) = match walk {
+        Walk::Paths {
+            terminal, trailing, ..
+        } => (!terminal || trailing, true),
+        Walk::Matches {
+            directories_only,
+            skip_dots,
+            ..
+        } => (directories_only, skip_dots),
+    };
+    pending.push((prefix, true));
+    while let Some((dir, descend)) = pending.pop() {
         let base = if dir.is_empty() { "." } else { &dir };
         visit_names(
             base,
-            !terminal || trailing,
-            true,
+            directories_only,
+            skip_dots,
             directory::Prefix::Exact(b""),
             |raw, kind| {
-                if !dotglob && raw.to_bytes().first() == Some(&b'.') {
+                if let Walk::Matches { visit, .. } = &mut walk {
+                    visit(&dir, raw, kind);
+                    if !descend
+                        || !matches!(kind, libc::DT_DIR | libc::DT_LNK | libc::DT_UNKNOWN)
+                        || matches!(raw.to_bytes(), b"." | b"..")
+                    {
+                        return;
+                    }
+                }
+                if !dotglob && raw.to_bytes().starts_with(b".") {
                     return;
                 }
                 let Ok(name) = raw.to_str() else { return };
@@ -1380,20 +1444,25 @@ fn descendants(
                     (kind == libc::DT_DIR, kind == libc::DT_LNK)
                 };
                 if is_dir {
-                    if terminal && !trailing {
-                        found.push(path.clone());
-                        path.push('/');
-                    } else {
-                        path.push('/');
-                        found.push(path.clone());
+                    path.push('/');
+                    if let Walk::Paths { found, .. } = &mut walk {
+                        let end = path.len() - usize::from(!directories_only);
+                        found.push(path[..end].to_owned());
                     }
-                    pending.push(path);
-                } else if terminal && !trailing {
+                    pending.push((path, true));
+                } else if let Walk::Paths { found, .. } = &mut walk
+                    && !directories_only
+                {
                     found.push(path);
-                } else if (terminal || prefixed) && is_link && std::path::Path::new(&path).is_dir()
+                } else if is_link
+                    && (prefixed || matches!(walk, Walk::Paths { terminal: true, .. }))
+                    && std::path::Path::new(&path).is_dir()
                 {
                     path.push('/');
-                    found.push(path);
+                    match &mut walk {
+                        Walk::Paths { found, .. } => found.push(path),
+                        Walk::Matches { .. } => pending.push((path, false)),
+                    }
                 }
             },
         );

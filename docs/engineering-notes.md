@@ -1,5 +1,31 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Match during globstar descent / 再帰探索中の照合
+
+Following [Bun's walker](https://github.com/oven-sh/bun/blob/bun-v1.4.0/src/glob/GlobWalker.rs#L1737-L1759),
+`paths` now feeds names to the next wildcard while `descendants` has
+the directory open. Apply the wildcard's prefix filter only to matches.
+A directory that fails it may still contain a match. A symlink below an
+explicit prefix can supply names for that component without recursively
+following it. Keep the two passes for `GLOBSORT=nosort` because the stack
+changes discovery order. Keep separate matches from different paths
+through `**/a/**`. [Checks and timings](benchmarks.md#glob-one-walk)
+
+`**` で列挙した名前を次のワイルドカードにも渡す。接頭辞に合わない
+ディレクトリにも探す名前があり得る。明示した親の下のリンクは次の
+1要素の照合に使えても再帰しない。列挙順が見える `nosort` は従来の
+2回の探索を維持し、複数の `**` の対応の違いで生じる重複も残した。
+
+Separate observation on Linux x86-64 WSL2, reproducible on
+`/tmp/tonari-loops.GNvekRr9/base-gnu` (`22a4fb7`, `5.2.0(1)-tonari`)
+and the candidate. In an empty directory run
+`mkdir a; touch file a/file; ln -s a link; shopt -s globstar; echo **//file`.
+GNU Bash 5.3.20 prints `a/file link/file`, Tonari prints `a/file file`.
+With `**/file` both give `a/file file`. Cause unconfirmed.
+
+別件。上の例で区切りが2個のとき、Bash はリンク先を含め、Tonari は
+変更前後とも直下のファイルを含めた。区切り1個では一致。再現済み、原因未確認。
+
 ## 2026-12-30 · Where recursive globs revisit directories / 再帰 glob で同じ場所を開く理由
 
 At `48e5ce4`, [`paths`](../src/pattern.rs) collects directories with

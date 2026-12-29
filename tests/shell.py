@@ -11268,6 +11268,26 @@ GLOBIGNORE='bytes/*[!a]'; set -- bytes/*; printf '<%s>\n' "$#"
             actual = self.command(TONARI, script)
             self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (0, expected, b""))
 
+    def test_recursive_glob_matches_during_descent(self):
+        for name in ("a/lib.rs", "a/a/lib.rs", "a/.hidden/lib.rs", "b/Lib.RS",
+                     "b/.dot.rs", "b/z.txt", "plain.rs"):
+            path = self.cwd / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (self.cwd / "alias").symlink_to("a")
+        (self.cwd / "a/a/back").symlink_to("..")
+        (self.cwd / "broken").symlink_to("missing")
+        self.compare(r"""shopt -s globstar
+printf '<%s>' **/l*.rs **/.d*.rs **/a/**/l*.rs
+shopt -s nocaseglob
+printf '<%s>' ./**/li*.rs
+shopt -s dotglob
+printf '<%s>' **/.h*/lib.rs
+""", 0, (b"<a/a/lib.rs><a/lib.rs><b/.dot.rs>"
+         b"<a/a/back/lib.rs><a/a/back/lib.rs><a/a/lib.rs><a/a/lib.rs><a/lib.rs>"
+         b"<./a/a/back/lib.rs><./a/a/lib.rs><./a/lib.rs><./alias/lib.rs><./b/Lib.RS>"
+         b"<a/.hidden/lib.rs>"), minimum=(5, 3))
+
     def test_substitution_printf_isolation(self):
         self.compare("""v=parent; old=$PWD
 x=$(v=child; cd /; printf '%s' "$v"; exit 23); status=$?

@@ -873,6 +873,15 @@ shopt -s globstar
 for ((i=0; i<10; i++)); do set -- tree/**/*.rs; done
 echo "$# $1"
 """, "80 tree/d00/s0/lib.rs"),
+    **{f"glob-recursive-{label}": eval_loop(
+        f"set -- {pattern}", 'echo "$# $1"', expected, "shopt -s globstar" + setup, count=10)
+       for label, pattern, expected, setup in [
+           ("all", "tree/**/*", "1376 tree/d00", ""),
+           ("prefix", "tree/**/item-0?.txt", "800 tree/d00/s0/item-00.txt", ""),
+           ("ignore", "tree/**/*.rs", "75 tree/d01/s0/lib.rs", "; GLOBIGNORE='tree/d00/*/lib.rs'"),
+           ("literal", "tree/**/lib.rs", "80 tree/d00/s0/lib.rs", ""),
+           ("braces", "tree/**/*.{rs,txt}", "1280 tree/d00/s0/lib.rs", ""),
+       ]},
     "read-lines": ("""\
 count=0
 while IFS= read -r row; do
@@ -1360,7 +1369,7 @@ def main():
             prefixes = ["a", "B", "é", "雪", "🌱", "Z", "Å", "c"]
             for i in range(count):
                 (localized / f"{prefixes[i % 8]}-{i:03}.txt").touch()
-        if not args.case or "glob-recursive" in args.case:
+        if not args.case or any(name.startswith("glob-recursive") for name in args.case):
             for i in range(16):
                 for j in range(5):
                     leaf = home / "tree" / f"d{i:02}" / f"s{j}"

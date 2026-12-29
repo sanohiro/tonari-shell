@@ -10,7 +10,7 @@ pub(super) enum Prefix<'a> {
     Folded(&'a [u8]),
 }
 impl Prefix<'_> {
-    fn accepts(self, raw: &[u8]) -> bool {
+    pub(super) fn accepts(self, raw: &[u8]) -> bool {
         match self {
             Self::Exact(p) => raw.starts_with(p),
             Self::Folded(p) => {

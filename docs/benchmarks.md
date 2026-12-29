@@ -1,5 +1,58 @@
 # Startup and execution / 起動と実行性能
 
+<a id="glob-one-walk"></a>
+## 2026-12-30 · Match while descending / 再帰探索中に次の要素を照合
+
+Update to [directory opens](#glob-open-counts). Same inotify check and
+complete NUL-separated argv. Opens for fixed depth / recursive / two
+brace alternatives went from 97 / 194 / 388 to 97 / 97 / 194.
+Native x86-64 Linux WSL2, Ryzen 9 5950X, rustc 1.96.0 GNU
+`cargo build --release --locked`, Bash 5.3.20. Whole file / .text bytes
+were 4,070,192 / 3,478,513 at `22a4fb7`, 4,072,904 / 3,481,009 with a
+second walker and 4,072,584 / 3,480,177 sharing the existing walker.
+Keep the shared version. On CPU 10 the first trial took 9.790 ms in a
+running shell for `glob-recursive` (old 17.546, Bash 79.545) and 22.750
+for `glob-recursive-braces` (43.030, 197.016). The shared version follows.
+Medians in ms over nine rotated runs, with variable host load.
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `glob-recursive` | 16.859 / 9.257 (10.612) / 70.542 | 17.847 / 10.352 / 71.811 |
+| `glob-recursive-all` | 21.171 / 11.131 (14.709) / 96.184 | 19.550 / 11.197 / 82.230 |
+| `glob-recursive-prefix` | 19.577 / 10.755 (11.499) / 86.916 | 27.223 / 12.980 / 102.487 |
+| `glob-recursive-ignore` | 20.071 / 11.710 (13.232) / 102.886 | 20.735 / 12.352 / 88.459 |
+| `glob-recursive-literal` | 12.335 / 11.961 (21.712) / 87.109 | 15.161 / 13.376 / 87.171 |
+| `glob-recursive-braces` | 38.268 / 20.852 (29.286) / 162.258 | 41.787 / 25.923 / 203.236 |
+| `glob-subdirs` | 9.258 / 9.719 (10.648) / 45.094 | 8.563 / 8.264 / 36.648 |
+| `glob-sparse` | 4.663 / 4.657 (5.392) / 5.155 | 5.986 / 5.746 / 6.726 |
+| `glob-all` | 5.889 / 6.076 (9.305) / 10.244 | 7.022 / 6.699 / 11.375 |
+| `glob-utf8-large` | 2.894 / 2.831 (4.079) / 5.056 | 3.634 / 3.641 / 6.202 |
+
+```sh
+taskset -c 14 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive --case glob-recursive-all --case glob-recursive-prefix \
+  --case glob-recursive-ignore --case glob-recursive-literal --case glob-recursive-braces \
+  --case glob-subdirs --case glob-sparse --case glob-all \
+  --case glob-utf8-large
+```
+```sh
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k glob -k pathname -k compgen -k brace_expansion
+```
+
+The focused suite ran 37 tests with each of Bash 5.3.20 and 5.2.37,
+skipping Darwin collation on Linux. Independent review compared output,
+diagnostics and status for 7,920 cases against the previous executable.
+A separate 840-pattern matrix agreed with the previous build throughout.
+715 matched Bash byte for byte. The others involved `nosort` (95) or
+`**/*//*//*` with repeated slashes (30). Native macOS and filesystems
+returning `DT_UNKNOWN` were not tested. Fixed-depth and literal controls
+show no reliable gain. `glob-sparse` still misses 2/3.
+
+同じ97ディレクトリで引数の全バイトを検査した。再帰探索時のオープンは
+半減し、波括弧の各展開は独立に探索する。探索を共通化したほうが小さく、
+短縮も再現した。固定階層とリテラル末尾での短縮は確認できず、
+`glob-sparse` は目標未達。`nosort` と連続する区切りに既存の Bash 差がある。
+
 <a id="glob-open-counts"></a>
 ## 2026-12-30 · Directory opens per glob / glob 1回で開くディレクトリ数
 
