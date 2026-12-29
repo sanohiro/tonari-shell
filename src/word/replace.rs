@@ -46,6 +46,27 @@ pub(super) fn literal(
     }
 }
 
+// Find the first match and retain the searcher for later elements and hits.
+fn literal_index<'a>(
+    text: &str,
+    needle: &'a str,
+    mode: ReplaceMode,
+    finder: &mut Option<memchr::memmem::Finder<'a>>,
+) -> Option<usize> {
+    use ReplaceMode::*;
+    if needle.len() > text.len() {
+        return None;
+    }
+    match mode {
+        Prefix => text.starts_with(needle).then_some(0),
+        Suffix => text.strip_suffix(needle).map(str::len),
+        First | All if needle.is_empty() => None,
+        First | All => finder
+            .get_or_insert_with(|| memchr::memmem::Finder::new(needle))
+            .find(text.as_bytes()),
+    }
+}
+
 // Write into a reusable assignment buffer. On a miss or an identity
 // replacement the caller can keep an owned subject without copying it.
 pub(crate) fn literal_into(
@@ -56,18 +77,8 @@ pub(crate) fn literal_into(
     mode: ReplaceMode,
     amp: bool,
 ) -> bool {
-    use ReplaceMode::*;
-    if needle.is_empty() && matches!(mode, First | All) {
-        return false;
-    }
-    let finder =
-        matches!(mode, First | All).then(|| memchr::memmem::Finder::new(needle.as_bytes()));
-    let first = match mode {
-        Prefix => text.starts_with(needle).then_some(0),
-        Suffix => text.strip_suffix(needle).map(str::len),
-        First | All => finder.as_ref().and_then(|f| f.find(text.as_bytes())),
-    };
-    let Some(index) = first else {
+    let mut finder = None;
+    let Some(index) = literal_index(text, needle, mode, &mut finder) else {
         return false;
     };
     // Expanding each & can multiply the pattern and template lengths.
@@ -76,20 +87,73 @@ pub(crate) fn literal_into(
     if needle == replacement {
         return false;
     }
+    let all = if mode == ReplaceMode::All {
+        finder.as_ref()
+    } else {
+        None
+    };
+    write_literal(out, text, index, needle, replacement, all);
+    true
+}
+
+// A single expansion applies the same literal to every array element.
+// Render the template only after a hit: repeated & can produce a large result.
+pub(super) fn literal_mapper<'a>(
+    needle: &'a str,
+    template: &'a str,
+    mode: ReplaceMode,
+    amp: bool,
+) -> impl FnMut(String) -> String + 'a {
+    let mut finder = None;
+    let mut rendered = None;
+    let identity = amp && template == "&";
+    move |mut text| {
+        if identity {
+            return trim_string(text);
+        }
+        let Some(index) = literal_index(&text, needle, mode, &mut finder) else {
+            return trim_string(text);
+        };
+        let replacement =
+            rendered.get_or_insert_with(|| literal_replacement(template, needle, amp));
+        if needle == replacement.as_ref() {
+            return trim_string(text);
+        }
+        let end = index + needle.len();
+        // Reuse the element when there is no room for another match.
+        if mode != ReplaceMode::All || text.len() - end < needle.len() {
+            text.replace_range(index..end, replacement);
+        } else {
+            let mut out = String::new();
+            write_literal(&mut out, &text, index, needle, replacement, finder.as_ref());
+            text = out;
+        }
+        trim_string(text)
+    }
+}
+
+fn write_literal(
+    out: &mut String,
+    text: &str,
+    index: usize,
+    needle: &str,
+    replacement: &str,
+    all: Option<&memchr::memmem::Finder<'_>>,
+) {
     // Deleting repeated matches can leave a tiny result in a long-lived variable.
-    if mode != All || replacement.len() >= needle.len() {
+    if all.is_none() || replacement.len() >= needle.len() {
         out.reserve(text.len() - needle.len() + replacement.len());
     }
     out.push_str(&text[..index]);
     out.push_str(replacement);
     let mut end = index + needle.len();
-    if mode == All {
+    if let Some(finder) = all {
         let mut adjacent = 1;
         while end < text.len() {
             let rest = &text[end..];
             if rest.starts_with(needle) {
                 adjacent += 1;
-            } else if let Some(next) = finder.as_ref().and_then(|f| f.find(rest.as_bytes())) {
+            } else if let Some(next) = finder.find(rest.as_bytes()) {
                 out.push_str(&rest[..next]);
                 end += next;
                 adjacent = 1;
@@ -113,7 +177,6 @@ pub(crate) fn literal_into(
         }
     }
     out.push_str(&text[end..]);
-    true
 }
 
 fn trim_string(mut text: String) -> String {

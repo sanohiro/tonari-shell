@@ -484,11 +484,12 @@ impl Modification {
                         .nocasematch
                         .then(|| env.session.character_locale()),
                 );
-                if snapshot.is_none()
-                    && compiled.fold.is_none()
+                let literal = compiled.fold.is_none()
                     && compiled.group.is_none()
                     && !pattern.is_empty()
-                    && !crate::pattern::has_magic(&pattern, false)
+                    && !crate::pattern::has_magic(&pattern, false);
+                if literal
+                    && snapshot.is_none()
                     && let Some(text) = env.borrowed_scalar(name)
                 {
                     return Ok(scalar(super::replace::literal(
@@ -503,6 +504,21 @@ impl Modification {
                     Some(values) => values,
                     None => Values::read(name, env)?,
                 };
+                if literal
+                    && matches!(values, Values::Elements(..))
+                    && !crate::pattern::trailing_escape(&pattern)
+                {
+                    let needle = crate::pattern::unescape(&pattern);
+                    return Ok(values.map(
+                        quoted,
+                        super::replace::literal_mapper(
+                            &needle,
+                            &replacement,
+                            *mode,
+                            env.session.shopt.patsub_replacement,
+                        ),
+                    ));
+                }
                 Ok(values.map(quoted, |v| {
                     super::replace::substitute(
                         v,

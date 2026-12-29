@@ -352,6 +352,15 @@ echo "$i"
            ("absent", 'd=${s//$p/X}', "4096", "p=猫${s:0:32}"),
            ("short", 'd=${s//雪雪/X}', "2048", ""),
        ]},
+    **{f"literal-array-{label}": eval_loop('d=("${a[@]//$p/$r}")',
+            'echo "${#d[@]}/${d[0]}/${d[1023]}"', f"1024/{prefix}-0000/{prefix}-1023",
+            "a=(item-{0000..1023}); " + setup, count)
+       for label, setup, prefix, count in [
+           ("hit", "p=item; r=X", "X", 64),
+           ("miss", "p=none; r=X", "item", 64),
+           ("needle", "printf -v p '%04096d' 0; r=X", "item", 4),
+           ("template", "p=none; printf -v r '%04096d' 0", "item", 4),
+       ]},
     "literal-unicode-array": eval_loop('d=("${a[@]//$p/X}")', 'echo "${#d[@]}/${d[0]}"',
         "64/雪雪雪雪雪", "shopt -s nocasematch; p=雪; for ((j=0;j<10;j++)); do p+=$p; done; "
         "a=(); for ((j=0;j<64;j++)); do a+=(雪雪雪雪雪); done", 10),

@@ -9282,6 +9282,25 @@ unset private_7; /usr/bin/printenv private_7 || echo unset
         self.compare(code, 0, b"first\nsecond\nprivate\nchangedpromoted\nlocal\nsecond\n"
                               b"masked\nhidden\nprefix\nrestored\nunset\n")
 
+    def test_array_literal_replacement_reuses_one_pattern(self):
+        self.compare(r"""shopt -s patsub_replacement
+a=("" miss '猫*' 'a**b' 'x * y')
+p='\*'; r='<&>'
+printf '[%s]' "${a[@]//$p/$r}"
+r='&'; printf '[%s]' "${a[@]//$p/$r}"
+shopt -u patsub_replacement; printf '[%s]' "${a[@]//$p/$r}"
+set -- "${a[@]}"; r=!
+printf '[%s]' "${@/$p/$r}"
+IFS=:; printf '[%s]' "${a[*]/%$p/end}" "${*/#$p/start}"
+printf -v p '%04096d' 0
+printf '[%s]' "${a[@]//$p/$r}"
+""", 0, ("[][miss][猫<*>][a<*><*>b][x <*> y]"
+         "[][miss][猫*][a**b][x * y]"
+         "[][miss][猫&][a&&b][x & y]"
+         "[][miss][猫!][a!*b][x ! y]"
+         "[:miss:猫end:a**b:x * y][:miss:猫*:a**b:x * y]"
+         "[][miss][猫*][a**b][x * y]").encode(), minimum=(5, 2))
+
     def test_literal_replacement_with_adjacent_and_separated_matches(self):
         needle = "雪猫"
         subjects = ["", "absent", needle, needle * 15, (needle * 17 + "x") * 2,

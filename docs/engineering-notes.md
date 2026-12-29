@@ -1,5 +1,19 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · One literal search per expansion / 配列置換の検索準備
+
+One array expansion prepared the same pattern and replacement for every element.
+Following [memchr's repeated-search example](https://github.com/BurntSushi/memchr/blob/master/src/memmem/mod.rs#L51-L65),
+prepare the literal once, build the finder at the first possible search and render
+the replacement at the first hit. Check for the identity `&` before searching.
+Run `python3 tests/shell.py target/release/tonari -k array_literal_replacement`
+and the [long needle and template cases](benchmarks.md#array-find-1230).
+
+配列の各要素で同じパターンと置換文字列を処理していた。memchr の例を参考に、
+展開ごとにリテラルを一度だけ準備し、検索可能な長さの要素が現れたら検索器を作る。
+置換文字列は初めて一致したときに組み立てる。元の文字列をそのまま返す `&` は
+検索前に判定する。上記テストで配列、位置引数、引用と引数境界を確認できる。
+
 ## 2026-12-30 · Dense ANSI-C escapes / 連続するエスケープ
 
 [yyjson](https://github.com/ibireme/yyjson/blob/0.12.0/src/yyjson.c#L4755) delays copying until

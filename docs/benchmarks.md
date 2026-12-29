@@ -1,5 +1,40 @@
 # Startup and execution / 起動と実行性能
 
+<a id="array-find-1230"></a>
+## 2026-12-30 · Repeated literal substitution / 配列の文字列置換
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C locale, rustc 1.96.0, `cargo build --release --locked`.
+GNU build / .text bytes, `8f008b3` 4,042,696 / 3,453,617, first 4,046,112 / 3,456,881,
+final 4,045,856 / 3,456,561. No macOS or distribution comparison.
+Median ms over 11 interleaved runs, with p95 in parentheses on the final running-shell result.
+Run from the repository root with executable paths in the variables below.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$final" --previous "$base" --bash "$bash53" --runs 11 --timing both \
+  --case literal-array-hit --case literal-array-miss --case literal-array-needle --case literal-array-template \
+  --case literal-dense --case literal-dynamic-miss --case literal-unicode-array
+```
+
+| 1,024 elements / 要素 | Base | Final | Bash 5.3.20 | Whole, base → final / Bash |
+|---|---:|---:|---:|---:|
+| 64 × short hit | 10.204 | 8.203 (13.314) | 50.143 | 10.405 → 8.496 / 48.049 |
+| 64 × short miss | 7.782 | 5.752 (6.212) | 41.915 | 9.364 → 7.652 / 43.774 |
+| 4 × 4 KiB needle miss | 51.958 | 0.985 (1.549) | 7.560 | 52.904 → 2.004 / 8.907 |
+| 4 × 4 KiB template miss | 8.346 | 0.896 (1.372) | 3.508 | 9.311 → 1.784 / 4.583 |
+
+The first trial reused the finder and lazily expanded the template. With `--timing started --runs 7`
+it took 8.855, 5.672, 1.026 and 0.836 ms respectively. Deferring construction until the needle
+fits and editing single hits in place gave mixed timings against this trial. Keep the smaller version
+that shares the scalar search rules. The independent review caught an identity regression.
+With `shopt -s patsub_replacement`, 64 copies of 8,192 zeros, `p=0001000`, `r='&'`,
+100 repetitions of `d=("${a[@]//$p/$r}")` took 11.88 → 51.63 → 11.17 ms (base, before
+the identity check, fixed, five interleaved launches). First-only took 11.27 → 52.53 → 11.10.
+
+検索器を共有して置換文字列を遅延生成した初案から、検索語が収まるまで検索器の生成も
+遅らせ、1 件しか一致し得ないときは要素の領域を再利用した。初案との差は負荷で変わるため、
+スカラーと探索規則を共通化した小さい版を採用。独立レビューで判明した `&` 単独の
+速度低下は、検索前に判定して解消した。
+
 <a id="ansi-runs-1230"></a>
 ## 2026-12-30 · ANSI-C escape density / エスケープの密度
 
