@@ -1,5 +1,45 @@
 # Startup and execution / 起動と実行性能
 
+<a id="empty-replace-1230"></a>
+## 2026-12-30 · Skip matcher setup on empty lists / 空の一覧で照合の準備を省く
+
+Follow-up to [the array comparison](#fold-array-1230) on Linux x86-64
+WSL2, Ryzen 9 5950X, GNU Bash 5.3.20, C.UTF-8 for Unicode cases.
+`cargo build --release --locked` with rustc 1.96.0. The comparison
+includes the same experimental IFS code `32ec4d93` on both sides.
+File / .text bytes `4a2d8aec` 4,068,512 / 3,476,721 to `bf9d7b27`
+4,068,960 / 3,477,169. Interleaved ms.
+
+```sh
+taskset -c 12 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case literal-unicode-fields-empty --case literal-unicode-fields-hit --case literal-unicode-fields-short-4096 \
+  --case literal-unicode-fields-escape-4096 --case literal-array-hit --case literal-byte-array \
+  --case literal-byte-short --case literal-unicode-probe-short --case literal-unicode-probe-mixed \
+  --case literal-folded-absent
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `literal-unicode-fields-empty` | 19.316 / 2.489 (4.192) / 5.472 | 17.650 / 3.628 / 7.352 |
+| `literal-unicode-fields-hit` | 2.600 / 2.410 (2.857) / 10.667 | 3.757 / 3.759 / 13.397 |
+| `literal-unicode-fields-short-4096` | 2.498 / 2.377 (3.794) / 11.902 | 4.163 / 4.374 / 16.653 |
+| `literal-unicode-fields-escape-4096` | 3.120 / 2.725 (3.581) / 47.166 | 4.125 / 3.845 / 48.246 |
+| `literal-array-hit` | 9.371 / 8.722 (9.855) / 54.558 | 9.818 / 10.293 / 53.075 |
+| `literal-byte-array` | 3.584 / 3.430 (3.594) / 19.461 | 4.617 / 4.783 / 20.562 |
+| `literal-byte-short` | 2.524 / 2.629 (2.752) / 24.192 | 3.469 / 3.534 / 25.762 |
+| `literal-unicode-probe-short` | 4.241 / 4.340 (4.471) / 10.791 | 5.303 / 5.198 / 12.246 |
+| `literal-unicode-probe-mixed` | 2.745 / 2.743 (3.077) / 40.652 | 3.836 / 3.665 / 39.750 |
+| `literal-folded-absent` | 1.315 / 1.232 (1.602) / 38.579 | 2.260 / 2.163 / 39.996 |
+
+Keeping operand resolution but skipping the matcher for empty lists
+brought 2,000 expansions below half the Bash median here. In a second
+11-run comparison the reviewer measured 16.85 → 4.30 ms (Bash 7.46).
+No consistent loss on the populated and scalar controls.
+
+前の試験では空のときに変換処理だけを省いても目標に届かなかった。
+照合の準備も省くと、この 9 回の比較では Bash の半分以内、独立レビューの
+11 回の比較でも 2/3 以内になった。値がある対照例で一貫した悪化はなかった。
+
 <a id="single-fold-1230"></a>
 ## 2026-12-30 · Single-character folded matches / 大文字小文字を無視する 1 文字の照合
 

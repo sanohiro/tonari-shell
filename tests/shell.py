@@ -9450,6 +9450,16 @@ p=K; printf '[%s]' "${a[@]//$p/$r}"
          "[L<K>kK雪][<k>][ç][][<K>k]"
          "[L<K><k><K>雪][<k>][ç][][<K><k>]").encode(), minimum=(5, 2))
 
+    def test_empty_replacement_does_not_read_the_match_locale(self):
+        self.compare(r"""unset LC_ALL
+shopt -s nocasematch
+names=(C C)
+declare -n LC_CTYPE='names[RANDOM%2]'
+set -u; set --; a=()
+RANDOM=1; d=("${@//x/X}"); echo "${#d[@]}/$RANDOM"
+RANDOM=1; d=("${a[@]//[0-9]/X}"); echo "${#d[@]}/$RANDOM"
+""", 0, b"0/16807\n0/16807\n", minimum=(5, 2))
+
     def test_folded_literal_mapper_preserves_array_matches(self):
         self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
         self.compare(r"""shopt -s nocasematch

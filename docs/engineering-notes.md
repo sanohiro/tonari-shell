@@ -1,5 +1,35 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Empty replacement subjects / 空の位置引数・配列の置換
+
+The [memchr prefilter](https://github.com/BurntSushi/memchr/blob/2.8.3/src/memmem/searcher.rs#L877-L939)
+avoids preparation that will not pay off. In `Modification::Replace` a
+list always needs its fields. Check the list after resolving the operands
+and before looking up the locale or compiling a pattern. This removes the
+remaining preparation measured in the [previous test](benchmarks.md#fold-array-1230).
+Keep scalars eligible for the borrowed path. See the
+[updated comparison](benchmarks.md#empty-replace-1230).
+
+展開対象が配列や位置引数の一覧なら、パターンを準備する前に要素があるか
+確認する。オペランドの展開は維持し、空のときのロケール参照とパターンの
+コンパイルを省いた。スカラーの値を借りる経路は維持した。
+
+On Linux x86-64, unset `LC_ALL`, enable `nocasematch`, set `names=(C C)`
+and `declare -n LC_CTYPE='names[RANDOM%2]'`, then `set -u`, `set --`,
+`RANDOM=1`, `d=("${@//x/X}")` and `echo "${#d[@]}/$RANDOM"`.
+`/tmp/tonari-perf2.DSnkv8DT/final5` (tree `4a2d8aec`, `5.2.0(1)-tonari`)
+printed `0/10791`. With `a=()` and `d=("${a[@]//[0-9]/X}")` it printed
+`0/19566`. Resolving the locale for a match that never runs consumed
+random values. `empty1` and GNU Bash 5.2.37 and 5.3.20 all print
+`0/16807` for both. Use `tests/shell.py -k empty_replacement`.
+For nonempty `b=(xx yy)`, `d=("${b[@]//x/X}")` still leaves
+`10791` next in Tonari and `16807` in Bash. Cause of this separate
+difference unconfirmed.
+
+照合を行わない空の一覧でも、変更前はロケールを参照して `RANDOM` が進んだ。
+上記 2 例は修正後、両方の Bash と同じ値になる。要素がある場合の別の差は
+以前から残っている。こちらの原因は未確認。
+
 ## 2026-12-30 · Single-character folded matches / 大文字小文字を無視する 1 文字の照合
 
 [Go EqualFold](https://github.com/golang/go/blob/go1.25.0/src/strings/strings.go#L1194-L1256)
