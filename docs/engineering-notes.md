@@ -1,5 +1,35 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · One-byte substitutions / 1 バイトの一括置換
+
+Reading [Rust str::replace](https://github.com/rust-lang/rust/blob/1.96.0/library/alloc/src/str.rs#L703-L712)
+and [CPython replace_1char_inplace](https://github.com/python/cpython/blob/v3.13.0/Objects/stringlib/replace.h#L8-L35)
+suggested separating the first search from the repeated byte operation.
+In Tonari, N separated hits of `a` in `aXaY…` used N more searches
+and N adjacency checks after the first match. For an ASCII-to-ASCII
+global substitution, copy the prefix and append the mapped suffix into
+the reserved destination. A valid one-byte string cannot match any byte
+of a multibyte scalar. Keep multi-byte patterns, deletions, misses,
+first-only substitutions and identity replacements on their own paths.
+
+`aXaY…` のように一致が離れると、一致のたびに次の検索と隣接判定が必要だった。
+ASCII 1 文字同士の全置換は、最初の一致より前をコピーし、残りをまとめて
+既存の領域に書き込む。UTF-8 の複数バイト文字に ASCII のバイトは含まれない。
+複数バイトの置換、削除、一致なし、最初だけの置換、同じ値への置換は従来どおり。
+
+On Linux x86-64, `ulimit -v 45056` with
+`printf -v s "%16777216s" -a` then `d=`, `d=${s//-/_}` twice and
+`echo "${#d}"` should print `16777216`. The `str::replace` trial
+`/tmp/tonari-perf2.DSnkv8DT/rep4` (`c293b128`, `5.2.0(1)-tonari`)
+reproducibly aborted while allocating another 16 MiB. The existing
+destination was still live. The [revised implementation](benchmarks.md#byte-map-1230)
+passed even with a 40 MiB limit. Run `cargo test byte_replacement_reuses`
+and `tests/shell.py -k ascii_replacement`.
+
+標準ライブラリに処理全体を渡した試作は、元の出力を保持したまま新しい領域を
+確保する。上記の 44 MiB 制限で 2 回目に異常終了を再現した。領域を再利用
+すると 40 MiB 制限でも 16777216 を出力した。単体試験で再利用を確認する。
+
 ## 2026-12-30 · Short records and long IFS / 短い入力と長い IFS
 
 For a non-ASCII `IFS` over 64 bytes, use the repeated lookup cache

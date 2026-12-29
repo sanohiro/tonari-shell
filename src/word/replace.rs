@@ -132,6 +132,16 @@ pub(super) fn literal_mapper<'a>(
     }
 }
 
+// Passing the two bytes by value lets LLVM vectorize the map.
+#[inline(never)]
+fn append_ascii_replacement(out: &mut String, text: &str, from: u8, to: u8) {
+    assert!(from.is_ascii() && to.is_ascii());
+    out.reserve(text.len());
+    // SAFETY: Neither byte can be part of a multibyte character. The
+    // infallible map appends a complete UTF-8 string to the reserved space.
+    unsafe { out.as_mut_vec() }.extend(text.bytes().map(|b| if b == from { to } else { b }));
+}
+
 fn write_literal(
     out: &mut String,
     text: &str,
@@ -140,6 +150,14 @@ fn write_literal(
     replacement: &str,
     all: Option<&memchr::memmem::Finder<'_>>,
 ) {
+    if all.is_some()
+        && let ([from], [to]) = (needle.as_bytes(), replacement.as_bytes())
+    {
+        out.reserve(text.len());
+        out.push_str(&text[..index]);
+        append_ascii_replacement(out, &text[index..], *from, *to);
+        return;
+    }
     // Deleting repeated matches can leave a tiny result in a long-lived variable.
     if all.is_none() || replacement.len() >= needle.len() {
         out.reserve(text.len() - needle.len() + replacement.len());
@@ -662,6 +680,26 @@ fn substitute_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_replacement_reuses_the_assignment_buffer() {
+        let text = format!("{}-a", "雪".repeat(32768));
+        let mut out = String::with_capacity(text.len());
+        let start = out.as_ptr();
+        for _ in 0..2 {
+            out.clear();
+            assert!(literal_into(
+                &mut out,
+                &text,
+                "-",
+                "_",
+                ReplaceMode::All,
+                false
+            ));
+            assert_eq!(out.as_ptr(), start);
+            assert_eq!(out.strip_suffix("_a"), text.strip_suffix("-a"));
+        }
+    }
 
     #[test]
     fn shrinking_large_text_releases_excess_capacity() {

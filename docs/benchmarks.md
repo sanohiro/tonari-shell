@@ -1,5 +1,55 @@
 # Startup and execution / 起動と実行性能
 
+<a id="byte-map-1230"></a>
+## 2026-12-30 · Global ASCII replacement / ASCII 文字の一括置換
+
+Linux x86-64 WSL2, Ryzen 9 5950X, Bash 5.3.20, C locale and C.UTF-8
+for `literal-unicode-byte`. `cargo build --locked --release` with rustc
+1.96.0. File / .text bytes `102a081` 4,064,704 / 3,473,457,
+`c293b128` 4,065,408 / 3,474,161, final `729fe476` 4,065,800 / 3,474,225.
+Time `d=${s//-/_}` on a short hostname, 512 copies of `entry-`,
+separated or adjacent hits, and single hits at either end of a
+32 KiB string. Check the whole output, including 128 array elements
+and UTF-8 fields. Interleaved ms.
+
+```sh
+taskset -c 8 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case literal-byte-short --case literal-byte-csv --case literal-byte-gaps \
+  --case literal-byte-runs --case literal-byte-early --case literal-byte-late \
+  --case literal-byte-absent --case literal-byte-array --case literal-unicode-byte \
+  --case literal-spaced --case literal-dense --case literal-sparse-delete
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `literal-byte-short` | 3.645 / 2.796 (6.597) / 27.179 | 4.338 / 3.924 / 25.828 |
+| `literal-byte-csv` | 1.676 / 0.560 (0.751) / 12.795 | 2.734 / 1.585 / 13.872 |
+| `literal-byte-gaps` | 1.467 / 0.498 (0.721) / 8.491 | 2.518 / 1.566 / 10.416 |
+| `literal-byte-runs` | 0.526 / 0.520 (0.643) / 9.245 | 1.508 / 1.453 / 10.254 |
+| `literal-byte-early` | 0.774 / 0.774 (1.114) / 23.217 | 1.834 / 1.855 / 24.980 |
+| `literal-byte-late` | 1.004 / 0.936 (1.143) / 41.500 | 1.920 / 2.083 / 40.805 |
+| `literal-byte-absent` | 0.942 / 0.826 (0.982) / 23.720 | 2.019 / 2.010 / 24.543 |
+| `literal-byte-array` | 4.462 / 3.808 (6.515) / 24.797 | 6.347 / 5.795 / 25.716 |
+| `literal-unicode-byte` | 1.002 / 0.490 (0.982) / 874.483 | 2.079 / 1.470 / 870.636 |
+| `literal-spaced` | 2.076 / 2.128 (3.405) / 19.686 | 3.201 / 3.594 / 22.754 |
+| `literal-dense` | 0.558 / 0.553 (0.729) / 15.372 | 1.830 / 1.528 / 18.006 |
+| `literal-sparse-delete` | 1.155 / 1.154 (1.693) / 51.105 | 1.969 / 1.893 / 44.514 |
+
+A byte iterator capturing references cost 5.321 ms for an early match
+against 1.153 before. Copying then mutating in place cost 6.258 vs
+1.204 ms for 500 early hits. Allocating a fresh `str::replace` result
+passed small controls but raised peak RSS for 8 MiB ×20 to 29,024 KiB.
+Mapping the suffix with byte values into reserved space used 20,888 KiB.
+For 64 KiB ×500, penultimate match, the reviewer measured CPU medians
+of 0.949 / 1.378 / 1.001 ms for old / allocating / final. To reproduce
+in a running shell use `printf -v s '%65536s' -a` and 500 iterations
+of the assignment above. Use `-` instead of `-a` for a final match.
+
+参照を捕捉する案とコピー後に書き換える案では先頭だけ一致する場合に悪化。
+標準の `str::replace` を直接使うと大きな代入でメモリ使用量が増えた。
+バイトを値で渡し、確保済みの領域に書き込む案を採用した。起動後と
+起動を含む両方で結果全体を確認し、末尾近くでの一致は CPU 時間も比較した。
+
 <a id="short-ifs-1230"></a>
 ## 2026-12-30 · Short records and long IFS / 短い入力と長い IFS
 

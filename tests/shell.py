@@ -9420,6 +9420,26 @@ printf '[%s]' "${a[@]//$p/$r}"
          "[:miss:猫end:a**b:x * y][:miss:猫*:a**b:x * y]"
          "[][miss][猫*][a**b][x * y]").encode(), minimum=(5, 2))
 
+    def test_ascii_replacement_preserves_utf8_and_reuses_destination(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        values = ["a--b", "-雪🌊-" * 25, "", "é", "z" * 1023 + "-", "-" * 512, "a-b-c"]
+        code = r"""d=; p=-; r=_
+for s do
+    d=${s//-/_}
+    printf '<%s>' "$d" "${s/-/_}" "${s//$p/$r}" "${s//-/}" "${s//-/雪}"
+done
+a=("$@"); printf '<%s>' "${a[@]//-/_}" "${@//-/_}"
+"""
+        expected = []
+        for s in values:
+            expected.extend((s.replace("-", "_"), s.replace("-", "_", 1), s.replace("-", "_"),
+                             s.replace("-", ""), s.replace("-", "雪")))
+        expected.extend([s.replace("-", "_") for s in values] * 2)
+        for shell in self.shells_for():
+            result = self.command(shell, code, "probe", *values)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, "".join(f"<{s}>" for s in expected).encode(), b""))
+
     def test_literal_replacement_with_adjacent_and_separated_matches(self):
         needle = "雪猫"
         subjects = ["", "absent", needle, needle * 15, (needle * 17 + "x") * 2,
