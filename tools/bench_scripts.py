@@ -330,6 +330,18 @@ echo "$i"
         "printf -v s '%065536d' 0; set -- 雪$s", 1000),
     "scalar-slice-arg-length": eval_loop('x=${#1}', 'echo "$x"', "65537",
         "printf -v s '%065536d' 0; set -- 雪$s", 500),
+    **{f"scalar-slice-{label}-{kind}": eval_loop(
+        'x=${' + expr + '}', 'echo "$x"', str(len(text)) if expr.startswith("#") else text[2:5],
+        f"s='{text}'; set -- \"$s\"; a=(\"$s\"); j=0; k=2; l=3; x=", count)
+       for label, expr in [("arg", "1:k:l"), ("element", "a[j]:k:l"), ("element-count", "#a[j]"),
+                           ("arg-count", "#1"), ("variable", "s:k:l")]
+       for kind, text, count in [("short", "abcd" * 16, 30000), ("utf8", "a雪é😃" * 64, 8000)]},
+    **{f"scalar-slice-fallback-{label}": eval_loop(
+        'n=${' + expr + '}', 'echo "$n"', expected,
+        "printf -v t '%0262144d' 0; a=(\"$t\"); set -- \"$t\"; n=(0); k=262143", 100)
+       for label, expr, expected in [("length", "#a[0]", "262144"), ("end", "1:k:1", "0")]},
+    "scalar-slice-array-write": eval_loop('n[0]=${a[0]:1:1}', 'echo "${n[0]}"', "0",
+        "printf -v t '%0262144d' 0; a=(\"$t\"); n=(x)", 100),
     "scalar-slice-cold": eval_loop('v=$s; x=${v:128:1}', 'echo "$x"', "0",
         "printf -v s '%065536d' 0; v=; x=", 500),
     "scalar-slice-array": eval_loop('b=("${a[@]:1:2}")', 'echo "${b[*]}"', "one two",

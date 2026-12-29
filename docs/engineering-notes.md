@@ -1,5 +1,60 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Borrowing a slice subject / 部分文字列の元の値を借りる
+
+Like the guarded [Luau indexed lookup](https://github.com/luau-lang/luau/blob/658989e5a686c2983fc47bbf28c20a4733aef232/VM/src/lvmexecute.cpp#L765-L792),
+`execute::resolve_simple_rhs` can borrow a present indexed element or a
+positional argument when both bounds are simple reads. Prepared loop
+arguments need a fresh lookup on every execution. An absent element,
+an ambiguous index or a bound with side effects still needs normal
+expansion. A missing element of a populated array can have length zero
+under `set -u` while slicing that element is an error.
+
+単純な読み取りだけなら、配列要素や位置引数の値を借りて部分文字列を
+取り出せる。ループ中でも毎回現在の値を引き直す。未設定の要素、複雑な
+添字や副作用のある範囲指定は通常の展開で処理する。`set -u` では、値の入った
+配列の欠損要素で長さは 0 でも部分文字列はエラーになることがある。
+
+GNU Bash 5.3.20 `subst.c` preserves the subject before evaluating bounds.
+With `a=(a雪é😃); i=0; x=; x=${a[i]:(a[0]=1):2}; echo "$x/${a[0]}"`,
+Tonari and Bash 5.3 print `雪é/1`. Bash 5.2.37 gave inconsistent text.
+Use `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k indexed_and_positional`
+and the [assignment checks](benchmarks.md#borrowed-slices-1230).
+
+範囲の計算中に元の要素を書き換える例では、Tonari と Bash 5.3 は
+変更前の値から切り出して `雪é/1` と表示する。Bash 5.2 では出力が
+安定しなかったため、この例は 5.3 以降で照合する。
+
+Independent review found duplicate scans when a long assignment fell
+back after preparing its result. At 1 MiB, assigning the length to a
+bare array in 1,500 iterations took 26.59 → 45.50 ms. Check the destination
+before costly scans. Preserve small cuts near either end even for
+indexed writers. Review through `51e8bfef` checked 1,400 boundary cases
+against both Bash versions. The 1-byte indexed write went from 110.55
+to 15.54 ms compared with the overly broad guard under compiler load.
+
+独立レビューで、長い値の走査後に代入先の属性で通常展開に戻ると二重に
+走査する例が見つかった。高コストの走査前に代入先を調べ、両端付近の短い
+切り出しは配列への書き込みにも残した。両方の Bash と境界条件 1,400 件を
+比較した。上の 1 バイトの例は他のビルド中の参考値。
+
+## 2026-12-30 · Export completion timing / export 補完試験のタイミング
+
+On Pengwin WSL2 x86-64, `taskset -c 26 python3 tests/shell.py "$shell"
+ShellTests.test_export_completion_tab_submits_array_variable_name` again
+intermittently missed `selection` after `save QQQ_AR<Tab><Enter>`.
+Both `/tmp/tonari-pr149.Ry2gRMHF/fixed` and
+`/tmp/tonari-slices.G2VDSyM0/trial1` (Tonari 1.0.2, 5.2.0(1)-tonari)
+showed it. Expected file content was `QQQ_ARRAY`. The 112-test subset
+passed on CPUs 26,28,30 with GNU Bash 5.3.20 as reference. This resembles
+the existing prompt race. The cause of this instance is unconfirmed.
+
+Pengwin WSL2 x86-64 の上記試験で、`save QQQ_AR<Tab><Enter>` の直後に
+`QQQ_ARRAY` が入るはずの `selection` が時々見つからなかった。変更前と
+試作の両方で再現した。CPU 26,28,30、比較対象を GNU Bash 5.3.20 として
+112 試験を再実行すると全て通過した。既知の再描画との競合に似ているが
+今回の原因は未確認。
+
 ## 2026-12-30 · Small commands inside an open body / 複合コマンド内の短い入力
 
 In `input::BodyFragment::extend`, a standalone `a=(`, `a+=(`, `(` or

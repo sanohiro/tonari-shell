@@ -7262,6 +7262,24 @@ shift; echo "${#1}/${1:0:1}"
 """, 0, "<>\n<>\n<>\n65537/雪0/65537/🚀0\n1/2\n".encode(), minimum=5)
         self.compare('set -- ""; echo "${1:0:-1}"', 1)
 
+    def test_indexed_and_positional_slice_assignments(self):
+        self.env["LC_ALL"] = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+        self.compare(r"""a=(a雪é😃 xyz); k=1; l=2; x=; n=
+for i in 0 1 -2; do
+    x=${a[i]:k:l}; n=${#a[i]}; printf '%s/%s/%s\n' "$x" "$n" "${a[i]:k:l}"
+done
+i=0; a[i]=${a[i]: -3:-1}; n=${#a[i++]}; echo "${a[0]}/$n/$i"
+x=${a[i]:9:i++}; x=${a[9]:i++:2}; echo "<$x>/$i"
+set -- a雪é😃 xyz 3 4 5 6 7 8 9 雪猫🚀
+x=${10:1:2}; echo "$x"
+for i in 1 2; do x=${1:k:l}; echo "$x"; shift; done
+""", 0, "雪é/4/雪é\nyz/3/yz\n雪é/4/雪é\n雪é/2/1\n<>/1\n猫🚀\n雪é\nyz\n".encode(), minimum=5)
+        self.compare('set -u; a=(x); i=1; n=; n=${#a[i]}; echo "$n"; x=; x=${a[i]:1:2}',
+                     127, b"0\n", minimum=(5, 2))
+        # Bash 5.2 can lose the original element when a bound assigns to it.
+        self.compare('a=(a雪é😃); i=0; x=; x=${a[i]:(a[0]=1):2}; echo "$x/${a[0]}"',
+                     0, "雪é/1\n".encode(), minimum=(5, 3))
+
     def test_array_slice_at_greatest_representable_index(self):
         # GNU Bash 5.3 wraps the exclusive endpoint of this valid sparse array.
         source = ('a=([9223372036854775806]=before [9223372036854775807]=last); '

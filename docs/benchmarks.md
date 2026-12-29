@@ -1,5 +1,69 @@
 # Startup and execution / 起動と実行性能
 
+<a id="borrowed-slices-1230"></a>
+## 2026-12-30 · Slice assignment / 部分文字列の代入
+
+Linux x86-64 WSL2, Ryzen 9 5950X, GNU Bash 5.3.20, C.UTF-8.
+`cargo build --locked --release`, rustc 1.96.0. GNU file / .text bytes,
+`e636b21` 4,059,424 / 3,468,849, tree `5e2b3364` 4,061,024 / 3,470,193,
+tree `1f660912` 4,060,896 / 3,470,065. Use a 64-character ASCII value
+for 30,000 assignments, 256 mixed characters for 8,000 or 262,144
+bytes for 100 fallback and indexed-write checks. Interleaved medians in ms.
+Check the final result of every loop.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 11 --timing both --case scalar-slice-variable-short --case scalar-slice-variable-utf8 --case scalar-slice-arg-count-short \
+  --case scalar-slice-element-short --case scalar-slice-arg-short --case scalar-slice-element-count-short \
+  --case scalar-slice-array-write --case scalar-slice-fallback-length --case scalar-slice-fallback-end
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `scalar-slice-variable-short` | 6.612 / 6.416 (6.939) / 65.757 | 7.631 / 7.824 / 69.827 |
+| `scalar-slice-variable-utf8` | 2.456 / 2.313 (3.593) / 64.392 | 4.581 / 4.122 / 63.697 |
+| `scalar-slice-arg-count-short` | 4.521 / 4.671 (9.231) / 48.826 | 5.938 / 5.667 / 46.941 |
+| `scalar-slice-element-short` | 27.963 / 7.093 (13.124) / 72.142 | 28.182 / 9.063 / 79.584 |
+| `scalar-slice-arg-short` | 20.824 / 5.963 (9.483) / 61.113 | 21.830 / 7.060 / 62.163 |
+| `scalar-slice-element-count-short` | 21.604 / 5.171 (6.396) / 48.741 | 22.213 / 6.262 / 50.546 |
+| `scalar-slice-array-write` | 6.146 / 2.587 (9.317) / 126.040 | 7.509 / 2.564 / 121.140 |
+| `scalar-slice-fallback-length` | 5.247 / 6.659 (12.213) / 42.802 | 7.412 / 7.786 / 50.983 |
+| `scalar-slice-fallback-end` | 2.282 / 2.410 (3.265) / 188.864 | 4.847 / 5.110 / 213.943 |
+
+In the first guarded version, short scalar cuts rose from 5.870 to
+6.216 ms on CPU 8 and from 5.899 to 6.201 in 21 reversed runs on CPU 10.
+Reading simple bounds first lets the scalar case return immediately.
+Independent review matched 31 additional probes against both the first
+guarded version and Bash. Reverse the order and repeat on CPU 6.
+
+```sh
+taskset -c 6 python3 tools/bench_scripts.py "$old" --previous "$new" --bash "$bash53" \
+  --runs 15 --timing started --case scalar-slice-variable-short --case scalar-slice-arg-count-short --case scalar-slice-element-utf8 \
+  --case scalar-slice-arg-utf8 --case scalar-slice-element-count-utf8 --case scalar-slice-array-write \
+  --case scalar-slice-fallback-length --case scalar-slice-fallback-end
+```
+
+| Case | Running, old / new (p95) / Bash |
+|---|---:|
+| `scalar-slice-variable-short` | 7.101 / 6.632 (12.504) / 79.836 |
+| `scalar-slice-arg-count-short` | 5.926 / 5.173 (9.033) / 55.170 |
+| `scalar-slice-element-utf8` | 14.116 / 3.482 (5.600) / 98.614 |
+| `scalar-slice-arg-utf8` | 12.377 / 4.008 (4.673) / 100.957 |
+| `scalar-slice-element-count-utf8` | 11.947 / 4.199 (6.445) / 60.916 |
+| `scalar-slice-array-write` | 2.336 / 1.402 (1.672) / 73.313 |
+| `scalar-slice-fallback-length` | 1.941 / 2.252 (3.511) / 22.069 |
+| `scalar-slice-fallback-end` | 1.714 / 1.835 (2.604) / 168.433 |
+
+With 21 started runs in the original order on CPU 16, fallback length
+was 2.243 → 2.054 ms, fallback end 1.944 → 1.874 and the short variable
+15.241 → 15.451. The small differences change sign across runs.
+
+添字付き配列と位置引数では、切り出し前の全文複製を省いた。通常変数の短い
+切り出しが遅くなったため、副作用のない範囲指定を先に読み、通常変数は
+すぐに結果を返す形にした。順序を逆にして再測定した。別ビルド中でばらつきが
+大きい。代入先の属性で通常展開に戻る例と通常変数の小さな差は CPU 16 で
+21 回測り直すと逆転した。
+
 <a id="pipe-fragments-1230"></a>
 ## 2026-12-30 · Body fragments on stdin / パイプ内の複合コマンド
 

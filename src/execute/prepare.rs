@@ -58,7 +58,7 @@ fn loop_argument<'a>(word: &'a Word, session: &'a Session) -> Option<&'a str> {
         [Part::Alternative(a)] if a.quoted && plain_word_text(&a.word).is_some() => {}
         _ => return None,
     }
-    resolve_simple_rhs(session, word, &mut [0; 128])
+    resolve_simple_rhs(session, word, &mut [0; 128], None)
 }
 
 // A concatenation of literal text and quoted scalars produces one field.

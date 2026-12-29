@@ -1998,10 +1998,21 @@ fn plain_slice_bound(session: &Session, word: &Word) -> Option<i64> {
     })
 }
 
+// Only a present element can bypass the different unset rules for slices and lengths.
+fn simple_indexed_value<'s>(session: &'s Session, name: &str) -> Option<&'s str> {
+    let (base, sub) = crate::session::array::subscript(name)?;
+    if !crate::word::is_identifier(base) {
+        return None;
+    }
+    let index = crate::arithmetic::simple_index(session, sub)?;
+    session.stored_indexed_element(base, index)?
+}
+
 fn resolve_simple_rhs<'s>(
     session: &'s Session,
     word: &'s Word,
     key_buf: &mut [u8; 128],
+    destination: Option<&str>,
 ) -> Option<&'s str> {
     if let Some(v) = word.as_literal() {
         return Some(v);
@@ -2085,18 +2096,32 @@ fn resolve_simple_rhs<'s>(
                 _ => plain_word_text(&alt.word).or_else(|| alt.word.stored_parameter(session)),
             }
         }
-        [Part::Modify(modify)] if crate::word::is_identifier(&modify.name) => {
+        [Part::Modify(modify)] => {
             if let crate::word::Modification::Slice { offset, length } = &modify.operation {
-                let src = session.referenced_scalar(&modify.name)?;
                 let off = plain_slice_bound(session, offset)?;
                 let len = match length {
                     Some(len_w) => Some(plain_slice_bound(session, len_w)?),
                     None => None,
                 };
-                return crate::word::stored_slice(src, off, len, || {
-                    session.stored_char_count(&modify.name, true)
-                })
-                .ok();
+                if crate::word::is_identifier(&modify.name) {
+                    let src = session.referenced_scalar(&modify.name)?;
+                    return crate::word::stored_slice(src, off, len, || {
+                        session.stored_char_count(&modify.name, true)
+                    })
+                    .ok();
+                }
+                let src = session
+                    .positional_value(&modify.name)
+                    .or_else(|| simple_indexed_value(session, &modify.name))?;
+                // An ineligible write retries expansion. Avoid scanning a
+                // long source twice. Prepared arguments have no destination.
+                if src.len() >= 256
+                    && !matches!((off, len), (-128..=128, Some(0..=128)))
+                    && destination.is_some_and(|key| !session.can_append_scalar(key))
+                {
+                    return None;
+                }
+                return crate::word::substring(src, off, len).ok();
             }
             None
         }
@@ -2113,7 +2138,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
         let mut rhs_key_buf = [0u8; 128];
         if session.stored_assoc(base).is_some()
             && let Some(assoc_key) = expand_simple_key(session, sub, &mut lhs_buf, true)
-            && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)
+            && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf, Some(key))
         {
             let mut val_buf = [0u8; 128];
             if value.len() <= val_buf.len() {
@@ -2131,7 +2156,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
         let index = crate::arithmetic::simple_index(session, sub);
         if let Some(index) = index
             && index >= 0
-            && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf)
+            && let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf, Some(key))
         {
             let mut bytes = [0; 128];
             let staged = if value.len() <= bytes.len() {
@@ -2169,7 +2194,12 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
             [Part::Parameter { name, .. } | Part::BraceParameter(name)]
                 if name.starts_with('#') =>
             {
-                if let Some(n) = session.stored_char_count(&name[1..], true) {
+                let name = &name[1..];
+                if let Some(n) = session.stored_char_count(name, true).or_else(|| {
+                    let value = simple_indexed_value(session, name)?;
+                    (value.len() < 256 || session.can_append_scalar(key))
+                        .then(|| crate::word::character_count(value))
+                }) {
                     return session.assign_existing_number(key, n as i64);
                 }
             }
@@ -2226,7 +2256,7 @@ fn assign_existing_word(session: &mut Session, key: &str, word: &Word) -> bool {
         }
     }
     let mut rhs_key_buf = [0u8; 128];
-    let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf) else {
+    let Some(value) = resolve_simple_rhs(session, word, &mut rhs_key_buf, Some(key)) else {
         return false;
     };
     // Aliasing assignments can still stage a short RHS across mutable lookup.
