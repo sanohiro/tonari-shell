@@ -1,5 +1,443 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Remembering the substitution delimiter / 置換の終端を記憶する
+
+Following the [re2c state example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69),
+carry the opening quote flag in `ShortHeader`. This removes the second
+search for `$(`. Consume the flag on the first continuation, including
+a failed match. Keep the outer nesting check active. Later lines such
+as `)` and `fi` can be here-document data. Check both output and the
+next `read` with `test_pipe_body_fragments_return_stdin_to_read`.
+[Native comparison](benchmarks.md#remember-subst-close)
+
+開始時の引用符の有無を保存し、`$(` の再探索を省いた。直後の行だけで使い、
+一致しなければ深さの検査を残して通常の解析に戻る。さらに後の行の `)` や
+`fi` はヒアドキュメントの本文かもしれない。上記の試験で出力と次の
+`read` の内容を確認できる。
+
+## 2026-12-30 · Closing a simple substitution / 単純な置換の終端
+
+[re2c's refill example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69)
+keeps the scanner state across reads. In `BodyFragment::extend`,
+`body_opener` already checked the words before and after the final
+`$(`. When the second line consists of independent words and the
+matching close, skip the temporary parse even for a nonempty opening
+line. The complete compound is still parsed. See [timings](benchmarks.md#simple-subst-close)
+and `test_pipe_body_fragments_return_stdin_to_read`. The test must put
+`; fi` on a later line to exercise this path.
+
+開始行の最後の `$(` の前後は検査済み。2 行目が独立した語と対応する
+閉じ括弧だけなら、一時的な解析を省き、複合コマンド全体の解析は残す。
+試験では `; fi` を後ろの行に置き、後続の `read` が入力を受け取ることも確認する。
+
+Separate observation on WSL2 x86-64, `/tmp/tonari-next.MZjTA2eG/base`
+(`b1c26c8`). With the writer held open, `if true; then\nx=$(printf A\nprintf B | )\n`
+with real newlines waits until EOF and can consume following input.
+Bash 5.3.20 exits 2 immediately. This also reproduces outside a compound
+with `x=$(printf B | )`. Cause unconfirmed.
+別件。上のパイプ末尾の構文エラーで、変更前の Tonari は EOF まで待ち、
+Bash は直ちに 2 で終了する。単独でも再現。原因未確認。
+
+## 2026-12-30 · System profiles and terminal tests / システム設定と端末試験
+
+During the [combined release checks](benchmarks.md#parser-glob-pipe-release)
+on Pengwin WSL2, the first GNU run at `f900ed4`
+(`/tmp/tonari-loops.GNvekRr9/together-gnu`, `5.2.0(1)-tonari`)
+reported 12 failures and one error across 11 tests. All reproduced
+on `22a4fb7` (`/tmp/tonari-loops.GNvekRr9/base-gnu`). With a symlink
+to a folder, typing `pick syml` showed `ink/` instead of `ink` in
+`test_accepted_completion_uses_argument_separator`. Bash 5.3.20 also
+produced `symlink/X|` instead of `symlinkX|` after Tab and X.
+`/etc/inputrc` sets `mark-symlinked-directories On`. The Alt-Enter
+test did not create `firstX`. Other failures involved completion,
+the picker, reverse search and styled prompts. Login tests got
+`Welcome to Pengwin` or a missing `rbenv` diagnostic.
+
+All 11 passed on the baseline with an empty inputrc and profile.d
+mounted only inside the test process tree. Individual causes remain
+unconfirmed. Reproduce with and without the mounts below, filtering
+with `-k accepted_completion_uses_argument_separator -k distribution_login_profile`
+for two examples. No host settings were changed.
+
+Pengwin の WSL2 で GNU 版の全件試験中に発生した 11 項目の失敗 12 件と
+エラー 1 件は、変更前にも全て再現した。`pick syml` の薄い表示に末尾の
+スラッシュが加わり、Bash でも確定結果が変わった。Alt-Enter 後のファイルが
+作られず、補完・検索・プロンプトにも差が出た。ログイン時には Pengwin の
+挨拶や `rbenv` の診断が混ざった。試験内だけで下記の 2 箇所を空にすると
+変更前の 11 項目が全て通った。個々の原因は未確認。ホストの設定は変更していない。
+
+```sh
+temp=$(mktemp -d)
+mkdir "$temp/profiles"
+touch "$temp/inputrc"
+REFERENCE_BASH="$bash53" bwrap --bind / / --dev-bind /dev /dev \
+  --ro-bind "$temp/inputrc" /etc/inputrc --ro-bind "$temp/profiles" /etc/profile.d \
+  -- /usr/bin/python3 tests/shell.py "$new"
+rm "$temp/inputrc"
+rmdir "$temp/profiles" "$temp"
+```
+
+## 2026-12-30 · Job control during distribution checks / 配布版試験中のジョブ制御
+
+On x86-64 WSL2 Linux, the first full musl run of
+`7cf6975` (`5.2.0(1)-tonari`,
+`/tmp/tonari-loops.GNvekRr9/dist-release/target/x86_64-unknown-linux-musl/release/tonari`)
+failed `test_audit117_terminated_stopped_job` once. Stop a foreground
+`/bin/sh -c 'echo job""READY; exec sleep 5'` with Ctrl-Z after the
+marker, then enter `kill %1; fg; echo job''STATUS=$?`. Expected
+`jobSTATUS=143`. Observed `fg: current: no such job`, `jobSTATUS=1`
+and a termination notification. In `src/jobs/builtins.rs` this
+diagnostic means selection of the current job failed. Why it failed
+is unconfirmed. The case passed 80 then 800 isolated repetitions on
+each of `22a4fb7` and `7cf6975` with ordinary scheduling. Pinning the
+driver and its children to CPU 18 reproduced the same diagnostic on
+both builds, 6/300 on the baseline and 5/300 on the new build in
+repeated unittest suites. This predates the changes. To exercise it,
+repeat `taskset -c 18 python3 tests/shell.py "$new" -k audit117_terminated_stopped_job`.
+
+WSL2 Linux x86-64 の musl 版の初回全件試験で、上の起動コマンドの
+出力後に Ctrl-Z で停止して `kill %1; fg` を実行すると、期待値 143 に対して
+現在のジョブを選べず 1 が返り、その後に終了通知が出た。原因未確認。
+通常の単独試験では変更前後とも 80 回、さらに 800 回繰り返しても再現せず。
+CPU 18 に固定すると変更前 300 回中 6 回、変更後 300 回中 5 回で同じ診断が出た。
+今回の変更前からある現象として切り分けた。
+
+## 2026-12-30 · Words after a substitution opener / コマンド置換の開始行にある語
+
+The [re2c refill example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69)
+suggests retaining the state needed to resume at a line break. For
+`x=$(echo one` in a piped compound, `body_opener` can recognize an
+unfinished substitution when both sides of the opener contain only
+independent words. Look for the **last** `$(` because an earlier one
+can be literal text in single quotes. Leave ambiguous syntax and NUL
+bytes to the parser. A nonempty body still needs fragment validation
+on closing, and the enclosing command is parsed before execution.
+[Timings and the rejected first split](benchmarks.md#piped-subst-inline)
+
+パイプで届く複合コマンドでは、`x=$(echo one` のように開始行に語があっても、
+`$(` の両側が独立した語だけなら未完の状態を保存できる。先に単一引用符内の
+`$(` が現れる場合に備え、末尾から探す。判定が曖昧な構文や NUL はパーサーに
+任せる。本文があるときは閉じる行で断片を検査し、実行前に全体を解析する。
+
+Check a literal opener repeated 3,000 times, a following `read`,
+a here document and errors while stdin stays open in `tests/shell.py`.
+単一引用符を含む入力の 3,000 回反復、後続の `read`、ヒアドキュメントと
+入力が開いたままの構文エラーは次で確認できる。
+
+```sh
+python3 tests/shell.py "$new" -k piped_compound_commands_are_read_once \
+  -k pipe_body_fragments_return_stdin_to_read -k piped_syntax_errors_do_not_wait_for_more_input
+```
+
+## 2026-12-30 · Linux pipe capacity and lastpipe traps / Linux のパイプ容量と lastpipe のトラップ
+
+[GNU Bash](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/redir.c#L432-L451)
+checks pipe capacity for here documents. For a plain foreground
+`printf` or `echo`, use the bound on rendered bytes after validating
+the format. Above `PIPE_BUF`, check the actual capacity of the private
+Linux pipe and verify that it is empty. [Capacity alone](https://man7.org/linux/man-pages/man2/F_GETPIPE_SZ.2const.html)
+cannot predict the remaining usable space. [Linux packs the write into
+pages](https://github.com/torvalds/linux/blob/v6.12/fs/pipe.c#L423-L520).
+Set only the writer nonblocking and never replay partial output. Require
+the parent to hold the unused reader and exclude tracing because `PS4`
+can execute code. If any check fails, launch the child normally.
+[Measurements and controls](benchmarks.md#pipeline-capacity-1230)
+
+Linux の空のパイプに限り、組み込みの出力の上限が `PIPE_BUF` を超えても、
+実際の容量と未読データの有無を確認して読み手の起動前に書く。親が
+読み端を保持し、`PS4` の展開がない場合に限定する。書き端だけを
+ノンブロッキングにし、書いたデータは再送しない。検査に通らなければ
+従来の子プロセスで実行する。
+
+Review reproduced a missing `CHLD` on x86-64 WSL2. With the
+[one-byte witness](compatibility.md) the `22a4fb7` executable
+`/tmp/tonari-loops.GNvekRr9/base-gnu` printed `x/0` instead of `x/1`.
+The capacity trial extended it to 16,384 bytes. Even after retaining
+a child for functions, `/tmp/tonari-loops.GNvekRr9/c3-gnu`
+(`5.2.0(1)-tonari`) missed the trap in
+`test_lastpipe_read_subscript_installs_child_trap`. With 100,000
+bytes and the target `y[${ trap "seen=1" CHLD; echo k; }]` the array
+count and callback flag were `1/0` instead of `1/1`. The tail can
+install a trap before collection. Keep the child unless the tail is
+a simple status builtin or a plain read with literal options and
+ordinary variables. Check both literal and expanded subscript targets.
+
+`lastpipe` の最後の段は子の回収前にトラップを追加できる。1バイトの
+既存の差が試作では16,384バイトでも発生し、関数に対策した後も配列の
+添字から設定した `CHLD` が届かなかった。末尾が単純な状態を返す組み込み、
+または固定オプションで通常の変数に読む `read` の場合以外は子を残した。
+添字を直接書いた場合と引数展開で渡す場合の両方で `1/1` を確認した。
+
+## 2026-12-30 · Command substitutions after arguments / 引数に続くコマンド置換
+
+After `e846767`, `printf "%s" "$(` at the end of a physical line
+still reparsed the entire outer compound on each occurrence. Apply
+`self_contained_words` to the prefix, after dropping the optional
+opening double quote. A reserved word, operator, comment or other
+unresolved syntax still needs the enclosing parser. The same
+[fragment measurements](benchmarks.md#piped-subst-arguments) cover
+simple assignments, arguments and declarations.
+
+代入だけに使っていた読み取り状態を、単純な引数列の後に置換が続く場合にも
+使う。予約語や演算子、コメント、未完の構文がある場合は全体の解析に戻す。
+
+Review caught a regression in `/tmp/tonari-loops.GNvekRr9/prefix-gnu`
+(`5.2.0(1)-tonari`, trial based on `e846767`, Linux x86-64 WSL2).
+Write `b"if :; then\necho 'a\0' $(\n"` to an open pipe. Previous
+Tonari reported `NUL in command text` and exited 2. The trial waited
+until EOF because the single-quote scan skipped the NUL. Reject NUL
+and embedded newlines before the shortcut. Both new witnesses in
+`test_piped_syntax_errors_do_not_wait_for_more_input` now exit 2 before EOF.
+Bash 5.3.20 skips NUL on streamed input.
+
+単一引用符内の NUL を読み飛ばすため、試作は即時エラーのはずの入力で
+EOF まで待った。先頭部分に NUL または途中の改行があれば全体の解析に
+戻す修正を行い、開いたパイプの2例で終了コード2を確認した。
+Bash はパイプの NUL を読み飛ばすので、この2例は Tonari だけで検査する。
+
+## 2026-12-30 · Share globstar traversal across literal extensions / 再帰 glob の固定拡張子を一度の探索で照合
+
+[fast-glob 3.3.3](https://github.com/mrmlnc/fast-glob/blob/3.3.3/src/managers/tasks.ts#L62-L89)
+groups patterns by directory after brace expansion. At `f4634ed` Tonari
+visits every directory twice for `tree/**/*.{rs,txt}`. The shared walk runs
+`descendants` once and sorts each result group separately. The lexer
+already unquotes a literal directory prefix. Reusing that prefix directly
+preserves literal wildcard characters. Repeated extensions retain their
+own groups. Other brace forms and name references in expansion settings
+keep per-alternative evaluation. See [argv and timing checks](benchmarks.md#glob-extensions).
+
+`f4634ed` では `tree/**/*.{rs,txt}` で各ディレクトリを2回開く。
+fast-glob の起点別のグループ化を参考に、固定拡張子だけのリストを
+`descendants` の1回の探索で照合した。引用を解除済みの親パスは
+そのまま使い、拡張子ごとに並べ替え、同じ拡張子の重複も残す。
+設定値が名前参照の場合や、展開に副作用があり得る語は従来どおり
+1語ずつ処理する。[引数と速度の検証](benchmarks.md#glob-extensions)
+
+## 2026-12-30 · Name references during ordinary globbing / 通常の glob と名前参照
+
+Separate reproducible observation on Linux x86-64 WSL2, Tonari 1.0.2
+(`5.2.0(1)-tonari`, `/tmp/tonari-loops.GNvekRr9/g2-gnu` at `f4634ed` and
+`/tmp/tonari-loops.GNvekRr9/brace/trial/tonari`) and GNU Bash 5.3.20.
+In a directory containing just `a.rs` and `b.txt`, run
+
+```sh
+shopt -s globstar
+unset LC_ALL
+declare -n GLOBSORT='arr[RANDOM]'
+RANDOM=49
+set -- **/*.{rs,txt}
+echo "$1 $2 $RANDOM"
+```
+
+Bash prints `a.rs b.txt 4347`. Both Tonari versions print `a.rs b.txt 5766`.
+Spelling the patterns separately as `**/*.rs **/*.txt` gives the same
+difference. Replacing `GLOBSORT` with `LANG`, `LC_ALL`, `LC_COLLATE` or
+`LC_CTYPE` reproduced it under C.UTF-8. Cause unconfirmed.
+
+別件。上の入力で Bash 5.3.20 は `4347` を返すが、変更前と試作版の
+Tonari はどちらも `5766` を返した。波括弧を使わず2個のパターンを
+別々に書いても同じ差になる。ロケール変数への名前参照でも再現。
+原因未確認。
+
+## 2026-12-30 · Long lines and function boundaries / 長い行と関数の終端
+
+[esbuild's line tracker](https://github.com/evanw/esbuild/blob/master/internal/logger/logger.go#L1163-L1190)
+reuses a known line range. Tonari passes the entire remaining suffix
+to `lex_words` at each command substitution. In `with_source_lines`
+check existing coverage before trimming or searching that suffix.
+Remember an already scanned single line for the duration of lexing.
+A separate scoped range leaves `FIRST_LINE` and alias mappings untouched.
+
+For `f() { x=$(echo first)` the opening brace already identifies the
+outer delimiter. `compound_boundary` previously tried closing parentheses
+in subsequent assignments, reparsing successively longer prefixes.
+Use the same function-header check as `file_compound`. Only the parser
+can accept a candidate. [Measurements](benchmarks.md#parse-subst-lines)
+
+置換のたびに未読部分の末尾まで改行を探していた。既存の改行索引か、
+現在の字句解析で1行と確認済みの範囲に入れば再走査を省く。
+関数の先頭行にコマンド置換もある場合は、内側の `)` ごとに先頭から
+解析し直すのを避け、関数の `}` を先に探す。終端はパーサーが検証する。
+
+Review found a regression on x86-64 WSL2 in
+`/tmp/tonari-loops.GNvekRr9/line2-gnu` (`5.2.0(1)-tonari`,
+experimental build from `22a4fb7`). With the following file on stdin,
+the new probe printed `<//>` without a warning. Bash 5.3.20 and
+the baseline printed `<A/)/}>` and one here-document warning.
+
+```bash
+f() { : $(:)
+: $(: <<A
+A)
+}
+read a; read b; read c
+A
+)
+}
+echo "<$a/$b/$c>"
+```
+
+Confirmed cause and fix. The speculative parser lost `SHARED_INPUT`
+and treated `A)` as data until the later `A`. Scope it across both
+lookahead paths and restore it before execution. Run
+`test_function_lookahead_keeps_compact_heredoc_input` with and without
+9,000 bytes of padding. Named files and `-c` still prefer the later
+exact delimiter as [documented](compatibility.md).
+
+試作では通常ファイルを標準入力にすると、先読み中に共有入力の設定が外れ、
+後続の `read` に渡す3行を消費した。2種類の先読み中にもこの設定を保ち、
+実行前に戻して修正した。ファイル名指定と `-c` は従来どおり後の完全な
+終端を優先する。
+
+## 2026-12-30 · Prefill a new pipe with builtin output / 組み込みの出力を空のパイプに先に書く
+
+[GNU Bash checks](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/redir.c#L432-L451)
+whether a here document can fit before starting a reader. Tonari already
+uses the platform's `PIPE_BUF` for a fresh here-input pipe. Apply the
+same bound in `execute::start` for plain `printf` and `echo`, retaining
+the existing exclusions for input, job control, background execution,
+traps and redirections other than merging stderr. The parent still owns
+the unused reader. Larger writes need a live consumer and keep their
+child. Check `test_pipeline_builtin_prefill_boundaries` and the
+[interleaved comparison](benchmarks.md#pipeline-prefill-1230).
+
+GNU Bash のヒアドキュメントでは読み手の起動前に書き切れるかを調べる。
+Tonari のヒアドキュメントが使う `PIPE_BUF` を、副作用のない `printf` と
+`echo` にも適用した。親がまだ読み端を保持する空のパイプに限定し、
+大きな出力・ジョブ制御・バックグラウンド・トラップ等は従来どおり
+子プロセスで処理する。
+
+Each `echo` argument adds at most one separator or final newline.
+Allow one byte for no arguments. For a finite bound, limit the length
+of the `printf` format itself before scanning it. Review found that
+scanning large formats twice slowed writes through duplicated descriptors.
+The [capacity probe](benchmarks.md#pipeline-prefill-1230) on here strings
+did not consistently improve the existing nonblocking path.
+
+`echo` の区切りと末尾の改行は引数ごとに最大1バイト、引数なしなら
+1バイトを見込む。FD 複製での長い書式の二重走査は遅くなるので、
+`printf` の書式自体も走査前に長さを制限する。ヒアストリング用の
+容量照会は安定して速くならず見送った。
+
+## 2026-12-30 · Count printf format passes / printf の書式を適用する回数
+
+[GNU Bash's printf loop](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/builtins/printf.def#L300-L311)
+repeats the format while arguments remain. Tonari's
+`session::printf::render` treats a missing `%s` as an empty string.
+A format with 64 `%s` fields and 64 one-byte values emits 64 bytes.
+The earlier upper bound was 8,256 and forced a child for this pipe.
+
+Count `%s` fields during `PlainOutput::new` validation. Charge all
+literals for a partial final pass, or just one pass without fields.
+Each value contributes its bytes once if there are any fields.
+Count `%%` and `\n` as one byte each. Keep other escapes at their
+spelled length. In particular `\%s` emits a backslash and still
+consumes a value. Only narrow the bound on validated formats.
+A bad estimate could block the writer before the reader starts.
+See `test_pipeline_printf_repeated_formats` for pipe and fd 3 checks
+and the [timings](benchmarks.md#pipeline-format-1230).
+
+GNU Bash と同じく、書式を引数が残る間だけ繰り返し、不足する `%s` は
+空文字列で埋める。64 個の `%s` に 1 B ずつ渡すと出力は 64 B だが、
+以前は 8,256 B と見積もって子プロセスを起動していた。
+検証時に `%s` の個数を数え、最後の端数でもリテラル分は全て加える。
+変換がなければ書式は 1 回だけ。 `%%` と `\n` は各 1 B、それ以外の
+エスケープは元の長さで見積もる。`\%s` はバックスラッシュに続く
+変換を消費する。過小評価は読み手の起動前に書き込みを止める恐れが
+あるため、検証済みの書式に限り、パイプと FD 3 の両方で確認した。
+
+## 2026-12-30 · Resume short command substitutions / 短いコマンド置換の続き
+
+The [multiline substitution control](benchmarks.md#pr150-pipe-control)
+reparsed the entire enclosing compound for each assignment. The
+[re2c Rust example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69)
+keeps a token and its pending state during a refill, and
+[mvdan/sh](https://github.com/mvdan/sh/blob/v3.13.0/syntax/parser.go#L1393-L1401)
+preserves the enclosing context across a nested command. For Tonari,
+`BodyFragment::extend` already has this state for array openers.
+Use it for an exact `$(` or `"$(` on its own or after a simple `=`
+or `+=` assignment. Alias, history, stack and syntax depth guards
+still apply. A here-document requiring input from the outer reader
+returns control to the full parser. Execution always uses the complete
+original source. The second trial skips building a throwaway syntax tree
+for a two-line substitution when the closing line contains only
+`self_contained_words` and the matching delimiter.
+
+複数行のコマンド置換を含む代入のたびに、外側の複合コマンドを
+先頭から解析していた。配列の開始行で使う未完の状態を、単独または
+単純な代入・追記の右辺にある `$(` と `"$(` にも使う。別名、履歴、
+スタック、構文の深さの制約を維持し、外側の読み取りが必要な
+ヒアドキュメントは全体の解析に戻す。次の行が独立した語と対応する
+閉じ記号だけなら、確認用の構文木も作らない。実行時には元の入力全体を解析する。
+
+[Timings and verification / 計測と検証](benchmarks.md#piped-command-substitutions)
+
+### 2026-12-30 · Separate observation / 別件
+
+With the pipe writer held open on Linux x86-64 WSL2,
+`/tmp/tonari-loops.GNvekRr9/base-gnu` (`22a4fb7`, `5.2.0(1)-tonari`)
+and both substitution prototypes waited on
+`if :; then\nx="$(\nif)"\n` with physical newlines. GNU Bash 5.3.20
+reported a syntax error at `)` and exited 2 before EOF. Tonari reported
+an unfinished compound command at EOF. Reproduced locally, cause
+unconfirmed. Replacing the inner `if` with `;` gave the expected immediate
+error in both shells.
+
+パイプの書き手を閉じずに上記を実行すると、GNU Bash は `)` の位置で
+すぐに終了コード2を返し、Tonari は変更前と試作2版で EOF を待った。
+再現済み、原因未確認。内側の `if` を `;` にすると両方とも直ちにエラーになった。
+
+Independent review also reproduced the wait on `if :; then\nx=$(\n: &&)\n`,
+`: |)` and `for 3)` in the same open pipe, on the base and adopted
+build. Bash 5.3.20 exited 2 immediately. Cause unconfirmed.
+同じパイプで引用のない置換の `: &&)`、`: |)`、`for 3)` でも
+変更前後とも待機した。Bash は直ちに終了した。原因未確認。
+
+## 2026-12-30 · Match during globstar descent / 再帰探索中の照合
+
+Following [Bun's walker](https://github.com/oven-sh/bun/blob/bun-v1.4.0/src/glob/GlobWalker.rs#L1737-L1759),
+`paths` now feeds names to the next wildcard while `descendants` has
+the directory open. Apply the wildcard's prefix filter only to matches.
+A directory that fails it may still contain a match. A symlink below an
+explicit prefix can supply names for that component without recursively
+following it. Keep the two passes for `GLOBSORT=nosort` because the stack
+changes discovery order. Keep separate matches from different paths
+through `**/a/**`. [Checks and timings](benchmarks.md#glob-one-walk)
+
+`**` で列挙した名前を次のワイルドカードにも渡す。接頭辞に合わない
+ディレクトリにも探す名前があり得る。明示した親の下のリンクは次の
+1要素の照合に使えても再帰しない。列挙順が見える `nosort` は従来の
+2回の探索を維持し、複数の `**` の対応の違いで生じる重複も残した。
+
+Separate observation on Linux x86-64 WSL2, reproducible on
+`/tmp/tonari-loops.GNvekRr9/base-gnu` (`22a4fb7`, `5.2.0(1)-tonari`)
+and the candidate. In an empty directory run
+`mkdir a; touch file a/file; ln -s a link; shopt -s globstar; echo **//file`.
+GNU Bash 5.3.20 prints `a/file link/file`, Tonari prints `a/file file`.
+With `**/file` both give `a/file file`. Cause unconfirmed.
+
+別件。上の例で区切りが2個のとき、Bash はリンク先を含め、Tonari は
+変更前後とも直下のファイルを含めた。区切り1個では一致。再現済み、原因未確認。
+
+## 2026-12-30 · Where recursive globs revisit directories / 再帰 glob で同じ場所を開く理由
+
+At `48e5ce4`, [`paths`](../src/pattern.rs) collects directories with
+`descendants` for `**`, then calls `visit_names` again for the next
+wildcard. `Field::finish` repeats the walk for each brace alternative.
+Linux already batches names with `getdents64`. The
+[open counts and argv check](benchmarks.md#glob-open-counts) suggest
+testing [Bun's traversal and fast-glob's grouping](performance-references.md#directory-walks)
+separately. Check dotfiles, symlinks, duplicate matches and order within
+each group before timing `glob-recursive`. Run
+`python3 tests/shell.py target/debug/tonari -k test_glob_options_and_recursive_symlinks`.
+
+`**` で `descendants` がディレクトリを集め、次のワイルドカードで
+`visit_names` が同じ場所を開く。波括弧でパターンが増えると、その都度
+`Field::finish` から探索する。Linux は既に名前をまとめて読んでいる。
+[オープン回数と引数の検証](benchmarks.md#glob-open-counts)から、探索中の
+名前照合と、複数パターン間での列挙の共有を別々に試す価値がある。
+隠しファイル・リンク・重複・各展開内の順序を守った場合の速度は未測定。
+
 ## 2026-12-30 · Long IFS near the end of a field / 長い IFS と入力の末尾
 
 PR #150 review of `8a35c85` found two costs in `word::long_separators`.

@@ -24,6 +24,13 @@ def eval_loop(body, check, expected, setup="", count=2000):
     return (f'{setup}\nfor ((i=0; i<{count}; i++)); do {body}; done\n{check}', expected)
 
 
+def pipeline_format(fmt, args, expected):
+    return eval_loop(
+        f'printf "{fmt}" "$@" | IFS= read -r -N {len(expected)} value || exit 1',
+        f'[[ $value == "{expected}" ]] && echo ok', "ok",
+        'set -o pipefail; shopt -s lastpipe; set --' + " x" * args, 96)
+
+
 def source_arguments(n, cached=False):
     values = [f"{i:04}-" + "q" * 60 for i in range(n)]
     caller = ["outer", "caller"] if cached else values
@@ -873,6 +880,15 @@ shopt -s globstar
 for ((i=0; i<10; i++)); do set -- tree/**/*.rs; done
 echo "$# $1"
 """, "80 tree/d00/s0/lib.rs"),
+    **{f"glob-recursive-{label}": eval_loop(
+        f"set -- {pattern}", 'echo "$# $1"', expected, "shopt -s globstar" + setup, count=10)
+       for label, pattern, expected, setup in [
+           ("all", "tree/**/*", "1376 tree/d00", ""),
+           ("prefix", "tree/**/item-0?.txt", "800 tree/d00/s0/item-00.txt", ""),
+           ("ignore", "tree/**/*.rs", "75 tree/d01/s0/lib.rs", "; GLOBIGNORE='tree/d00/*/lib.rs'"),
+           ("literal", "tree/**/lib.rs", "80 tree/d00/s0/lib.rs", ""),
+           ("braces", "tree/**/*.{rs,txt}", "1280 tree/d00/s0/lib.rs", ""),
+       ]},
     "read-lines": ("""\
 count=0
 while IFS= read -r row; do
@@ -1042,6 +1058,39 @@ echo "$i"
         "for ((i=0; i<16; i++)); do /usr/bin/printf '%s\\n' \"$i\" |& /bin/cat 2>&1 || exit 1; done",
         "\n".join(map(str, range(16))),
     ),
+    "pipeline-format-full": pipeline_format("%s" * 64, 64, "x" * 64),
+    "pipeline-format-partial": pipeline_format("%s" * 64, 33, "x" * 33),
+    "pipeline-format-mixed": pipeline_format(
+        "[%%" + "%s:" * 32 + "]", 65,
+        ("[%" + "x:" * 32 + "]") * 2 + "[%x" + ":" * 32 + "]"),
+    "pipeline-format-literal": pipeline_format("a" * 64, 64, "a" * 64),
+    "pipeline-format-dup": eval_loop(
+        'printf "' + "%s" * 16 + '" "$@" >&3 || exit 1',
+        'exec 3>&-; value=$(<out); echo "${#value}"', "16000",
+        'exec 3>out; set --' + " x" * 16, 1000),
+    "pipeline-format-long": eval_loop(
+        'printf "$fmt" >&3 || exit 1', 'exec 3>&-; echo ok', "ok",
+        'exec 3>/dev/null; fmt=' + "%%" * 32768, 48),
+    **{f"pipeline-prefill-{n}": eval_loop(
+        f'printf %s "$text" | IFS= read -r -N {n} value || exit 1',
+        '[[ $value == "$text" ]] && echo ok', "ok",
+        'set -o pipefail; shopt -s lastpipe; text=' + "x" * n, 96)
+       for n in (510, 511, 1024, 2048, 4094, 4095, 4096, 4097,
+                 8192, 16384, 32768, 65536, 65537)},
+    **{f"pipeline-prefill-{n}": eval_loop(
+        f'printf %s "$text" | IFS= read -r -N {n} value || exit 1',
+        '[[ $value == "$text" ]] && echo ok', "ok",
+        f"set -o pipefail; shopt -s lastpipe; printf -v text '%-{n}s' x", 96)
+       for n in (131072, 131073, 262144)},
+    **{f"pipeline-prefill-{kind}-page": eval_loop(
+        command + ' | /bin/cat >out || exit 1',
+        '[[ $(<out) == "$text" ]] && echo ok', "ok",
+        'set -o pipefail; text=' + "x" * 4095, 32)
+       for kind, command in (("echo", 'echo "$text"'), ("line", r"""printf '%s\n' "$text" """))},
+    "pipeline-prefill-cat": eval_loop(
+        'echo "$text" |& /bin/cat >out || exit 1',
+        '[[ $(<out) == "$text" ]] && echo ok', "ok",
+        'set -o pipefail; text=' + "x" * 2048, 32),
     "builtin-merged-pipeline": (
         "for ((i=0; i<16; i++)); do printf '%s\\n' \"$i\" |& /bin/cat || exit 1; done",
         "\n".join(map(str, range(16))),
@@ -1192,6 +1241,9 @@ CASES.update({
            ("dense", "a${v}" * 128, 128, 256),
        ]},
     "core-parse-functions": (function_source() + '; echo "$v"', "199"),
+    **{f"parse-subst-{label}-{n}": (
+        "f() { { " + "".join(f"x=$(echo {i:05d}){sep}" for i in range(n)) + " } | cat; }; echo ok\n", "ok")
+       for label, sep in (("line", ";"), ("split", "\n")) for n in (4000, 8000, 16000)},
     "syntax-control": ("echo ok", "ok"),
     "core-copy-arithmetic": eval_loop('x=$((i+1))', 'echo "$x"', "20000", "x=0", 20000),
     "core-trim": eval_loop('x=${p##*/}', 'echo "$x"', "name", "p=dir/path/name", 20000),
@@ -1360,7 +1412,7 @@ def main():
             prefixes = ["a", "B", "é", "雪", "🌱", "Z", "Å", "c"]
             for i in range(count):
                 (localized / f"{prefixes[i % 8]}-{i:03}.txt").touch()
-        if not args.case or "glob-recursive" in args.case:
+        if not args.case or any(name.startswith("glob-recursive") for name in args.case):
             for i in range(16):
                 for j in range(5):
                     leaf = home / "tree" / f"d{i:02}" / f"s{j}"

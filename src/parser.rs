@@ -739,6 +739,7 @@ struct SourceLines {
 thread_local! {
     static READER_NEWLINES: std::cell::Cell<Vec<usize>> = const { std::cell::Cell::new(Vec::new()) };
     static SOURCE_LINES: std::cell::RefCell<Option<SourceLines>> = const { std::cell::RefCell::new(None) };
+    static SINGLE_LINE: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     static SOURCE_ALIAS: std::cell::Cell<Option<(usize, usize, usize)>> = const { std::cell::Cell::new(None) };
 }
 
@@ -791,27 +792,37 @@ fn source_line(source: &str) -> usize {
 }
 
 fn with_source_lines<T>(source: &str, lex: impl FnOnce() -> T) -> T {
-    // A trailing newline cannot move any nested command to another line.
-    let text = source.trim_end_matches('\n');
-    if !text.contains('\n')
+    // Nested lexers receive the entire unread suffix. Check both known
+    // ranges before looking for newlines again, even on a single long line.
+    let start = source.as_ptr() as usize;
+    let end = start + source.len();
+    let (lo, hi) = SINGLE_LINE.get();
+    if (lo <= start && end <= hi)
         || SOURCE_LINES.with_borrow(|m| m.as_ref().is_some_and(|m| m.contains(source)))
-        || !memchr::memchr3_iter(b'(', b'{', b'`', text.as_bytes()).any(|i| {
-            // Nested lexing starts at a substitution. A physical newline can
-            // also separate its introducer from the opener via a continuation.
-            let prev = i.checked_sub(1).map(|p| text.as_bytes()[p]);
-            match text.as_bytes()[i] {
-                b'(' => matches!(prev, Some(b'$' | b'<' | b'>' | b'\n')),
-                b'{' => matches!(prev, Some(b'$' | b'\n')),
-                _ => true,
-            }
-        })
     {
         return lex();
     }
-    let start = source.as_ptr() as usize;
+    // Trailing newlines cannot move a nested command to another line.
+    let text = source.trim_end_matches('\n');
+    if !text.contains('\n') {
+        let _range = crate::ScopedCell::enter(&SINGLE_LINE, (start, end));
+        return lex();
+    }
+    if !memchr::memchr3_iter(b'(', b'{', b'`', text.as_bytes()).any(|i| {
+        // Nested lexing starts at a substitution. A physical newline can
+        // also separate its introducer from the opener via a continuation.
+        let prev = i.checked_sub(1).map(|p| text.as_bytes()[p]);
+        match text.as_bytes()[i] {
+            b'(' => matches!(prev, Some(b'$' | b'<' | b'>' | b'\n')),
+            b'{' => matches!(prev, Some(b'$' | b'\n')),
+            _ => true,
+        }
+    }) {
+        return lex();
+    }
     let previous = SOURCE_LINES.replace(Some(SourceLines {
         start,
-        end: start + source.len(),
+        end,
         first: FIRST_LINE.get(),
         newlines: memchr::memchr_iter(b'\n', source.as_bytes()).collect(),
     }));

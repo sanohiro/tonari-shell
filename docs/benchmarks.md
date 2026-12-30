@@ -1,5 +1,881 @@
 # Startup and execution / 起動と実行性能
 
+<a id="remember-subst-close"></a>
+## 2026-12-30 · Carry the closing delimiter / 置換の終端を引き継ぐ
+
+WSL2 Linux 6.18.58.1 x86-64, Ryzen 9 5950X, rustc 1.96.0,
+`cargo build --release --locked`, Bash 5.3.20. Compare `b1c26c8`
+(base), `c12b7b0` (rescan) and tree `67fe408` (remember).
+Final GNU file / .text 4,079,840 / 3,486,193 B, down 896 / 832 B
+from the rescan and 512 / 512 B from the base. No distribution
+or other architecture build in this follow-up.
+
+Reproduce the CPU 20 check with absolute binary paths. The long case
+adds 256 literal bytes to each opening line. Thirteen interleaved
+rounds, median ms, status and both streams checked.
+
+```sh
+driver=$(mktemp)
+{
+  sed -e 's/(64, 128, 256)/(2048,)/' -e '/^            ("array",/,$d' tools/bench_input_followups.py
+  cat <<'UNITS'
+            ("long", "x=$(printf " + "word"*64 + "NN\n)\n"),
+            ("literal-opener", "x='$(foo)'$(\n: NN)\n"),
+            ("inline-quoted", 'printf "%s" "$(echo NN\n:)"\n'),
+            ("inline-substitution", "x=$(echo NN\n)\n"),
+            ("substitution", "x=$(\n: NN)\n"),
+            ("closed-substitution", "x=$(echo NN)\n"),
+UNITS
+  sed -n '/^        ):$/,$p' tools/bench_input_followups.py
+} > "$driver"
+PYTHONPATH="$PWD/tools" taskset -c 20 python3 "$driver" --fragments --runs 13 "$rescan" "$new" "$base" "$bash53"
+rm "$driver"
+```
+
+| Unit × 2,048 | Running base / rescan / remember / Bash | Launch base / rescan / remember / Bash |
+|---|---:|---:|
+| `inline-substitution` | 21.367 / 18.809 / 18.947 / 18.668 | 21.459 / 19.679 / 19.672 / 19.549 |
+| `inline-quoted` | 34.938 / 31.954 / 31.968 / 32.319 | 35.590 / 31.772 / 31.851 / 32.552 |
+| `long` | 270.133 / 263.017 / 261.037 / 264.220 | 271.784 / 265.904 / 263.853 / 268.295 |
+| `literal-opener` | 24.080 / 24.014 / 23.812 / 23.548 | 24.009 / 23.904 / 23.774 / 23.779 |
+| `substitution` | 16.565 / 16.236 / 16.320 / 15.869 | 16.251 / 16.559 / 16.221 / 16.114 |
+| `closed-substitution` | 20.147 / 20.169 / 20.095 / 17.656 | 20.160 / 20.128 / 20.164 / 18.388 |
+
+The full unmodified driver on CPU 16, nine rounds, gave 3.654 → 3.658
+and 5.289 → 5.316 ms for 256 inline and quoted units after startup
+(rescan → remember). At 4,096 on CPU 14, eleven rounds in reverse
+order, these were 37.688 → 37.407 and 65.356 → 63.662 ms. No consistent
+second speedup. Keep the smaller implementation at comparable speed.
+All cases in this table still exceed 2/3 of Bash time.
+
+起動後と起動込みを分けて同じ入力を 13 回ずつ計測した。2 行の置換での
+一時解析の省略は有効。終端を記憶する追加変更は 256 件と 4,096 件でも
+速度差が安定しなかったため、同等速度で小さい実装を採用した。表の全項目で
+Bash 比 2/3 は未達。今回は GNU 版のみで配布版・他の CPU は未計測。
+
+<a id="simple-subst-close"></a>
+## 2026-12-30 · Two-line substitution validation / 2 行の置換の検査
+
+WSL2 x86-64 Ryzen 9 5950X, GNU release `cargo build --release --locked`,
+`b1c26c8` versus tree `38667d2`, Bash 5.3.20. File / .text bytes
+4,080,352 / 3,486,705 → 4,080,736 / 3,487,025.
+Running medians in ms. CPU 20 reverses the Tonari binaries.
+Use the indicated counts in `fragments` in place of the default tuple for
+the larger runs. Keep the two inline cases, literal opener, simple and
+closed substitutions as controls.
+
+```sh
+taskset -c 14 python3 tools/bench_input_followups.py --fragments --runs 11 "$old" "$new" "$bash53"
+```
+
+| CPU / rounds / count | inline-substitution old / new / Bash | inline-quoted old / new / Bash |
+|---|---:|---:|
+| 14 / 11 / 256 | 5.313 / 5.367 / 5.353 | 7.356 / 6.789 / 7.025 |
+| 20 / 11 / 1024 | 16.521 / 15.776 / 15.086 | 22.796 / 21.839 / 22.473 |
+| 16 / 9 / 4096 | 65.470 / 61.022 / 52.771 | 108.588 / 93.287 / 93.257 |
+
+At 4,096 with launch, 66.110 → 54.657 (Bash 54.982) and
+110.197 → 92.448 (89.554). Closed control 48.675 → 48.140 after startup,
+literal opener 62.166 → 66.784. Keep the repeatable quoted improvement
+and check the cost of searching for the opener again. Above 2/3 of Bash.
+85 focused shell tests and 176 Rust tests passed.
+
+起動後の中央値。引用ありは各条件で短縮したため採用。引用なしの小規模な例は
+差が小さく、引用内に別の開始記号がある対照は遅い回もあった。開始記号の
+再探索を次の調査対象とする。Bash の 2/3 は未達。
+
+<a id="parser-glob-pipe-release"></a>
+## 2026-12-30 · Parser, recursive glob and pipeline release comparison / 構文解析・再帰 glob・パイプの配布版比較
+
+Native WSL2 Linux 6.18.58.1 x86-64, Ryzen 9 5950X, CPU 10, C locale,
+Bash 5.3.20. Build `22a4fb7` (old) and `7cf6975` (new) separately
+with `sh tools/build-release.sh` using the default PGO trainer, nightly
+2026-11-20 and musl. Both passed static PIE checks (`DYN`, `PIE`, no
+`NEEDED`). Whole file 3,080,920 → 3,089,336 B (+8,416), `.text`
+2,839,190 → 2,847,403 B (+8,213). No macOS or arm64 measurements.
+The local `perf` wrapper lacked its executable. Use the verified
+timings below, [directory opens](#glob-one-walk) and
+[pipe capacity checks](#pipeline-capacity-1230).
+
+Run the new drivers with absolute paths to the three binaries.
+Medians in ms, nine interleaved rounds. Running starts after the
+readiness marker. Launch includes starting the shell. The recursive
+globs repeat ten times. The pipe size cases repeat 96 times with
+`lastpipe` and `pipefail`. The 16,000 substitutions are parsed inside
+a function definition without executing the function.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive --case glob-recursive-braces --case glob-recursive-prefix \
+  --case glob-recursive-literal --case glob-sparse --case pipeline-format-full \
+  --case pipeline-format-dup --case pipeline-format-long --case pipeline-prefill-2048 \
+  --case pipeline-prefill-4096 --case pipeline-prefill-4097 --case pipeline-prefill-8192 \
+  --case pipeline-prefill-65536 --case pipeline-prefill-131072 --case pipeline-prefill-131073 \
+  --case builtin-merged-pipeline --case parse-subst-line-16000 --case parse-subst-split-16000 \
+  --case core-parse-functions --case syntax-control
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `glob-recursive` | 20.504 / 11.678 (12.905) / 98.040 | 20.221 / 11.496 / 95.155 |
+| `glob-recursive-braces` | 37.946 / 12.356 (14.954) / 180.077 | 39.816 / 14.536 / 175.341 |
+| `glob-recursive-prefix` | 20.750 / 12.061 (16.001) / 92.534 | 24.909 / 13.547 / 97.984 |
+| `glob-recursive-literal` | 12.069 / 12.469 (17.410) / 89.678 | 12.600 / 12.165 / 80.417 |
+| `glob-sparse` | 4.360 / 4.358 (4.618) / 4.980 | 5.427 / 5.106 / 6.972 |
+| `pipeline-format-full` | 19.706 / 1.995 (2.914) / 40.345 | 22.428 / 2.683 / 45.590 |
+| `pipeline-format-dup` | 4.438 / 3.627 (3.780) / 9.413 | 5.018 / 4.253 / 10.694 |
+| `pipeline-format-long` | 3.946 / 3.958 (4.645) / 24.787 | 4.298 / 4.267 / 26.111 |
+| `pipeline-prefill-2048` | 18.403 / 1.725 (1.844) / 39.477 | 19.547 / 2.512 / 43.026 |
+| `pipeline-prefill-4096` | 21.010 / 2.049 (2.179) / 52.175 | 22.141 / 2.993 / 55.534 |
+| `pipeline-prefill-4097` | 17.033 / 1.809 (2.146) / 42.649 | 17.244 / 2.260 / 44.054 |
+| `pipeline-prefill-8192` | 16.623 / 1.858 (2.211) / 49.585 | 17.055 / 2.268 / 51.196 |
+| `pipeline-prefill-65536` | 29.542 / 5.217 (5.897) / 180.322 | 27.527 / 5.425 / 166.898 |
+| `pipeline-prefill-131072` | 40.023 / 7.963 (9.992) / 309.295 | 42.253 / 8.739 / 313.568 |
+| `pipeline-prefill-131073` | 44.194 / 44.160 (49.325) / 310.490 | 42.804 / 42.754 / 303.471 |
+| `builtin-merged-pipeline` | 9.242 / 9.283 (9.677) / 17.689 | 8.458 / 8.335 / 15.892 |
+| `parse-subst-line-16000` | 111.227 / 16.063 (16.584) / 19.622 | 123.529 / 18.043 / 21.754 |
+| `parse-subst-split-16000` | 70.056 / 17.036 (20.915) / 19.844 | 69.437 / 16.521 / 19.398 |
+| `core-parse-functions` | 0.702 / 0.687 (0.756) / 0.858 | 1.032 / 1.021 / 1.805 |
+| `syntax-control` | 0.245 / 0.245 (0.298) / 0.299 | 0.562 / 0.531 / 1.259 |
+
+The literal glob and long format controls moved little. A payload of
+131,073 B exceeds the enlarged pipe here and still uses a child.
+The sparse glob and the four parsing cases exceed 2/3 of Bash time
+after startup. With startup included, the sparse and both 16k cases
+miss that target.
+
+### Compound commands on stdin / 標準入力の複合コマンド
+
+Seven interleaved rounds, 256 units each inside a skipped branch.
+Check the exact output, stderr and exit status.
+
+```sh
+taskset -c 10 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$new" "$bash53"
+```
+
+| Unit | Running, old / new / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `array` | 3.890 / 3.866 / 3.335 | 4.065 / 4.325 / 3.926 |
+| `subshell` | 2.964 / 2.957 / 2.808 | 3.573 / 3.579 / 4.234 |
+| `function` | 3.896 / 3.941 / 3.953 | 3.400 / 4.332 / 4.179 |
+| `substitution` | 53.737 / 3.198 / 3.359 | 52.869 / 3.817 / 4.386 |
+| `quoted-substitution` | 53.051 / 3.552 / 3.442 | 46.203 / 3.753 / 4.444 |
+| `argument-substitution` | 54.810 / 4.482 / 4.738 | 54.864 / 3.901 / 4.538 |
+| `local-substitution` | 54.243 / 3.812 / 3.997 | 55.039 / 4.217 / 4.452 |
+| `inline-substitution` | 46.740 / 3.783 / 3.735 | 47.019 / 4.116 / 4.580 |
+| `inline-quoted` | 63.741 / 5.266 / 5.255 | 66.887 / 4.775 / 5.225 |
+| `literal-opener` | 49.593 / 4.087 / 4.145 | 50.876 / 3.555 / 4.302 |
+| `closed-substitution` | 3.471 / 3.417 / 3.287 | 3.866 / 3.866 / 4.349 |
+| `single-line` | 3.544 / 3.584 / 3.673 | 3.898 / 3.856 / 4.236 |
+| `nested` | 6.274 / 6.270 / 4.284 | 5.485 / 5.593 / 4.452 |
+
+All stdin cases here still exceed 2/3 of Bash time. Recheck the
+`array`, `function` and `nested` controls alone with 256 units, 21
+rounds and the Tonari binaries reversed. Launch medians old → new
+were 4.099 → 4.077, 4.245 → 4.115 and 5.421 → 5.377 ms. The slower
+launch samples did not repeat.
+
+Linux x86-64 の配布版を同じ環境で交互に実行した。表は中央値（ms）で、
+起動後と起動込みを分けた。再帰 glob は 10 回、パイプは各 96 回。
+関数内の置換 16,000 個は解析だけを測った。空のパイプに収まる場合は
+大幅に短縮し、容量を 1 B 超える場合は従来の子プロセスを使う。
+全体は 8,416 B、機械語は 8,213 B 増え、配布の維持目安以内。
+起動後は一致の少ない glob と構文解析 4 種、起動込みではその glob と
+置換 16,000 個の 2 種が Bash 比 2/3 に未達。パイプ入力の複合コマンドは
+どれも未達。対照 3 種の起動込みの悪化は順序を替えた 21 回で再現しなかった。
+macOS と arm64 は未計測。`perf` はラッパーの先にある実行ファイルがなく使えなかった。
+
+### Verification / 検証
+
+`cargo fmt --check`, `cargo test --locked` (176 passed) and
+`cargo clippy --all-targets --locked -- -D warnings` passed.
+With [isolated system defaults](engineering-notes.md), both GNU and
+musl passed 1,141 of 1,151 shell tests with ten skips each. The first
+full musl run had one job-control failure, reproduced on the baseline
+under CPU affinity and recorded in the same notes. The full rerun
+passed. Another 495 format and redirection comparisons and 252 UTF-8
+pipe comparisons matched Bash for both binaries. In the separate
+early-exit control the musl producer succeeded at 65,536 B while Bash
+received SIGPIPE. Both got SIGPIPE at 262,144 B.
+
+Rust は 176 件成功。システム設定を試験内だけで切り分けた GNU 版と
+musl 版は各 1,151 件中 1,141 件成功、10 件スキップ。musl 初回の
+ジョブ制御の失敗は CPU 固定で変更前にも再現し、全件再試験では成功。
+両版とも書式・リダイレクト 495 例と UTF-8 のパイプ 252 例は Bash と一致。
+別に読み手が即終了する試験では 65,536 B で musl 版が成功し Bash は
+SIGPIPE、262,144 B では両方 SIGPIPE だった。
+
+<a id="piped-subst-inline"></a>
+## 2026-12-30 · Words on the opening line / 置換の開始行に語がある場合
+
+WSL2 Linux x86-64, Ryzen 9 5950X, Rust 1.96.0 GNU release, Bash 5.3.20.
+Each unit is repeated in a skipped `if` branch on stdin. Check status 0,
+`END` and empty stderr. Running shell medians in ms, seven interleaved
+rounds after warmup. Old uses the `9f53434` input code, first uses
+`split_once` and final uses `rsplit_once`. Concurrent pipe changes
+are inactive in these skipped bodies. Whole file / `.text` bytes were
+4,079,264 / 3,485,681, 4,078,688 / 3,485,169 and 4,080,352 / 3,486,705
+respectively. The size differences include those pipe changes.
+
+```sh
+taskset -c 12 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$first" "$new" "$bash53"
+```
+
+| Unit | Count | Old | First | Final | Bash |
+|---|---:|---:|---:|---:|---:|
+| `inline-substitution` | 256 | 72.774 | 4.519 | 4.566 | 3.890 |
+| `inline-quoted` | 256 | 93.971 | 6.585 | 6.146 | 6.269 |
+| `literal-opener` | 256 | 4.826 | 79.702 | 4.775 | 5.182 |
+| `closed-substitution` | 128 | 3.242 | 3.129 | 2.928 | 2.866 |
+| `closed-substitution` | 256 | 5.099 | 6.835 | 7.443 | 5.243 |
+
+Reject the first split because `x='$(foo)'$(` loses the previous fast
+path. Recheck the noisy closed control with only `closed-substitution`
+and `single-line`, counts 256 and 2,048, CPU 16, 21 rounds, order
+`"$new" "$old" "$bash53"`. Old / final / Bash were 4.203 / 4.160 / 3.813
+and 21.578 / 21.636 / 18.802 ms for closed substitutions. No consistent
+slowdown, still above two thirds of Bash.
+
+上の条件で実行しない `if` の中に同じ構文を並べ、起動済みの中央値を測った。
+終了状態と標準出力・標準エラーも照合した。最初の `$(` で分ける案は引用符の
+中の文字列に反応して遅くなったため棄却。最後の `$(` を使うと改善が保たれた。
+同じ行で閉じる対照は 256 件と 2,048 件で各 21 回再測定し、一貫した悪化は
+見られなかった。Bash の 2/3 には未達。ファイルサイズにはパイプ関連の差も含む。
+
+<a id="pipeline-capacity-1230"></a>
+## 2026-12-30 · Medium Linux producers / Linux での中規模の組み込み出力
+
+WSL2 Linux 6.18 x86-64, Ryzen 9 5950X, C locale, Bash 5.3.20.
+Default pipe 65,536 B. A request to grow to 131,072 B succeeded.
+First trial with a fixed 64 KiB limit against the `c181932` pipe
+changes alone on `22a4fb7`. Seven interleaved runs per
+case, median ms. For each payload run 96 lastpipe and pipefail
+pipelines, checking each status and the final value. The format
+scan cap, 4,096-byte atomic path and 65,537-byte child are controls.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case pipeline-prefill-2048 --case pipeline-prefill-4096 \
+  --case pipeline-prefill-4097 --case pipeline-prefill-8192 --case pipeline-prefill-16384 \
+  --case pipeline-prefill-32768 --case pipeline-prefill-65536 --case pipeline-prefill-65537 \
+  --case pipeline-format-long --case builtin-merged-pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-prefill-2048` | 1.847 / 2.100 (2.227) / 43.858 | 3.070 / 3.254 / 44.000 |
+| `pipeline-prefill-4096` | 1.870 / 2.076 (2.324) / 45.551 | 4.094 / 4.541 / 65.020 |
+| `pipeline-prefill-4097` | 23.398 / 2.186 (2.271) / 46.951 | 24.382 / 3.254 / 46.317 |
+| `pipeline-prefill-8192` | 27.671 / 2.476 (3.349) / 62.942 | 25.052 / 3.746 / 57.524 |
+| `pipeline-prefill-16384` | 25.044 / 2.815 (3.176) / 73.395 | 25.848 / 4.009 / 76.061 |
+| `pipeline-prefill-32768` | 28.006 / 3.799 (5.140) / 107.727 | 29.266 / 5.056 / 110.668 |
+| `pipeline-prefill-65536` | 39.083 / 5.965 (8.037) / 216.093 | 36.585 / 6.877 / 200.749 |
+| `pipeline-prefill-65537` | 37.910 / 44.537 (59.651) / 232.797 | 41.652 / 45.905 / 241.418 |
+| `pipeline-format-long` | 3.518 / 3.920 (7.140) / 25.548 | 4.953 / 5.219 / 27.864 |
+| `builtin-merged-pipeline` | 8.710 / 8.882 (9.025) / 16.788 | 12.971 / 13.950 / 24.815 |
+
+The GNU `cargo build --release --locked` file grew from 4,070,512 to
+4,074,056 bytes (+3,544), .text from 3,478,705 to 3,481,457 (+2,752).
+In this trial, the eligible 4,097–65,536 B pipelines were 6.6–11.2× faster.
+In 19 started runs at 4,096, 2,048, format-full and 8,192, the
+respective medians were 1.709 → 1.832, 1.712 → 1.812, 2.354 → 2.607
+and 23.416 → 2.425 ms. Another 17 started runs with the binaries
+reversed gave 2.576 → 2.599 (2,048), 2.524 → 2.601 (4,096),
+2.122 → 2.007 (format-full), 3.172 → 3.360 (format-long)
+and 36.364 → 43.043 (65,537). Short controls were noisy. The
+oversized control was slower again even though it used the child.
+
+A Linux unit check exercised insufficient capacity, a nonempty pipe
+and the blocking reader. The 114 shell checks passed. An extra
+252-case UTF-8 comparison included merged pipes, explicit stderr
+and command substitutions. In 12 trials with an immediate `true`
+reader, `set -o pipefail; printf %s "$v" | true; echo "$?/${PIPESTATUS[*]}"`
+gave `0/0 0` for both Tonaris and `141/141 0` for Bash on 65,536 B.
+A producer that finishes before the reader closes can succeed.
+At 262,144 B all three gave `141/141 0`.
+
+Linux で 4,097〜65,536 B のパイプ 96 回は 6.6〜11.2 倍速くなった。
+一方、短い入力は再計測でもばらつきがあり、従来の子プロセスを使う
+65,537 B の対照は順序を入れ替えても約 18% 遅かった。GNU 版は全体で
+3,544 B、機械語で 2,752 B 増えた。読み手が即終了する場合、65,536 B では
+両 Tonari が成功、Bash が SIGPIPE、262,144 B では全て SIGPIPE だった。
+
+### Check the bound before rendering / 描画前に出力上限を確認
+
+The second trial queried available capacity after validating the
+format, before allocating or writing the rendered output. Use the
+actual capacity as the cutoff. Same CPU 18, seven interleaved runs.
+At 65,537 B, running time was 31.306 / 4.827 / 169.944 ms before /
+after / Bash. At 131,072 B it was 42.231 / 7.789 / 300.371 and one
+byte over it was 38.703 / 39.018 / 292.200. Both experiments still
+elided a child observable through a late `CHLD` trap. The second GNU
+version was 4,074,056 / 3,481,457 bytes.
+
+After restricting `lastpipe` consumers, the 65,536-byte pipeline still
+improved from 34.678 to 5.508 ms (Bash 196.338). At 262,144 bytes
+the child path took 65.346 / 61.490 / 890.435 ms. Review identified
+another observable trap through a `read` subscript. Git tree
+`07a0416` also restricts targets. The following GNU binary includes
+that fix and the inline substitution trial, with no inline substitutions
+in the pipeline workloads. File / .text bytes 4,080,160 / 3,486,513.
+Compare to the same 4,070,512-byte control above. Prefix setup for the
+two largest cases uses `printf -v` with a field width. All sizes use 96
+pipelines in the prefill rows. Run-to-run spread reflects shared host load.
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-prefill-2048` | 2.913 / 2.987 (3.978) / 66.414 | 5.636 / 5.781 / 72.475 |
+| `pipeline-prefill-4096` | 2.841 / 3.074 (7.727) / 68.976 | 3.745 / 4.774 / 70.828 |
+| `pipeline-prefill-4097` | 37.341 / 2.628 (4.698) / 80.129 | 36.950 / 5.029 / 71.080 |
+| `pipeline-prefill-8192` | 38.897 / 3.221 (5.485) / 89.693 | 41.968 / 6.634 / 88.671 |
+| `pipeline-prefill-16384` | 34.864 / 3.177 (4.895) / 110.852 | 46.042 / 5.735 / 137.680 |
+| `pipeline-prefill-65536` | 46.393 / 6.712 (9.709) / 272.094 | 45.840 / 8.389 / 310.676 |
+| `pipeline-prefill-65537` | 42.519 / 5.961 (8.017) / 261.322 | 46.069 / 7.813 / 249.481 |
+| `pipeline-prefill-131072` | 51.665 / 9.803 (12.703) / 413.382 | 48.315 / 9.911 / 355.448 |
+| `pipeline-prefill-131073` | 43.658 / 43.975 (45.563) / 370.768 | 47.151 / 44.709 / 360.030 |
+| `pipeline-format-full` | 2.096 / 1.980 (2.251) / 39.446 | 3.141 / 3.022 / 41.279 |
+| `pipeline-format-long` | 3.389 / 3.419 (3.608) / 24.969 | 4.504 / 4.359 / 26.761 |
+| `builtin-merged-pipeline` | 9.643 / 9.161 (9.679) / 18.634 | 11.820 / 11.269 / 20.852 |
+| `r8-control-pipe` | 1.100 / 1.008 (1.117) / 19.122 | 2.026 / 2.158 / 17.750 |
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case pipeline-prefill-2048 --case pipeline-prefill-4096 --case pipeline-prefill-4097 \
+  --case pipeline-prefill-8192 --case pipeline-prefill-16384 --case pipeline-prefill-65536 \
+  --case pipeline-prefill-65537 --case pipeline-prefill-131072 --case pipeline-prefill-131073 \
+  --case pipeline-format-full --case pipeline-format-long --case builtin-merged-pipeline \
+  --case r8-control-pipe
+```
+```sh
+cargo test --locked larger_prefill_requires_an_empty_pipe_with_room
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k lastpipe -k pipeline -k redirect -k printf
+```
+
+GDB confirmed that the final guard still skips a child at 8,192 and
+131,072 B and falls back one byte above normal and reduced capacity.
+The small controls vary. Preserve the child for consumers that can
+change traps even when that costs a fork.
+
+2案目では実際の容量と未読データを描画前に確認する。最初の案で遅くなった
+65,537 B も短縮し、実容量より1バイト多いときは従来の子プロセスを使う。
+`lastpipe` の末尾から `CHLD` を設定できる場合は子を残す。配列添字による
+設定も保護した版で、通常時と容量を下げたときの境界を GDB で確認した。
+
+<a id="piped-subst-arguments"></a>
+## 2026-12-30 · Substitutions in simple arguments / 単純な引数内の置換
+
+Same host, GNU release build and [fragment driver](#piped-command-substitutions).
+Compare `e846767` to checking the prefix with `self_contained_words`.
+File / .text bytes were 4,070,960 / 3,479,281 and 4,073,416 /
+3,481,009. Medians of seven interleaved runs in ms for 256 pairs on CPU 12,
+before the NUL guard. Each script must produce exactly `END` and exit 0.
+
+| Case | Running, old / new (max) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `argument-substitution` | 66.147 / 4.704 (4.831) / 4.811 | 63.812 / 4.948 / 4.742 |
+| `local-substitution` | 63.173 / 4.059 (4.801) / 3.977 | 63.290 / 4.720 / 3.986 |
+| `substitution` | 3.306 / 3.310 (3.347) / 3.272 | 4.030 / 4.085 / 4.159 |
+| `quoted-substitution` | 3.471 / 3.577 (3.841) / 3.402 | 4.264 / 3.604 / 4.343 |
+
+```sh
+taskset -c 12 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$new" "$bash53"
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k pipe_body -k piped_syntax_errors -k history_in_fragment
+```
+
+The two new cases benefit in both modes. The old assignment cases
+remain near Bash time. All four miss the 2/3 target on this host.
+
+単純な引数列と `local` で先頭からの再解析を減らし、起動込みでも短縮。
+代入の対照例は Bash と同程度で、この4例は Bash 比 2/3 に届かない。
+
+<a id="glob-extensions"></a>
+## 2026-12-30 · Literal globstar extensions / 再帰 glob の固定拡張子
+
+Linux x86-64 WSL2, Ryzen 9 5950X, CPU 20, GNU Bash 5.3.20,
+rustc 1.96.0, `cargo build --release --locked` (GNU). Two sets
+of nine interleaved runs on a shared host with variable load, reversing
+case order in the second set. Medians in ms, with candidate p95. The
+[inotify check](#glob-open-counts) returned 1,280 exact arguments for
+`tree/**/*.{rs,txt}` and 194 / 97 / 388 directory opens for `f4634ed`,
+the candidate and Bash. File / .text sizes were 4,072,584 / 3,480,177
+bytes before grouping, 4,077,600 / 3,484,337 in the first version and
+4,076,256 / 3,482,993 after simplifying the list parser and skipping
+locale setup for Linux byte sorting. The single-extension control
+changed by less than the run-to-run spread.
+
+| Case | Run | Running, old / new (p95) / Bash | Launch, old / new (p95) / Bash |
+|---|---:|---:|---:|
+| `glob-recursive-braces` | 1 | 19.924 / 11.521 (15.135) / 168.980 | 22.922 / 14.196 (19.701) / 179.321 |
+| `glob-recursive-braces` | 2 | 19.700 / 11.309 (12.341) / 158.869 | 23.117 / 12.821 (16.733) / 183.233 |
+| `glob-recursive` | 1 | 9.909 / 10.409 (12.827) / 83.472 | 11.279 / 12.245 (15.456) / 81.342 |
+| `glob-recursive` | 2 | 10.404 / 10.368 (14.948) / 85.916 | 11.984 / 12.284 (16.232) / 92.643 |
+
+An additional nine runs of `glob-recursive-braces` against the first
+version gave 12.088 / 11.750 / 170.938 ms running and 12.329 / 12.949 /
+182.798 ms at launch. Keep the smaller version. The gains over
+`f4634ed` repeated and the difference between versions was inconclusive.
+
+```sh
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k glob -k pathname -k compgen -k brace
+taskset -c 20 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive-braces --case glob-recursive
+taskset -c 20 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive --case glob-recursive-braces
+taskset -c 20 python3 tools/bench_scripts.py "$new" --previous "$first" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive-braces
+```
+
+The focused suite ran 51 tests each against Bash 5.3.20 and 5.2.37,
+skipping Darwin collation on Linux. Eight directory prefixes, ten
+extension lists and eleven settings gave matching argv for 880 cases
+with Bash 5.3.20 and `f4634ed`. Another 36 covered the 32-alternative
+cutoff, side effects, quoting and ranges. Invalid UTF-8 names,
+`failglob`, `nosort` and seven settings referring to `arr[RANDOM]`
+matched the previous executable. With 1,024 eight-byte names, a
+2,040-byte directory prefix and 32 copies of the same extension,
+both Tonari builds accepted exactly 64 MiB of results. Adding one
+slash to the prefix raised the byte-limit error.
+
+CPU 20 で各9回、2回目は項目の順を逆にした。固定拡張子2個の
+再帰探索で引数1,280個の全バイトと順序を照合した。ディレクトリを
+開く回数は194回から97回に減り、起動済みの処理時間は両方で約42%短縮。
+拡張子1個の対照例の差は測定のばらつきの範囲。GNU 版で全体が
+3,672 B、機械語が2,816 B増えた。リスト解析を単純化し、Linux の
+バイト順でロケール設定を省いた版は初版より1,344 B小さく、両者の
+速度差はばらつきの範囲だったため小さいほうを採用。916例の引数は
+変更前と Bash に一致し、64 MiB の境界と名前参照による乱数の消費も
+変更前と一致した。
+
+<a id="parse-subst-lines"></a>
+## 2026-12-30 · Substitution positions and function lookahead / 置換の位置と関数の先読み
+
+Native WSL2 Linux x86-64, Ryzen 9 5950X, rustc 1.96.0 GNU
+`cargo build --release --locked`, Bash 5.3.20. The driver defines a
+function with distinct five-digit arguments to `echo` in command
+substitutions. The body is parsed but never called. Separators are
+semicolons (`line`) or newlines (`split`), one byte either way.
+The script prints `ok`. With `--timing syntax` it must exit 0 silently.
+
+1. Cache the known range. On CPU 16, seven interleaved runs,
+   `parse-subst-line-16000` fell from 114.969 to 18.847 ms after
+   startup (Bash 22.305), and from 113.430 to 19.376 with `-n`
+   (17.627). Split lines still took 91.886 ms after startup.
+2. Probe the function brace first. On CPU 18, nine runs, the split
+   case at 4k / 8k / 16k fell from 15.843 / 30.659 / 80.704 to
+   4.735 / 9.011 / 18.125 ms (Bash 5.479 / 10.807 / 20.766).
+   Review required restoring shared stdin during the probe.
+3. A further trial reused the reader's starting line and skipped the
+   second binary search for a substitution without a newline. On CPU
+   22, eleven runs, 16k split took 20.055 → 19.740 ms (Bash 22.979),
+   while 4k took 5.371 → 5.916 (7.025) and 8k 10.829 → 11.241
+   (13.282). The GNU file grew by 936 bytes. Reject the mixed result.
+
+GNU file / .text bytes were 4,070,192 / 3,478,513 (`22a4fb7`),
+4,070,832 / 3,479,089 (range), 4,070,832 / 3,479,025 (brace),
+4,071,768 / 3,479,985 (rejected) and 4,071,152 / 3,479,345 (shared stdin fixed).
+The last version versus `22a4fb7` follows. Medians in ms with varying
+host load. The parser still misses 2/3 of Bash time for these functions.
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `parse-subst-line-4000` | 12.269 / 5.613 (6.020) / 6.539 | 13.258 / 7.100 / 8.072 |
+| `parse-subst-line-8000` | 35.983 / 10.624 (11.357) / 12.757 | 37.874 / 12.907 / 14.290 |
+| `parse-subst-line-16000` | 125.788 / 22.237 (30.045) / 26.422 | 125.082 / 22.964 / 25.169 |
+| `parse-subst-split-4000` | 18.126 / 5.503 (6.184) / 5.991 | 20.703 / 7.017 / 7.665 |
+| `parse-subst-split-8000` | 44.841 / 11.949 (14.975) / 14.243 | 38.121 / 11.313 / 12.925 |
+| `parse-subst-split-16000` | 134.004 / 24.651 (34.218) / 31.923 | 124.766 / 26.575 / 27.532 |
+| `core-parse-functions` | 1.046 / 1.035 (1.232) / 1.155 | 1.751 / 1.626 / 1.949 |
+| `syntax-control` | 0.429 / 0.478 (0.577) / 0.496 | 2.011 / 1.817 / 2.641 |
+
+```sh
+taskset -c 16 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case parse-subst-line-4000 --case parse-subst-line-8000 --case parse-subst-line-16000 \
+  --case parse-subst-split-4000 --case parse-subst-split-8000 --case parse-subst-split-16000 \
+  --case core-parse-functions --case syntax-control
+```
+```sh
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k buffered -k source_line -k lineno \
+  -k substitution -k physical_lines -k lookahead -k heredoc -k shared_stdin
+```
+
+1行の関数は改行の探索範囲を再利用し、改行を挟む関数は外側の閉じ括弧を
+先に探すことで短縮した。引数の異なるコマンド置換を使い、関数の定義だけを
+測った。開始行の検索を減らす追加案は入力の大きさによって遅くなり、
+サイズも増えたため見送った。標準入力の修正後も両方の短縮は再現したが、
+Bash 比 2/3 の目標には届かなかった。
+
+<a id="pipeline-prefill-1230"></a>
+## 2026-12-30 · Builtin producer before consumer startup / 読み手を起動する前の組み込み出力
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C locale, Bash 5.3.20. Seven
+interleaved runs, median ms. The shared host had significant scheduling
+noise. Compare `22a4fb7` to the same source using the platform's
+`PIPE_BUF` (4,096 bytes on Linux, 512 on macOS). Both GNU builds with
+`cargo build --release --locked` measured 4,070,192 file bytes and
+3,478,513 .text bytes. The numeric suffix is the length in bytes for
+96 repetitions of `printf %s` into `read -r -N` with lastpipe and pipefail.
+The cat case uses 32 merged echo pipelines at 2,048 bytes. Check every
+pipeline status and the final payload.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case pipeline-prefill-510 --case pipeline-prefill-511 \
+  --case pipeline-prefill-1024 --case pipeline-prefill-2048 --case pipeline-prefill-4094 \
+  --case pipeline-prefill-4095 --case pipeline-prefill-cat \
+  --case builtin-merged-pipeline --case pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-prefill-510` | 2.516 / 2.700 (4.379) / 57.037 | 7.091 / 7.342 / 75.807 |
+| `pipeline-prefill-511` | 33.753 / 3.169 (6.792) / 64.582 | 39.460 / 7.115 / 71.497 |
+| `pipeline-prefill-1024` | 49.720 / 3.839 (11.423) / 66.473 | 36.406 / 4.570 / 65.497 |
+| `pipeline-prefill-2048` | 31.580 / 5.184 (24.044) / 76.149 | 47.525 / 7.595 / 72.750 |
+| `pipeline-prefill-4094` | 42.667 / 3.446 (9.580) / 79.608 | 39.177 / 5.683 / 80.298 |
+| `pipeline-prefill-4095` | 46.338 / 40.671 (58.524) / 81.046 | 36.179 / 54.863 / 96.139 |
+| `pipeline-prefill-cat` | 46.868 / 41.890 (68.270) / 61.610 | 51.927 / 59.784 / 77.305 |
+| `builtin-merged-pipeline` | 11.522 / 14.882 (16.745) / 24.219 | 17.036 / 17.685 / 31.373 |
+| `pipeline` | 33.257 / 32.390 (64.599) / 49.295 | 30.016 / 28.169 / 47.481 |
+
+The original estimate charges both format bytes to `%s`, so the limit
+moves from 510 to 4,094 payload bytes. Outside that range both builds
+use the same path. External readers showed no clear gain in this run.
+A separate check compared 294 UTF-8 cases against GNU Bash, covering
+echo, printf, merged output, ordinary pipes and duplicating fd 3.
+The 16 runs with a 4,094-byte producer and an immediate `false` reader
+returned 1 and `PIPESTATUS=(0 1)` in all three shells.
+
+起動後と起動込みの中央値はミリ秒。最初の試作で `%s` の2バイトも含めて
+見積もるため、子プロセスを省ける本文が510 B から4,094 B に広がった。
+範囲外では同じ経路を通る。外部の読み手では差が明確でなかった。
+
+### Count rendered separators / 出力時の区切りを数える
+
+The second pass compares the first candidate to a tighter estimate on
+the same machine. The new GNU binary measured 4,070,256 bytes with
+3,478,577 in .text (+64 each). The echo and line cases put 4,095
+bytes plus a newline through 32 pipelines to /bin/cat. The already
+started 4,095- and 4,096-byte lastpipe cases improve by a factor of
+9.8–12.5. The 4,097-byte case keeps the old path. Absolute times vary
+for the short and external controls.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$exact" --previous "$prefill" --bash "$bash53" \
+  --runs 7 --timing both --case pipeline-prefill-510 --case pipeline-prefill-511 \
+  --case pipeline-prefill-2048 --case pipeline-prefill-4094 --case pipeline-prefill-4095 \
+  --case pipeline-prefill-4096 --case pipeline-prefill-4097 --case pipeline-prefill-line-page \
+  --case pipeline-prefill-echo-page --case builtin-merged-pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-prefill-510` | 3.646 / 2.809 (5.734) / 71.486 | 4.618 / 4.024 / 48.656 |
+| `pipeline-prefill-511` | 2.482 / 2.277 (4.138) / 52.849 | 8.837 / 6.573 / 55.970 |
+| `pipeline-prefill-2048` | 3.129 / 2.427 (2.831) / 53.151 | 4.386 / 4.016 / 63.359 |
+| `pipeline-prefill-4094` | 2.397 / 2.665 (3.259) / 55.029 | 4.576 / 4.838 / 66.058 |
+| `pipeline-prefill-4095` | 34.698 / 3.533 (4.555) / 66.022 | 32.647 / 5.063 / 64.630 |
+| `pipeline-prefill-4096` | 35.026 / 2.806 (5.232) / 67.301 | 34.614 / 5.389 / 68.781 |
+| `pipeline-prefill-4097` | 29.947 / 30.503 (39.204) / 51.320 | 31.388 / 32.746 / 52.145 |
+| `pipeline-prefill-line-page` | 41.947 / 35.890 (54.458) / 49.316 | 47.100 / 37.801 / 53.568 |
+| `pipeline-prefill-echo-page` | 56.076 / 38.027 (43.651) / 53.003 | 49.937 / 35.959 / 55.587 |
+| `builtin-merged-pipeline` | 14.342 / 16.772 (21.072) / 26.996 | 19.996 / 14.992 / 34.790 |
+
+同じ環境で初回の試作と比較した。echo と改行付き printf は 4,095 B に
+改行を付け、32 回 /bin/cat に渡す。起動後の lastpipe で 4,095 B と
+4,096 B が 9.8〜12.5 倍速くなり、4,097 B は従来経路のまま。
+外部コマンドと短い入力には揺れがある。
+
+### Rejected capacity probe / 容量照会の不採用
+
+A separate Linux trial on `22a4fb7` tried GNU Bash's `F_GETPIPE_SZ`
+before writing medium here strings and deferred the file size limit
+check. This host offered 65,536 bytes per empty pipe. The new build
+was 4,070,320 file bytes and 3,478,577 .text bytes. It showed no
+consistent gain across both modes for eligible sizes. Retain the
+existing nonblocking write. The 4,095 and 65,536 cases exercise
+unchanged small and oversized paths because here strings add a
+newline. Seven runs on the same CPU and Bash, for each N substitute
+the decimal value in the format below. Read just one byte on fd 3 to
+exercise the actual descriptor and check all 800 statuses.
+
+```sh
+printf -v text '%-8192s' x
+for ((i=0; i<800; i++)); do
+  IFS= read -r -u 3 -N 1 value 3<<<"$text" || exit 1
+done
+[[ $value == x ]] && echo ok
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `here-fd-4095` | 9.384 / 10.593 (13.973) / 25.191 | 10.769 / 10.723 / 26.250 |
+| `here-fd-4096` | 11.686 / 11.037 (16.086) / 28.984 | 11.845 / 11.545 / 27.023 |
+| `here-fd-8192` | 14.792 / 10.706 (15.855) / 38.773 | 12.625 / 12.471 / 38.452 |
+| `here-fd-16384` | 10.601 / 10.831 (13.433) / 56.601 | 13.068 / 13.365 / 60.947 |
+| `here-fd-65535` | 22.548 / 19.013 (23.824) / 240.230 | 19.172 / 18.517 / 210.936 |
+| `here-fd-65536` | 41.921 / 48.212 (57.678) / 343.285 | 44.687 / 48.266 / 310.194 |
+
+中規模のヒアストリングで Linux のパイプ容量を事前に照会し、ファイルサイズ
+上限の確認を遅らせた。実機のパイプは 65,536 B。FD 3 で先頭の 1 B を
+800 回読み、開始済みと起動込みで安定した改善が見られず、従来の
+ノンブロッキング書き込みを残した。末尾に改行を足すため、4,095 と
+65,536 は対象範囲の外側に当たる。
+
+<a id="pipeline-format-1230"></a>
+## 2026-12-30 · Repeated printf fields / printf の複数フィールド
+
+Linux x86-64 WSL2, Ryzen 9 5950X, C locale, Bash 5.3.20.
+Nine interleaved runs, median ms. Compare the previous exact bounds
+for `%s` and `%s\n` with counting all plain `%s` fields during format
+validation. `cargo build --release --locked` produced GNU binaries of
+4,070,256 → 4,070,512 bytes and 3,478,577 → 3,478,705 .text bytes.
+
+Run 96 `printf | IFS= read -r -N` pipelines under lastpipe and pipefail.
+Full and partial supply 64 and 33 single-byte values to 64 fields.
+Mixed passes 65 values to 32 fields with separators, brackets and
+`%%`, forcing a partial third pass. Literal supplies 64 unused values.
+Dup writes 16 values through 16 fields to fd 3 a thousand times.
+Check each status, the last value and the redirected length.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$exact" --bash "$bash53" \
+  --runs 9 --timing both --case pipeline-format-full --case pipeline-format-partial \
+  --case pipeline-format-mixed --case pipeline-format-literal --case pipeline-format-dup \
+  --case pipeline-prefill-2048 --case pipeline-prefill-4096 --case pipeline-prefill-4097 \
+  --case builtin-merged-pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-format-full` | 29.373 / 2.634 (3.482) / 52.273 | 31.292 / 3.587 / 47.008 |
+| `pipeline-format-partial` | 27.020 / 2.005 (2.897) / 36.915 | 33.948 / 3.630 / 51.005 |
+| `pipeline-format-mixed` | 27.429 / 2.360 (3.157) / 39.569 | 29.196 / 3.747 / 40.327 |
+| `pipeline-format-literal` | 25.031 / 2.199 (3.562) / 37.224 | 28.036 / 3.533 / 38.815 |
+| `pipeline-format-dup` | 4.566 / 3.728 (4.345) / 8.852 | 6.241 / 5.452 / 10.278 |
+| `pipeline-prefill-2048` | 2.767 / 2.608 (2.933) / 52.937 | 3.871 / 3.835 / 57.008 |
+| `pipeline-prefill-4096` | 2.110 / 2.018 (3.617) / 48.415 | 3.153 / 2.938 / 46.435 |
+| `pipeline-prefill-4097` | 25.600 / 25.550 (32.533) / 47.768 | 26.332 / 28.471 / 48.170 |
+| `builtin-merged-pipeline` | 9.554 / 10.003 (14.284) / 17.831 | 10.455 / 10.562 / 18.980 |
+
+Keep the change. All four affected pipeline cases improve by over 11×
+in a running shell. The fd 3 case also benefits. No clear change for
+single fields, the oversized pipe or the external reader control.
+Run `REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k pipeline -k printf -k redirect -k lastpipe -k pipefail`
+for the 113 checks, including pipe and descriptor output, escapes,
+omitted values and the 4,095/4,099-byte boundary.
+
+従来の `%s` と改行付き書式の見積もりを、複数の `%s` を数える方式と比較した。
+パイプは 96 回、64 フィールドに 64 個または 33 個の値を渡す。
+混合書式では 32 フィールドに 65 個を渡して 3 回目の途中で引数が尽きる。
+リテラルだけの書式では引数を使わない。FD 3 は 16 フィールドに 16 個を
+1,000 回出力する。対象のパイプ 4 件はいずれも起動後に 11 倍以上速くなり、
+FD 3 も短縮したため採用した。単一フィールド、容量超過、外部の読み手では
+明確な差がなかった。
+
+### Limit work on long formats / 長い書式の検査量を制限
+
+Independent review found an extra scan on 32,768 `%%` pairs written to
+fd 3, 48 iterations. On CPU 10 the running median went from 3.613 ms
+to 9.577 ms (Bash 25.241). Reject formats longer than the shortcut's
+byte limit before validation. This preserves the earlier fallback even
+for long formats that render few bytes. GNU bytes remain 4,070,512 /
+3,478,705. Rerun against `22a4fb7` under the same conditions.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case pipeline-format-full --case pipeline-format-partial --case pipeline-format-mixed \
+  --case pipeline-format-literal --case pipeline-format-dup --case pipeline-format-long \
+  --case pipeline-prefill-2048 --case pipeline-prefill-4096 --case pipeline-prefill-4097 \
+  --case builtin-merged-pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-format-full` | 27.893 / 2.511 (2.830) / 44.682 | 28.318 / 3.688 / 47.489 |
+| `pipeline-format-partial` | 26.447 / 2.107 (2.406) / 43.212 | 28.193 / 3.639 / 45.284 |
+| `pipeline-format-mixed` | 27.087 / 2.357 (3.378) / 44.130 | 35.131 / 4.620 / 56.803 |
+| `pipeline-format-literal` | 26.173 / 2.137 (2.571) / 39.576 | 25.951 / 3.720 / 42.629 |
+| `pipeline-format-dup` | 4.847 / 3.831 (4.966) / 9.253 | 5.813 / 4.966 / 10.994 |
+| `pipeline-format-long` | 3.495 / 3.560 (3.837) / 25.217 | 5.141 / 4.847 / 26.821 |
+| `pipeline-prefill-2048` | 24.288 / 2.103 (2.685) / 41.314 | 24.439 / 3.046 / 45.025 |
+| `pipeline-prefill-4096` | 23.086 / 1.837 (2.440) / 46.657 | 25.971 / 3.856 / 50.878 |
+| `pipeline-prefill-4097` | 24.352 / 24.257 (25.424) / 46.987 | 26.668 / 26.087 / 50.278 |
+| `builtin-merged-pipeline` | 8.721 / 8.472 (9.772) / 16.984 | 10.602 / 10.097 / 20.254 |
+
+長い書式を FD 3 へ出す試験で見つかった低速化は、長さを先に検査して
+解消した。上表は一連の変更前との比較。4,096 B までのパイプで
+改善を維持し、4,097 B では従来どおり子プロセスを起動した。
+
+<a id="piped-command-substitutions"></a>
+## 2026-12-30 · Piped substitutions in compound bodies / パイプ入力の複合コマンド内の置換
+
+Update to the [PR #150 control](#pr150-pipe-control). Native Linux x86-64
+WSL2, Ryzen 9 5950X, CPU 12, rustc 1.96.0, `cargo build --release --locked`,
+Bash 5.3.20. The base was `22a4fb7`. First keep a substitution header in
+the current fragment. Then skip the fragment parse for an independent
+closing line. File / .text bytes were 4,070,192 / 3,478,513 on the base,
+4,070,384 / 3,478,705 for the first trial and 4,070,960 / 3,479,281 for the
+second. These are GNU development builds. Medians of seven interleaved runs in ms
+with the second trial's range. The original control used C.UTF-8,
+`subprocess.run([shell], input=source, capture_output=True)`, and the
+exact script, checks and rotation linked above.
+
+| Assignments | Base | First | Second (min–max) | Bash |
+|---:|---:|---:|---:|---:|
+| 96 | 11.948 | 3.001 | 2.509 (2.130–9.097) | 3.497 |
+| 192 | 48.853 | 3.880 | 3.288 (2.756–5.927) | 4.462 |
+| 384 | 158.294 | 5.295 | 4.659 (4.067–4.924) | 5.530 |
+
+Host load varied. A separate 384-line-pair run measured 197.299,
+7.002, 6.044 and 7.107 ms respectively. At 1,200, 2,400 and 4,800
+assignments the first and second trials gave 19.283 / 15.571,
+57.257 / 39.629 and 93.049 / 69.628 ms. Retain the second change.
+Execution remains near Bash time on this input and misses the 2/3 target.
+
+```sh
+taskset -c 12 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$first" "$new" "$bash53"
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k piped_ -k pipe_body -k long_pipe_branches \
+  -k history_in_fragment -k alias -k heredoc -k here_document -k command_substitution \
+  -k command_subst -k shell_syntax_nesting -k continued_ -k history_expansion
+```
+
+The fragment driver uses zero-padded values and C locale. At 256
+substitutions after startup the base / first / second / Bash medians
+were 83.101 / 4.066 / 4.005 / 3.782 ms unquoted and
+70.609 / 4.876 / 4.111 / 4.171 ms quoted. Each trial passed 57 tests
+against both Bash 5.3.20 and 5.2.37. Another 256 piped cases varied
+conditionals, loops, groups, append assignments, nested substitutions,
+aliases and history settings. Both trials matched the base and Bash 5.3.20.
+
+同じ CPU で起動順をずらして7回計測。代入ごとに先頭から解析せず、
+未完のコマンド置換を短い断片として保持した。次の行が単純なら
+断片の再解析も省く案を採用。代入数を増やしても以前のような
+二次的な増加は見られなかった。Bash 比 2/3 の目標には届かない。
+
+<a id="glob-one-walk"></a>
+## 2026-12-30 · Match while descending / 再帰探索中に次の要素を照合
+
+Update to [directory opens](#glob-open-counts). Same inotify check and
+complete NUL-separated argv. Opens for fixed depth / recursive / two
+brace alternatives went from 97 / 194 / 388 to 97 / 97 / 194.
+Native x86-64 Linux WSL2, Ryzen 9 5950X, rustc 1.96.0 GNU
+`cargo build --release --locked`, Bash 5.3.20. Whole file / .text bytes
+were 4,070,192 / 3,478,513 at `22a4fb7`, 4,072,904 / 3,481,009 with a
+second walker and 4,072,584 / 3,480,177 sharing the existing walker.
+Keep the shared version. On CPU 10 the first trial took 9.790 ms in a
+running shell for `glob-recursive` (old 17.546, Bash 79.545) and 22.750
+for `glob-recursive-braces` (43.030, 197.016). The shared version follows.
+Medians in ms over nine rotated runs, with variable host load.
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `glob-recursive` | 16.859 / 9.257 (10.612) / 70.542 | 17.847 / 10.352 / 71.811 |
+| `glob-recursive-all` | 21.171 / 11.131 (14.709) / 96.184 | 19.550 / 11.197 / 82.230 |
+| `glob-recursive-prefix` | 19.577 / 10.755 (11.499) / 86.916 | 27.223 / 12.980 / 102.487 |
+| `glob-recursive-ignore` | 20.071 / 11.710 (13.232) / 102.886 | 20.735 / 12.352 / 88.459 |
+| `glob-recursive-literal` | 12.335 / 11.961 (21.712) / 87.109 | 15.161 / 13.376 / 87.171 |
+| `glob-recursive-braces` | 38.268 / 20.852 (29.286) / 162.258 | 41.787 / 25.923 / 203.236 |
+| `glob-subdirs` | 9.258 / 9.719 (10.648) / 45.094 | 8.563 / 8.264 / 36.648 |
+| `glob-sparse` | 4.663 / 4.657 (5.392) / 5.155 | 5.986 / 5.746 / 6.726 |
+| `glob-all` | 5.889 / 6.076 (9.305) / 10.244 | 7.022 / 6.699 / 11.375 |
+| `glob-utf8-large` | 2.894 / 2.831 (4.079) / 5.056 | 3.634 / 3.641 / 6.202 |
+
+```sh
+taskset -c 14 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive --case glob-recursive-all --case glob-recursive-prefix \
+  --case glob-recursive-ignore --case glob-recursive-literal --case glob-recursive-braces \
+  --case glob-subdirs --case glob-sparse --case glob-all \
+  --case glob-utf8-large
+```
+```sh
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k glob -k pathname -k compgen -k brace_expansion
+```
+
+The focused suite ran 37 tests with each of Bash 5.3.20 and 5.2.37,
+skipping Darwin collation on Linux. Independent review compared output,
+diagnostics and status for 7,920 cases against the previous executable.
+A separate 840-pattern matrix agreed with the previous build throughout.
+715 matched Bash byte for byte. The others involved `nosort` (95) or
+`**/*//*//*` with repeated slashes (30). Native macOS and filesystems
+returning `DT_UNKNOWN` were not tested. Fixed-depth and literal controls
+show no reliable gain. `glob-sparse` still misses 2/3.
+
+同じ97ディレクトリで引数の全バイトを検査した。再帰探索時のオープンは
+半減し、波括弧の各展開は独立に探索する。探索を共通化したほうが小さく、
+短縮も再現した。固定階層とリテラル末尾での短縮は確認できず、
+`glob-sparse` は目標未達。`nosort` と連続する区切りに既存の Bash 差がある。
+
+<a id="glob-open-counts"></a>
+## 2026-12-30 · Directory opens per glob / glob 1回で開くディレクトリ数
+
+Tonari `48e5ce4` (`cargo build --locked`), GNU Bash 5.3.20, x86-64
+WSL2 Linux 6.18.58.1, C locale. One expansion per process on the
+[`glob-recursive` fixture](../tools/bench_scripts.py). Count directory
+opens with inotify, watching closes too to separate consecutive opens.
+Only unnamed events on the watched directory itself count. Both shells
+returned the exact expected NUL-separated paths in order. Set `bash53`
+to the reference executable's path. These counts do not measure latency.
+
+| Pattern | Directories | Tonari opens | Bash opens | Arguments |
+|---|---:|---:|---:|---:|
+| `tree/*/*/*.rs` | 97 | 97 | 97 | 80 |
+| `tree/**/*.rs` | 97 | 194 | 194 | 80 |
+| `tree/**/*.{rs,txt}` | 97 | 388 | 388 | 1,280 |
+
+全ファイルの深さを揃え、固定階層・再帰・波括弧での2パターンを比較した。
+各ディレクトリ自身へのオープンは順に1回・2回・4回。両シェルとも引数の
+全バイトと順序が期待どおりだった。これは列挙の重複を調べる試験で、
+実行時間や `getdents64` の回数は測っていない。
+
+```sh
+cargo build --locked
+python3 - target/debug/tonari "$bash53" <<'PY'
+import ctypes, os, pathlib, struct, subprocess, sys, tempfile
+
+libc = ctypes.CDLL(None)
+shells = [os.path.abspath(s) for s in sys.argv[1:]]
+with tempfile.TemporaryDirectory() as home:
+    os.chdir(home)
+    root = pathlib.Path("tree")
+    for i in range(16):
+        for j in range(5):
+            leaf = root / f"d{i:02}" / f"s{j}"
+            leaf.mkdir(parents=True)
+            (leaf / "lib.rs").touch()
+            for k in range(15):
+                (leaf / f"item-{k:02}.txt").touch()
+    dirs = [root] + [p for p in root.rglob("*") if p.is_dir()]
+    rs, txt = (sorted(root.rglob(p)) for p in ("*.rs", "*.txt"))
+    for pattern in ("tree/*/*/*.rs", "tree/**/*.rs", "tree/**/*.{rs,txt}"):
+        expected = b"".join(os.fsencode(p) + b"\0" for p in (rs + txt if "{" in pattern else rs))
+        for shell in shells:
+            fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+            assert fd >= 0
+            for path in dirs:
+                watch = libc.inotify_add_watch(fd, os.fsencode(path), 0x30)
+                assert watch >= 0
+            script = r"""shopt -s globstar; printf '%s\0' """ + pattern
+            p = subprocess.run([shell, "--norc", "--noprofile", "-c", script],
+                               env=dict(LC_ALL="C", HOME=home, PATH="/usr/bin:/bin"),
+                               capture_output=True)
+            assert (p.returncode, p.stderr, p.stdout) == (0, b"", expected)
+            opens = 0
+            while True:
+                try:
+                    buf = os.read(fd, 65536)
+                except BlockingIOError:
+                    break
+                i = 0
+                while i < len(buf):
+                    wd, mask, _, n = struct.unpack_from("iIII", buf, i)
+                    assert wd >= 0  # reject queue overflow
+                    opens += n == 0 and (mask & 0x40000020) == 0x40000020
+                    i += 16 + n
+            os.close(fd)
+            print(pattern, shell, len(dirs), opens)
+PY
+```
+
 <a id="pr150-ifs-review"></a>
 ## 2026-12-30 · Long IFS review / 長い IFS の再検証
 

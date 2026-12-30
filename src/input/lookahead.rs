@@ -120,6 +120,12 @@ pub(super) fn shared_compound(
     Some((program, lines))
 }
 
+// A command substitution after the opening brace belongs to the body.
+// Look for the function's closing brace before probing inner parentheses.
+fn starts_function(first: &str) -> bool {
+    parser::opens_function(first.find('{').map_or(first, |i| &first[..=i]))
+}
+
 // Generated functions and case statements can span several read buffers. Probe one
 // larger window only after the regular parser has exhausted the current one.
 pub(super) fn file_compound(
@@ -131,12 +137,8 @@ pub(super) fn file_compound(
 ) -> std::io::Result<Option<(Vec<parser::Statement>, usize)>> {
     use std::io::{BufRead, Seek, SeekFrom};
 
-    // The first command can begin on the same line as the opening brace.
-    // This is just a hint. The parser still checks the whole physical unit.
-    let header = first.find('{').map_or(first, |i| &first[..=i]);
     if reader.buffer().len() < 64 * 1024
-        || !(parser::opens_function(header)
-            || first.split_ascii_whitespace().next() == Some("case"))
+        || !(starts_function(first) || first.split_ascii_whitespace().next() == Some("case"))
     {
         return Ok(None);
     }
@@ -355,7 +357,7 @@ fn compound_boundary(
         "case" => b"esac",
         "while" | "until" | "for" | "select" => b"done",
         "function" | "{" => b"}",
-        _ if parser::opens_function(header) => b"}",
+        _ if starts_function(header) => b"}",
         _ if header.starts_with('(')
             || header.trim_ascii_end().ends_with('(')
             || header.contains("=(")
@@ -416,7 +418,7 @@ fn compound_boundary(
     const FUNCTION_CLOSE_WINDOW: usize = 64 * 1024;
     let nearby = &buffered[..buffered.len().min(FUNCTION_CLOSE_WINDOW)];
     if close == b"}"
-        && parser::opens_function(header)
+        && starts_function(header)
         && let Some(at) = memchr::memmem::find(nearby, b"\n}")
         && let Some(len) = memchr::memchr(b'\n', &nearby[at + 2..])
     {
@@ -629,6 +631,21 @@ fn inline_terminators_inside_heredocs_have_bounded_parse_attempts() {
         attempts <= 12,
         "{attempts} probes for 256 false terminators"
     );
+}
+
+#[test]
+fn function_body_substitutions_do_not_trigger_prefix_probes() {
+    let first = "f() { x=$(echo first)\n";
+    let unit = format!("{}  }}\n", "x=$(echo next)\n".repeat(1024));
+    let text = format!("{unit}echo after\n");
+    let mut attempts = Vec::new();
+    let (_, consumed, lines) = buffered_compound(first, text.as_bytes(), true, false, |size| {
+        attempts.push(size);
+        parser::parse(&format!("{first}{}", &text[..size]))
+    })
+    .unwrap();
+    assert_eq!(attempts, [unit.len()]);
+    assert_eq!((consumed, lines), (unit.len(), unit.lines().count()));
 }
 
 #[test]

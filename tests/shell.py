@@ -304,6 +304,25 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                     p = subprocess.run([TONARI], env=self.env, capture_output=True, timeout=5, **mode)
                     self.assertEqual((p.returncode, p.stdout), (0, b"echo BAD:a\n"), p.stderr)
 
+    def test_function_lookahead_keeps_compact_heredoc_input(self):
+        source = ('f() { : $(:)\n: $(: <<A\nA)\n}\n'
+                  'read a; read b; read c\nA\n)\n}\necho "<$a/$b/$c>"\n')
+        path = self.cwd / "input.sh"
+        for size in (0, 9000):
+            script = source if not size else source.replace(": $(: <<A", "#" + "x" * size + "\n: $(: <<A")
+            path.write_text(script)
+            for shell in self.shells_for(5):
+                for pipe in (True, False):
+                    with path.open("rb") as f:
+                        mode = {"input": script.encode()} if pipe else {"stdin": f}
+                        p = subprocess.run([shell], env=self.env, capture_output=True, timeout=5, **mode)
+                        self.assertEqual((p.returncode, p.stdout), (0, b"<A/)/}>\n"), p.stderr)
+                        self.assertEqual(p.stderr.count(b"here-document"), 1, p.stderr)
+            for args in (["-c", script], [path]):
+                p = subprocess.run([TONARI, *args], cwd=self.cwd, env=self.env, input=b"",
+                                   capture_output=True, timeout=5)
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"<//>\n", b""))
+
     def test_history_in_fragment_uses_lexer_context(self):
         for sh in self.shells_for(5):
             for opening, closing in (("if :; then\nfor i in 1; do", "done\nfi"),
@@ -340,6 +359,22 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
         for body, show, expected in (
             ("a=(\n'fi' 'x y'\n)\na+=(\n')'\n)", 'printf "<%s>" "${a[@]}"; ', b"<fi><x y><)>"),
             ("(\ncat <<'END'\nfi )\nEND\n)", "", b"fi )\n"),
+            ("x=$(\nprintf 'a b'\n)\nx+=\"$(\nprintf 'c d')\"", 'printf "<%s>" "$x"; ', b"<a bc d>"),
+            ("$(\nprintf 'printf output')", "", b"output"),
+            ("\"$(\nprintf printf)\" nested", "", b"nested"),
+            ("x=$(\nprintf '%s' \"$(printf inner)\")", 'printf "%s" "$x"; ', b"inner"),
+            ("x=$(\ncat <<END\nfi )\nEND\n)", 'printf "%s" "$x"; ', b"fi )"),
+            ('printf "<%s>" "$(\nprintf value)"', "", b"<value>"),
+            ("printf '%s' prefix$(\nprintf suffix)", "", b"prefixsuffix"),
+            ('export x="$(\nprintf word)"', 'printf "<%s>" "$x"; ', b"<word>"),
+            ('printf "%s" "$(\ncat <<END\nhi\nEND\n)"', "", b"hi"),
+            ('x=$(printf a\n)', 'printf "%s" "$x"; ', b"a"),
+            ("x='$(text)'$(printf first\nprintf second)\n:", 'printf "%s" "$x"; ', b"$(text)firstsecond"),
+            ('x="$(printf "%s" first\n  printf "%s" second)"  \n:', 'printf "%s" "$x"; ', b"firstsecond"),
+            ('printf "%s" "$(printf a\nprintf b)"', "", b"ab"),
+            ('x=$(printf "%s" a\ncat <<END\nfi )\nEND\n)', 'printf "%s" "$x"; ', b"afi )"),
+            ('x=$(printf a\ncat <<END\n)\nfi\nEND\n)\n:', 'printf "%s" "$x"; ', b"a)\nfi"),
+            ("x='$(foo)'$(\nprintf done)", 'printf "%s" "$x"; ', b"$(foo)done"),
             ("f() {\nprintf fn\n}", "f; ", b"fn"),
             ("function f {\nprintf fn\n}", "f; ", b"fn"),
             ("f()\n{\nprintf fn\n}", "f; ", b"fn"),
@@ -358,6 +393,9 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
         n = 12000
         cases = (
             ("if false; then\n" + "a=(\n'x y' z\n)\n(\n:\n)\nf() {\n:\n}\n" * 3000 + "fi\necho end\n", b"end\n"),
+            ("if false; then\n" + "x=$(\n: i)\nx=\"$(\n: j)\"\n" * 3000 + "fi\necho end\n", b"end\n"),
+            ("if false; then\n" + 'printf "%s" "$(\n: i)"\nlocal v=$(\n: j)\n' * 3000 + "fi\necho end\n", b"end\n"),
+            ("if false; then\n" + "x='$(foo)'$(\n: i)\n" * 3000 + "fi\necho end\n", b"end\n"),
             ("if false; then\n(\n" + "if false; then\n:\nfi\n" * n + ")\nfi\necho end\n", b"end\n"),
             ("{ " * 510 + "\n" + ":\n" * n + "}; " * 510 + "\necho end\n", b"end\n"),
             *((opening + "\n" + f"if [ $x = a ]; then\n echo b\nfi\n" * n + "echo end\n" + closing + "\n", b"end\n")
@@ -394,6 +432,10 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                        b"if false; then :\nelif true; then :\nelse :\nelif true; then\n",
                        b"if false; then :\nelif true; then\nelif true; then\n",
                        b"if :; then\na=(\nx\n); fi; )\n", b"if :; then\n(\nfi\n",
+                       b"if :; then\nx=$(\n:); fi; )\n", b'if :; then\nx="$(\n;)"\n',
+                       b"if :; then\nx=$(printf 'a\0'\n", b"if :; then\nx=$(printf ok\n); fi; )\n",
+                       b"if :; then\nx=$(printf ok\nprintf 'a\0')\n", b'if :; then\nx="$(printf ok\n;)"\n',
+                       b"if :; then\necho 'a\0' $(\n", b"{\nprintf 'a\0' \"$(\n",
                        b"if :; then\nf() {\n;\n", b"if :; then\nf()\n:\n",
                        b"case x in\na) case y in\n b) :;;\n esac\n fi\n", b'echo "a\n\\\0x\n'):
             for shell in self.shells_for() if b"\0" not in source else (TONARI,):
@@ -5839,6 +5881,63 @@ select ref in 2+4; do echo "$a"; break; done 2>/dev/null <<< 1""",
                 self.assertEqual((result.returncode, result.stdout), (1, b""))
                 self.assertTrue(result.stderr)
 
+    def test_pipeline_builtin_prefill_boundaries(self):
+        for size in (510, 511, 512, 513, 2048, 4094, 4095, 4096, 4097, 8192,
+                     32768, 65535, 65536, 65537):
+            text = 'x' * size
+            self.compare(rf'''set -o pipefail; shopt -s lastpipe; text={text}
+printf %s "$text" | IFS= read -r -N {size} value
+printf '%s/%s/%s\n' "$?" "${{PIPESTATUS[*]}}" "$value"
+echo "$text" |& cat
+echo "$?/${{PIPESTATUS[*]}}"''', 0,
+                         f"0/0 0/{text}\n{text}\n0/0 0\n".encode(), minimum=(4, 2))
+
+    def test_lastpipe_consumer_installs_child_trap(self):
+        for size in (8, 4096, 16384, 131072):
+            for tail in ("{ consume; }", "consume", "eval consume"):
+                source = f"""shopt -s lastpipe
+seen=0
+printf -v text '%0{size}d' 0
+consume() {{ trap 'seen=1' CHLD; IFS= read -r -N {size} value; }}
+printf %s "$text" | {tail}
+echo "$?/${{PIPESTATUS[*]}}/${{#value}}/$seen"
+"""
+                p = self.command(TONARI, source)
+                self.assertEqual((p.returncode, p.stdout, p.stderr),
+                                 (0, f"0/0 0/{size}/1\n".encode(), b""))
+
+    def test_lastpipe_read_subscript_installs_child_trap(self):
+        for target in ("'y[${ trap \"seen=1\" CHLD; echo k; }]'", '"$key"'):
+            source = """shopt -s lastpipe
+seen=0
+declare -A y
+key='y[${ trap "seen=1" CHLD; echo k; }]'
+printf -v text %0100000d 0
+printf %s "$text" | read -r -N 1 """ + target + """
+echo "${#y[@]}/$seen"
+"""
+            p = self.command(TONARI, source)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"1/1\n", b""))
+
+    def test_pipeline_printf_repeated_formats(self):
+        for fmt, count, expected in (
+                ("%s" * 64, 64, "x" * 64),
+                ("[%s]" * 64, 33, "[x]" * 33 + "[]" * 31),
+                (r"\%s+\z/%%:%s\n", 65, "\\x+\\z/%:x\n" * 32 + "\\x+\\z/%:\n"),
+                (r"%%\n" * 32, 64, "%\n" * 32),
+                ("<%s:%s>", 0, "<:>"),
+                ("<%s:%s>", 1638, "<x:x>" * 819),
+                ("<%s:%s>", 1639, "<x:x>" * 819 + "<x:>")):
+            self.compare("set -o pipefail; set --" + " x" * count +
+                         f"""; fmt='{fmt}'
+printf "$fmt" "$@" | cat
+echo "$?/${{PIPESTATUS[*]}}"
+exec 3>output
+printf -- "$fmt" "$@" >&3
+echo "$?"
+exec 3>&-
+cat output""", 0, f"{expected}0/0 0\n0\n{expected}".encode())
+
     def test_pipeline_private_read_and_shared_consumers(self):
         rows = [f"dir/{i}.rs" for i in range(1200)]
         (self.cwd / "rows").write_text("\n".join(rows) + "\npartial")
@@ -8891,6 +8990,14 @@ cat メモ- 3- six
             'greet\nf(){\n echo "$LINENO"\n}\nf\n')
         self.compare(":", 0, b"ok\n7\n")
 
+    def test_substitutions_on_one_long_function_line(self):
+        body = 'x=$(echo "$LINENO");' * 280
+        (self.cwd / "lines").write_text(
+            f'f() {{ {body} echo "$x"; }}\nf\n'
+            'g() { x=$(echo "$LINENO")\n'
+            'echo "$x" "$(echo "$LINENO")"\n}\ng\n')
+        self.compare(". ./lines", 0, b"1\n3 4\n")
+
     def test_repeated_substitution_keeps_its_invocation_and_source_line(self):
         body = ('f() {\n#' + 'x' * 4500 + '\n'
                 + '  printf "<%s>\\n" "$(emit "$LINENO" "$v")"\n' * 3 + '}\n')
@@ -11267,6 +11374,40 @@ GLOBIGNORE='bytes/*[!a]'; set -- bytes/*; printf '<%s>\n' "$#"
         else:
             actual = self.command(TONARI, script)
             self.assertEqual((actual.returncode, actual.stdout, actual.stderr), (0, expected, b""))
+
+    def test_recursive_glob_matches_during_descent(self):
+        for name in ("a/lib.rs", "a/a/lib.rs", "a/.hidden/lib.rs", "b/Lib.RS",
+                     "b/.dot.rs", "b/z.txt", "plain.rs"):
+            path = self.cwd / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (self.cwd / "alias").symlink_to("a")
+        (self.cwd / "a/a/back").symlink_to("..")
+        (self.cwd / "broken").symlink_to("missing")
+        self.compare(r"""shopt -s globstar
+printf '<%s>' **/l*.rs **/.d*.rs **/a/**/l*.rs
+shopt -s nocaseglob
+printf '<%s>' ./**/li*.rs
+shopt -s dotglob
+printf '<%s>' **/.h*/lib.rs
+""", 0, (b"<a/a/lib.rs><a/lib.rs><b/.dot.rs>"
+         b"<a/a/back/lib.rs><a/a/back/lib.rs><a/a/lib.rs><a/a/lib.rs><a/lib.rs>"
+         b"<./a/a/back/lib.rs><./a/a/lib.rs><./a/lib.rs><./alias/lib.rs><./b/Lib.RS>"
+         b"<a/.hidden/lib.rs>"), minimum=(5, 3))
+
+    def test_recursive_glob_brace_groups(self):
+        for name in ("a*/a.txt", "a*/dir/雪.rs", "a*/dir/item.rs", "a*/.dot.txt"):
+            path = self.cwd / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        (self.cwd / "a*/alias").symlink_to("dir")
+        self.compare(r"""shopt -s globstar
+printf '<%s>' a\*/**/*.{txt,rs,absent,txt}
+shopt -s nullglob dotglob
+printf '<%s>' 'a*'/**/*.{absent,txt}
+""", 0, ("<a*/a.txt><a*/alias/item.rs><a*/alias/雪.rs>"
+         "<a*/dir/item.rs><a*/dir/雪.rs><a*/**/*.absent><a*/a.txt>"
+         "<a*/.dot.txt><a*/a.txt>").encode(), minimum=(5, 3))
 
     def test_substitution_printf_isolation(self):
         self.compare("""v=parent; old=$PWD
