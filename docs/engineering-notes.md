@@ -1,5 +1,69 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · System profiles and terminal tests / システム設定と端末試験
+
+During the [combined release checks](benchmarks.md#parser-glob-pipe-release)
+on Pengwin WSL2, the first GNU run at `f900ed4`
+(`/tmp/tonari-loops.GNvekRr9/together-gnu`, `5.2.0(1)-tonari`)
+reported 12 failures and one error across 11 tests. All reproduced
+on `22a4fb7` (`/tmp/tonari-loops.GNvekRr9/base-gnu`). With a symlink
+to a folder, typing `pick syml` showed `ink/` instead of `ink` in
+`test_accepted_completion_uses_argument_separator`. Bash 5.3.20 also
+produced `symlink/X|` instead of `symlinkX|` after Tab and X.
+`/etc/inputrc` sets `mark-symlinked-directories On`. The Alt-Enter
+test did not create `firstX`. Other failures involved completion,
+the picker, reverse search and styled prompts. Login tests got
+`Welcome to Pengwin` or a missing `rbenv` diagnostic.
+
+All 11 passed on the baseline with an empty inputrc and profile.d
+mounted only inside the test process tree. Individual causes remain
+unconfirmed. Reproduce with and without the mounts below, filtering
+with `-k accepted_completion_uses_argument_separator -k distribution_login_profile`
+for two examples. No host settings were changed.
+
+Pengwin の WSL2 で GNU 版の全件試験中に発生した 11 項目の失敗 12 件と
+エラー 1 件は、変更前にも全て再現した。`pick syml` の薄い表示に末尾の
+スラッシュが加わり、Bash でも確定結果が変わった。Alt-Enter 後のファイルが
+作られず、補完・検索・プロンプトにも差が出た。ログイン時には Pengwin の
+挨拶や `rbenv` の診断が混ざった。試験内だけで下記の 2 箇所を空にすると
+変更前の 11 項目が全て通った。個々の原因は未確認。ホストの設定は変更していない。
+
+```sh
+temp=$(mktemp -d)
+mkdir "$temp/profiles"
+touch "$temp/inputrc"
+REFERENCE_BASH="$bash53" bwrap --bind / / --dev-bind /dev /dev \
+  --ro-bind "$temp/inputrc" /etc/inputrc --ro-bind "$temp/profiles" /etc/profile.d \
+  -- /usr/bin/python3 tests/shell.py "$new"
+rm "$temp/inputrc"
+rmdir "$temp/profiles" "$temp"
+```
+
+## 2026-12-30 · Job control during distribution checks / 配布版試験中のジョブ制御
+
+On x86-64 WSL2 Linux, the first full musl run of
+`7cf6975` (`5.2.0(1)-tonari`,
+`/tmp/tonari-loops.GNvekRr9/dist-release/target/x86_64-unknown-linux-musl/release/tonari`)
+failed `test_audit117_terminated_stopped_job` once. Stop a foreground
+`/bin/sh -c 'echo job""READY; exec sleep 5'` with Ctrl-Z after the
+marker, then enter `kill %1; fg; echo job''STATUS=$?`. Expected
+`jobSTATUS=143`. Observed `fg: current: no such job`, `jobSTATUS=1`
+and a termination notification. In `src/jobs/builtins.rs` this
+diagnostic means selection of the current job failed. Why it failed
+is unconfirmed. The case passed 80 then 800 isolated repetitions on
+each of `22a4fb7` and `7cf6975` with ordinary scheduling. Pinning the
+driver and its children to CPU 18 reproduced the same diagnostic on
+both builds, 6/300 on the baseline and 5/300 on the new build in
+repeated unittest suites. This predates the changes. To exercise it,
+repeat `taskset -c 18 python3 tests/shell.py "$new" -k audit117_terminated_stopped_job`.
+
+WSL2 Linux x86-64 の musl 版の初回全件試験で、上の起動コマンドの
+出力後に Ctrl-Z で停止して `kill %1; fg` を実行すると、期待値 143 に対して
+現在のジョブを選べず 1 が返り、その後に終了通知が出た。原因未確認。
+通常の単独試験では変更前後とも 80 回、さらに 800 回繰り返しても再現せず。
+CPU 18 に固定すると変更前 300 回中 6 回、変更後 300 回中 5 回で同じ診断が出た。
+今回の変更前からある現象として切り分けた。
+
 ## 2026-12-30 · Words after a substitution opener / コマンド置換の開始行にある語
 
 The [re2c refill example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69)

@@ -29,6 +29,7 @@ Some are already dependencies. Check the fit and measure the effect in Tonari wh
 
 | 処理 / Operation | 参考ソース / Source | 着眼点 / What to look for |
 |---|---|---|
+| [行番号の解決](../src/parser.rs) | [esbuild の行範囲の再利用](https://github.com/evanw/esbuild/blob/master/internal/logger/logger.go#L1163-L1190) · [Tonari の実測](benchmarks.md#parse-subst-lines) | 同じ行の `$(…)` ごとに末尾まで改行を探さず、確認済みの範囲を使う / Reuse known line bounds for repeated substitutions |
 | [パイプ入力の続き](../src/input.rs) | [re2c の Rust 例](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69) · [生成した C の計測](https://re2c.org/benchmarks/benchmarks.html) | [複数行の `$(…)`](benchmarks.md#pr150-pipe-control) で未完の語・カーソル・状態を保存し、前の行を読み直さない / Resume a partial token across refills |
 | [シェルの読み取り境界](../src/parser/lexer.rs) | [mvdan/sh の文単位の解析](https://github.com/mvdan/sh/blob/v3.13.0/syntax/parser.go#L274-L323) · [コマンド置換](https://github.com/mvdan/sh/blob/v3.13.0/syntax/parser.go#L1393-L1401) | 再開時の意味を照合する例。入れ子から戻った後、次の `read` の入力を残す / Check nesting and stdin ownership against a streaming shell parser |
 | [構文確認だけの解析](../src/input.rs) | [unbash の語の遅延解析](https://github.com/webpro-nl/unbash/blob/6.0.6/src/word.ts#L27-L40) · [計測](https://github.com/webpro-nl/unbash/blob/6.0.6/README.md#benchmarks) | `BodyFragment::extend` で破棄する構文木の構築を減らし、エラー位置とヒアドキュメント情報を保つ / Defer unused word parts during completeness checks |
@@ -72,6 +73,7 @@ Some are already dependencies. Check the fit and measure the effect in Tonari wh
 
 [同じ97ディレクトリを何回開くか](benchmarks.md#glob-open-counts)で、再帰探索と複数パターンの重複を切り分ける。
 [Directory open counts](benchmarks.md#glob-open-counts) separate recursive traversal from repeated patterns.
+[探索中の照合 / Match during descent](benchmarks.md#glob-one-walk) · [複数拡張子 / Multiple extensions](benchmarks.md#glob-extensions)
 
 | 処理 / Operation | 参考ソース / Source | 着眼点 / What to look for |
 |---|---|---|
@@ -90,6 +92,8 @@ Measure time to first output for short pipelines and total time for bulk transfe
 External stages already connect directly. Test copy optimizations where Tonari moves the bytes.
 
 [既存の試験 / Existing workloads](../tools/bench_scripts.py) · `pipeline` · `builtin-merged-pipeline` · `merged-pipeline-redirect` · `redirect-stderr` · `heredoc-external-file`
+
+[空のパイプに先に書ける上限 / Prefilling an empty pipe](benchmarks.md#pipeline-capacity-1230) · [配布版の総合比較 / Release comparison](benchmarks.md#parser-glob-pipe-release)
 
 | 処理 / Operation | 参考ソース / Source | 着眼点 / What to look for |
 |---|---|---|

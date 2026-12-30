@@ -1,5 +1,126 @@
 # Startup and execution / 起動と実行性能
 
+<a id="parser-glob-pipe-release"></a>
+## 2026-12-30 · Parser, recursive glob and pipeline release comparison / 構文解析・再帰 glob・パイプの配布版比較
+
+Native WSL2 Linux 6.18.58.1 x86-64, Ryzen 9 5950X, CPU 10, C locale,
+Bash 5.3.20. Build `22a4fb7` (old) and `7cf6975` (new) separately
+with `sh tools/build-release.sh` using the default PGO trainer, nightly
+2026-11-20 and musl. Both passed static PIE checks (`DYN`, `PIE`, no
+`NEEDED`). Whole file 3,080,920 → 3,089,336 B (+8,416), `.text`
+2,839,190 → 2,847,403 B (+8,213). No macOS or arm64 measurements.
+The local `perf` wrapper lacked its executable. Use the verified
+timings below, [directory opens](#glob-one-walk) and
+[pipe capacity checks](#pipeline-capacity-1230).
+
+Run the new drivers with absolute paths to the three binaries.
+Medians in ms, nine interleaved rounds. Running starts after the
+readiness marker. Launch includes starting the shell. The recursive
+globs repeat ten times. The pipe size cases repeat 96 times with
+`lastpipe` and `pipefail`. The 16,000 substitutions are parsed inside
+a function definition without executing the function.
+
+```sh
+taskset -c 10 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 9 --timing both --case glob-recursive --case glob-recursive-braces --case glob-recursive-prefix \
+  --case glob-recursive-literal --case glob-sparse --case pipeline-format-full \
+  --case pipeline-format-dup --case pipeline-format-long --case pipeline-prefill-2048 \
+  --case pipeline-prefill-4096 --case pipeline-prefill-4097 --case pipeline-prefill-8192 \
+  --case pipeline-prefill-65536 --case pipeline-prefill-131072 --case pipeline-prefill-131073 \
+  --case builtin-merged-pipeline --case parse-subst-line-16000 --case parse-subst-split-16000 \
+  --case core-parse-functions --case syntax-control
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `glob-recursive` | 20.504 / 11.678 (12.905) / 98.040 | 20.221 / 11.496 / 95.155 |
+| `glob-recursive-braces` | 37.946 / 12.356 (14.954) / 180.077 | 39.816 / 14.536 / 175.341 |
+| `glob-recursive-prefix` | 20.750 / 12.061 (16.001) / 92.534 | 24.909 / 13.547 / 97.984 |
+| `glob-recursive-literal` | 12.069 / 12.469 (17.410) / 89.678 | 12.600 / 12.165 / 80.417 |
+| `glob-sparse` | 4.360 / 4.358 (4.618) / 4.980 | 5.427 / 5.106 / 6.972 |
+| `pipeline-format-full` | 19.706 / 1.995 (2.914) / 40.345 | 22.428 / 2.683 / 45.590 |
+| `pipeline-format-dup` | 4.438 / 3.627 (3.780) / 9.413 | 5.018 / 4.253 / 10.694 |
+| `pipeline-format-long` | 3.946 / 3.958 (4.645) / 24.787 | 4.298 / 4.267 / 26.111 |
+| `pipeline-prefill-2048` | 18.403 / 1.725 (1.844) / 39.477 | 19.547 / 2.512 / 43.026 |
+| `pipeline-prefill-4096` | 21.010 / 2.049 (2.179) / 52.175 | 22.141 / 2.993 / 55.534 |
+| `pipeline-prefill-4097` | 17.033 / 1.809 (2.146) / 42.649 | 17.244 / 2.260 / 44.054 |
+| `pipeline-prefill-8192` | 16.623 / 1.858 (2.211) / 49.585 | 17.055 / 2.268 / 51.196 |
+| `pipeline-prefill-65536` | 29.542 / 5.217 (5.897) / 180.322 | 27.527 / 5.425 / 166.898 |
+| `pipeline-prefill-131072` | 40.023 / 7.963 (9.992) / 309.295 | 42.253 / 8.739 / 313.568 |
+| `pipeline-prefill-131073` | 44.194 / 44.160 (49.325) / 310.490 | 42.804 / 42.754 / 303.471 |
+| `builtin-merged-pipeline` | 9.242 / 9.283 (9.677) / 17.689 | 8.458 / 8.335 / 15.892 |
+| `parse-subst-line-16000` | 111.227 / 16.063 (16.584) / 19.622 | 123.529 / 18.043 / 21.754 |
+| `parse-subst-split-16000` | 70.056 / 17.036 (20.915) / 19.844 | 69.437 / 16.521 / 19.398 |
+| `core-parse-functions` | 0.702 / 0.687 (0.756) / 0.858 | 1.032 / 1.021 / 1.805 |
+| `syntax-control` | 0.245 / 0.245 (0.298) / 0.299 | 0.562 / 0.531 / 1.259 |
+
+The literal glob and long format controls moved little. A payload of
+131,073 B exceeds the enlarged pipe here and still uses a child.
+The sparse glob and the four parsing cases exceed 2/3 of Bash time
+after startup. With startup included, the sparse and both 16k cases
+miss that target.
+
+### Compound commands on stdin / 標準入力の複合コマンド
+
+Seven interleaved rounds, 256 units each inside a skipped branch.
+Check the exact output, stderr and exit status.
+
+```sh
+taskset -c 10 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$new" "$bash53"
+```
+
+| Unit | Running, old / new / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `array` | 3.890 / 3.866 / 3.335 | 4.065 / 4.325 / 3.926 |
+| `subshell` | 2.964 / 2.957 / 2.808 | 3.573 / 3.579 / 4.234 |
+| `function` | 3.896 / 3.941 / 3.953 | 3.400 / 4.332 / 4.179 |
+| `substitution` | 53.737 / 3.198 / 3.359 | 52.869 / 3.817 / 4.386 |
+| `quoted-substitution` | 53.051 / 3.552 / 3.442 | 46.203 / 3.753 / 4.444 |
+| `argument-substitution` | 54.810 / 4.482 / 4.738 | 54.864 / 3.901 / 4.538 |
+| `local-substitution` | 54.243 / 3.812 / 3.997 | 55.039 / 4.217 / 4.452 |
+| `inline-substitution` | 46.740 / 3.783 / 3.735 | 47.019 / 4.116 / 4.580 |
+| `inline-quoted` | 63.741 / 5.266 / 5.255 | 66.887 / 4.775 / 5.225 |
+| `literal-opener` | 49.593 / 4.087 / 4.145 | 50.876 / 3.555 / 4.302 |
+| `closed-substitution` | 3.471 / 3.417 / 3.287 | 3.866 / 3.866 / 4.349 |
+| `single-line` | 3.544 / 3.584 / 3.673 | 3.898 / 3.856 / 4.236 |
+| `nested` | 6.274 / 6.270 / 4.284 | 5.485 / 5.593 / 4.452 |
+
+All stdin cases here still exceed 2/3 of Bash time. Recheck the
+`array`, `function` and `nested` controls alone with 256 units, 21
+rounds and the Tonari binaries reversed. Launch medians old → new
+were 4.099 → 4.077, 4.245 → 4.115 and 5.421 → 5.377 ms. The slower
+launch samples did not repeat.
+
+Linux x86-64 の配布版を同じ環境で交互に実行した。表は中央値（ms）で、
+起動後と起動込みを分けた。再帰 glob は 10 回、パイプは各 96 回。
+関数内の置換 16,000 個は解析だけを測った。空のパイプに収まる場合は
+大幅に短縮し、容量を 1 B 超える場合は従来の子プロセスを使う。
+全体は 8,416 B、機械語は 8,213 B 増え、配布の維持目安以内。
+起動後は一致の少ない glob と構文解析 4 種、起動込みではその glob と
+置換 16,000 個の 2 種が Bash 比 2/3 に未達。パイプ入力の複合コマンドは
+どれも未達。対照 3 種の起動込みの悪化は順序を替えた 21 回で再現しなかった。
+macOS と arm64 は未計測。`perf` はラッパーの先にある実行ファイルがなく使えなかった。
+
+### Verification / 検証
+
+`cargo fmt --check`, `cargo test --locked` (176 passed) and
+`cargo clippy --all-targets --locked -- -D warnings` passed.
+With [isolated system defaults](engineering-notes.md), both GNU and
+musl passed 1,141 of 1,151 shell tests with ten skips each. The first
+full musl run had one job-control failure, reproduced on the baseline
+under CPU affinity and recorded in the same notes. The full rerun
+passed. Another 495 format and redirection comparisons and 252 UTF-8
+pipe comparisons matched Bash for both binaries. In the separate
+early-exit control the musl producer succeeded at 65,536 B while Bash
+received SIGPIPE. Both got SIGPIPE at 262,144 B.
+
+Rust は 176 件成功。システム設定を試験内だけで切り分けた GNU 版と
+musl 版は各 1,151 件中 1,141 件成功、10 件スキップ。musl 初回の
+ジョブ制御の失敗は CPU 固定で変更前にも再現し、全件再試験では成功。
+両版とも書式・リダイレクト 495 例と UTF-8 のパイプ 252 例は Bash と一致。
+別に読み手が即終了する試験では 65,536 B で musl 版が成功し Bash は
+SIGPIPE、262,144 B では両方 SIGPIPE だった。
+
 <a id="piped-subst-inline"></a>
 ## 2026-12-30 · Words on the opening line / 置換の開始行に語がある場合
 
