@@ -19,6 +19,10 @@ def fragments(args):
             ("quoted-substitution", 'x="$(\n: NN)"\n'),
             ("argument-substitution", 'printf "%s" "$(\n: NN)"\n'),
             ("local-substitution", "local v=$(\n: NN)\n"),
+            ("inline-substitution", "x=$(echo NN\n)\n"),
+            ("inline-quoted", 'printf "%s" "$(echo NN\n:)"\n'),
+            ("literal-opener", "x='$(foo)'$(\n: NN)\n"),
+            ("closed-substitution", "x=$(echo NN)\n"),
             ("single-line", "aNN=('x y' z)\n"),
             ("nested", "if false; then\n:\nfi\n"),
         ):

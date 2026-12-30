@@ -1,5 +1,42 @@
 # Startup and execution / 起動と実行性能
 
+<a id="piped-subst-inline"></a>
+## 2026-12-30 · Words on the opening line / 置換の開始行に語がある場合
+
+WSL2 Linux x86-64, Ryzen 9 5950X, Rust 1.96.0 GNU release, Bash 5.3.20.
+Each unit is repeated in a skipped `if` branch on stdin. Check status 0,
+`END` and empty stderr. Running shell medians in ms, seven interleaved
+rounds after warmup. Old uses the `9f53434` input code, first uses
+`split_once` and final uses `rsplit_once`. Concurrent pipe changes
+are inactive in these skipped bodies. Whole file / `.text` bytes were
+4,079,264 / 3,485,681, 4,078,688 / 3,485,169 and 4,080,352 / 3,486,705
+respectively. The size differences include those pipe changes.
+
+```sh
+taskset -c 12 python3 tools/bench_input_followups.py --fragments --runs 7 "$old" "$first" "$new" "$bash53"
+```
+
+| Unit | Count | Old | First | Final | Bash |
+|---|---:|---:|---:|---:|---:|
+| `inline-substitution` | 256 | 72.774 | 4.519 | 4.566 | 3.890 |
+| `inline-quoted` | 256 | 93.971 | 6.585 | 6.146 | 6.269 |
+| `literal-opener` | 256 | 4.826 | 79.702 | 4.775 | 5.182 |
+| `closed-substitution` | 128 | 3.242 | 3.129 | 2.928 | 2.866 |
+| `closed-substitution` | 256 | 5.099 | 6.835 | 7.443 | 5.243 |
+
+Reject the first split because `x='$(foo)'$(` loses the previous fast
+path. Recheck the noisy closed control with only `closed-substitution`
+and `single-line`, counts 256 and 2,048, CPU 16, 21 rounds, order
+`"$new" "$old" "$bash53"`. Old / final / Bash were 4.203 / 4.160 / 3.813
+and 21.578 / 21.636 / 18.802 ms for closed substitutions. No consistent
+slowdown, still above two thirds of Bash.
+
+上の条件で実行しない `if` の中に同じ構文を並べ、起動済みの中央値を測った。
+終了状態と標準出力・標準エラーも照合した。最初の `$(` で分ける案は引用符の
+中の文字列に反応して遅くなったため棄却。最後の `$(` を使うと改善が保たれた。
+同じ行で閉じる対照は 256 件と 2,048 件で各 21 回再測定し、一貫した悪化は
+見られなかった。Bash の 2/3 には未達。ファイルサイズにはパイプ関連の差も含む。
+
 <a id="pipeline-capacity-1230"></a>
 ## 2026-12-30 · Medium Linux producers / Linux での中規模の組み込み出力
 

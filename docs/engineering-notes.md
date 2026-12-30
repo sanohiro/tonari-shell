@@ -1,5 +1,32 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Words after a substitution opener / コマンド置換の開始行にある語
+
+The [re2c refill example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69)
+suggests retaining the state needed to resume at a line break. For
+`x=$(echo one` in a piped compound, `body_opener` can recognize an
+unfinished substitution when both sides of the opener contain only
+independent words. Look for the **last** `$(` because an earlier one
+can be literal text in single quotes. Leave ambiguous syntax and NUL
+bytes to the parser. A nonempty body still needs fragment validation
+on closing, and the enclosing command is parsed before execution.
+[Timings and the rejected first split](benchmarks.md#piped-subst-inline)
+
+パイプで届く複合コマンドでは、`x=$(echo one` のように開始行に語があっても、
+`$(` の両側が独立した語だけなら未完の状態を保存できる。先に単一引用符内の
+`$(` が現れる場合に備え、末尾から探す。判定が曖昧な構文や NUL はパーサーに
+任せる。本文があるときは閉じる行で断片を検査し、実行前に全体を解析する。
+
+Check a literal opener repeated 3,000 times, a following `read`,
+a here document and errors while stdin stays open in `tests/shell.py`.
+単一引用符を含む入力の 3,000 回反復、後続の `read`、ヒアドキュメントと
+入力が開いたままの構文エラーは次で確認できる。
+
+```sh
+python3 tests/shell.py "$new" -k piped_compound_commands_are_read_once \
+  -k pipe_body_fragments_return_stdin_to_read -k piped_syntax_errors_do_not_wait_for_more_input
+```
+
 ## 2026-12-30 · Linux pipe capacity and lastpipe traps / Linux のパイプ容量と lastpipe のトラップ
 
 [GNU Bash](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/redir.c#L432-L451)

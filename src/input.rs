@@ -775,11 +775,15 @@ fn body_opener(line: &str) -> Option<parser::Incomplete> {
     let header = line.trim_matches([' ', '\t', '\n']);
     if header == "(" {
         Some(Subshell)
-    } else if let Some(prefix) = header.strip_suffix("$(") {
-        // A simple command can introduce the substitution in an argument
-        // or assignment. Leave lists, other openers and quotes to the parser.
+    } else if let Some((prefix, body)) = header.rsplit_once("$(") {
+        // Earlier openers may be single-quoted literals. Independent
+        // words on either side of the last opener cannot close
+        // the substitution. The fragment parser checks the complete body.
         let prefix = prefix.strip_suffix('"').unwrap_or(prefix);
-        if prefix.contains(['\n', '\0']) || !self_contained_words(prefix.as_bytes()) {
+        if header.contains(['\n', '\0'])
+            || !self_contained_words(prefix.as_bytes())
+            || !self_contained_words(body.as_bytes())
+        {
             return None;
         }
         Some(Message("unterminated command substitution"))
