@@ -1,5 +1,28 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Closing a simple substitution / 単純な置換の終端
+
+[re2c's refill example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69)
+keeps the scanner state across reads. In `BodyFragment::extend`,
+`body_opener` already checked the words before and after the final
+`$(`. When the second line consists of independent words and the
+matching close, skip the temporary parse even for a nonempty opening
+line. The complete compound is still parsed. See [timings](benchmarks.md#simple-subst-close)
+and `test_pipe_body_fragments_return_stdin_to_read`. The test must put
+`; fi` on a later line to exercise this path.
+
+開始行の最後の `$(` の前後は検査済み。2 行目が独立した語と対応する
+閉じ括弧だけなら、一時的な解析を省き、複合コマンド全体の解析は残す。
+試験では `; fi` を後ろの行に置き、後続の `read` が入力を受け取ることも確認する。
+
+Separate observation on WSL2 x86-64, `/tmp/tonari-next.MZjTA2eG/base`
+(`b1c26c8`). With the writer held open, `if true; then\nx=$(printf A\nprintf B | )\n`
+with real newlines waits until EOF and can consume following input.
+Bash 5.3.20 exits 2 immediately. This also reproduces outside a compound
+with `x=$(printf B | )`. Cause unconfirmed.
+別件。上のパイプ末尾の構文エラーで、変更前の Tonari は EOF まで待ち、
+Bash は直ちに 2 で終了する。単独でも再現。原因未確認。
+
 ## 2026-12-30 · System profiles and terminal tests / システム設定と端末試験
 
 During the [combined release checks](benchmarks.md#parser-glob-pipe-release)

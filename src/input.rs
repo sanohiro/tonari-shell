@@ -938,12 +938,12 @@ impl BodyFragment {
             self.here = None;
             return false;
         }
-        // For a two-line substitution containing only independent words,
-        // the matching close also completes the fragment. The enclosing
-        // command still parses the original substitution before execution.
+        // body_opener checked the words on both sides of the last
+        // opener. For a two-line substitution only the closing line
+        // remains to check before the enclosing command is parsed.
         if self.short_header
             && let Some((header, "")) = self.text.split_once('\n')
-            && let Some(prefix) = header.trim_end_matches([' ', '\t']).strip_suffix("$(")
+            && let Some((prefix, _)) = header.rsplit_once("$(")
             && let Some(body) = line
                 .trim_end_matches([' ', '\t', '\n'])
                 .strip_suffix(if prefix.ends_with('"') { ")\"" } else { ")" })

@@ -1,5 +1,36 @@
 # Startup and execution / 起動と実行性能
 
+<a id="simple-subst-close"></a>
+## 2026-12-30 · Two-line substitution validation / 2 行の置換の検査
+
+WSL2 x86-64 Ryzen 9 5950X, GNU release `cargo build --release --locked`,
+`b1c26c8` versus tree `38667d2`, Bash 5.3.20. File / .text bytes
+4,080,352 / 3,486,705 → 4,080,736 / 3,487,025.
+Running medians in ms. CPU 20 reverses the Tonari binaries.
+Use the indicated counts in `fragments` in place of the default tuple for
+the larger runs. Keep the two inline cases, literal opener, simple and
+closed substitutions as controls.
+
+```sh
+taskset -c 14 python3 tools/bench_input_followups.py --fragments --runs 11 "$old" "$new" "$bash53"
+```
+
+| CPU / rounds / count | inline-substitution old / new / Bash | inline-quoted old / new / Bash |
+|---|---:|---:|
+| 14 / 11 / 256 | 5.313 / 5.367 / 5.353 | 7.356 / 6.789 / 7.025 |
+| 20 / 11 / 1024 | 16.521 / 15.776 / 15.086 | 22.796 / 21.839 / 22.473 |
+| 16 / 9 / 4096 | 65.470 / 61.022 / 52.771 | 108.588 / 93.287 / 93.257 |
+
+At 4,096 with launch, 66.110 → 54.657 (Bash 54.982) and
+110.197 → 92.448 (89.554). Closed control 48.675 → 48.140 after startup,
+literal opener 62.166 → 66.784. Keep the repeatable quoted improvement
+and check the cost of searching for the opener again. Above 2/3 of Bash.
+85 focused shell tests and 176 Rust tests passed.
+
+起動後の中央値。引用ありは各条件で短縮したため採用。引用なしの小規模な例は
+差が小さく、引用内に別の開始記号がある対照は遅い回もあった。開始記号の
+再探索を次の調査対象とする。Bash の 2/3 は未達。
+
 <a id="parser-glob-pipe-release"></a>
 ## 2026-12-30 · Parser, recursive glob and pipeline release comparison / 構文解析・再帰 glob・パイプの配布版比較
 

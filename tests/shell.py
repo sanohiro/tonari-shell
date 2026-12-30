@@ -369,6 +369,8 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
             ('export x="$(\nprintf word)"', 'printf "<%s>" "$x"; ', b"<word>"),
             ('printf "%s" "$(\ncat <<END\nhi\nEND\n)"', "", b"hi"),
             ('x=$(printf a\n)', 'printf "%s" "$x"; ', b"a"),
+            ("x='$(text)'$(printf first\nprintf second)\n:", 'printf "%s" "$x"; ', b"$(text)firstsecond"),
+            ('x="$(printf "%s" first\n  printf "%s" second)"  \n:', 'printf "%s" "$x"; ', b"firstsecond"),
             ('printf "%s" "$(printf a\nprintf b)"', "", b"ab"),
             ('x=$(printf "%s" a\ncat <<END\nfi )\nEND\n)', 'printf "%s" "$x"; ', b"afi )"),
             ("x='$(foo)'$(\nprintf done)", 'printf "%s" "$x"; ', b"$(foo)done"),
@@ -431,6 +433,7 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
                        b"if :; then\na=(\nx\n); fi; )\n", b"if :; then\n(\nfi\n",
                        b"if :; then\nx=$(\n:); fi; )\n", b'if :; then\nx="$(\n;)"\n',
                        b"if :; then\nx=$(printf 'a\0'\n", b"if :; then\nx=$(printf ok\n); fi; )\n",
+                       b"if :; then\nx=$(printf ok\nprintf 'a\0')\n", b'if :; then\nx="$(printf ok\n;)"\n',
                        b"if :; then\necho 'a\0' $(\n", b"{\nprintf 'a\0' \"$(\n",
                        b"if :; then\nf() {\n;\n", b"if :; then\nf()\n:\n",
                        b"case x in\na) case y in\n b) :;;\n esac\n fi\n", b'echo "a\n\\\0x\n'):
