@@ -373,6 +373,7 @@ for w in '"ab' 'a\b' ab; do for x in '&*' '!&*' '&'; do echo "$w $x:" $(compgen 
             ('x="$(printf "%s" first\n  printf "%s" second)"  \n:', 'printf "%s" "$x"; ', b"firstsecond"),
             ('printf "%s" "$(printf a\nprintf b)"', "", b"ab"),
             ('x=$(printf "%s" a\ncat <<END\nfi )\nEND\n)', 'printf "%s" "$x"; ', b"afi )"),
+            ('x=$(printf a\ncat <<END\n)\nfi\nEND\n)\n:', 'printf "%s" "$x"; ', b"a)\nfi"),
             ("x='$(foo)'$(\nprintf done)", 'printf "%s" "$x"; ', b"$(foo)done"),
             ("f() {\nprintf fn\n}", "f; ", b"fn"),
             ("function f {\nprintf fn\n}", "f; ", b"fn"),

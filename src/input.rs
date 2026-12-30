@@ -722,7 +722,7 @@ struct BodyFragment {
     here: Option<parser::HereDocHint>,
     in_case_arm: bool,
     elif: bool,
-    short_header: bool,
+    short_header: Option<ShortHeader>,
     nested: Option<Box<BodyFragment>>,
 }
 
@@ -768,17 +768,24 @@ fn may_be_complete(line: &str) -> bool {
     single % 2 == 0 && double % 2 == 0 && group == 0 && !line.contains("<<")
 }
 
+enum ShortHeader {
+    Other,
+    Substitution { quoted: bool },
+}
+
 // Exact standalone headers cannot close their enclosing command. Record the
 // pending delimiter and let the fragment parser check the original text.
-fn body_opener(line: &str) -> Option<parser::Incomplete> {
+fn body_opener(line: &str) -> Option<(parser::Incomplete, ShortHeader)> {
+    use ShortHeader::{Other, Substitution};
     use parser::Incomplete::*;
     let header = line.trim_matches([' ', '\t', '\n']);
     if header == "(" {
-        Some(Subshell)
+        Some((Subshell, Other))
     } else if let Some((prefix, body)) = header.rsplit_once("$(") {
         // Earlier openers may be single-quoted literals. Independent
         // words on either side of the last opener cannot close
         // the substitution. The fragment parser checks the complete body.
+        let quoted = prefix.ends_with('"');
         let prefix = prefix.strip_suffix('"').unwrap_or(prefix);
         if header.contains(['\n', '\0'])
             || !self_contained_words(prefix.as_bytes())
@@ -786,16 +793,22 @@ fn body_opener(line: &str) -> Option<parser::Incomplete> {
         {
             return None;
         }
-        Some(Message("unterminated command substitution"))
+        Some((
+            Message("unterminated command substitution"),
+            Substitution { quoted },
+        ))
     } else if let Some(name) = header.strip_suffix("=(") {
         crate::word::is_identifier(name.strip_suffix('+').unwrap_or(name))
-            .then_some(Message("unfinished array assignment"))
+            .then_some((Message("unfinished array assignment"), Other))
     } else if parser::opens_function(header) {
-        Some(if header.ends_with('{') {
-            CompoundEnd("}", 0)
-        } else {
-            Message("expected a function body")
-        })
+        Some((
+            if header.ends_with('{') {
+                CompoundEnd("}", 0)
+            } else {
+                Message("expected a function body")
+            },
+            Other,
+        ))
     } else {
         None
     }
@@ -860,19 +873,19 @@ impl BodyFragment {
             self.inner = None;
             self.in_case_arm = false;
             self.elif = false;
-            self.short_header = false;
+            self.short_header = None;
             self.nested = None;
             self.here = None;
             if before != 0
                 && line.len() < room
                 && close != "esac"
                 && !session.reads_aliases()
-                && let Some(reason) = body_opener(line)
+                && let Some((reason, header)) = body_opener(line)
                 // A small native stack can hit the parser's stack guard
                 // before the syntax depth limit. Keep a full segment free.
                 && crate::stack::has_parser_headroom()
             {
-                self.short_header = true;
+                self.short_header = Some(header);
                 self.inner = Some(reason);
                 self.text.push_str(line);
                 return true;
@@ -929,7 +942,7 @@ impl BodyFragment {
         // Each nested level needs at least one input byte without aliases.
         // Return to the outer parser before it can hit the nesting limit.
         // This also bounds prefix reparsing inside a long subshell.
-        if self.short_header && self.text.len() + line.len() >= room
+        if self.short_header.is_some() && self.text.len() + line.len() >= room
             || (close == ")" || branch)
                 && ((self.text.len() + line.len()).saturating_pow(2) > before
                     || self.here.as_ref().is_some_and(|h| h.may_close_group(line)))
@@ -938,19 +951,19 @@ impl BodyFragment {
             self.here = None;
             return false;
         }
-        // body_opener checked the words on both sides of the last
-        // opener. For a two-line substitution only the closing line
-        // remains to check before the enclosing command is parsed.
-        if self.short_header
-            && let Some((header, "")) = self.text.split_once('\n')
-            && let Some((prefix, _)) = header.rsplit_once("$(")
-            && let Some(body) = line
+        // Only the line immediately after the validated opener can
+        // complete this two-line shortcut. Keep the depth check above
+        // active for longer fragments, even after a failed match.
+        if let Some(ShortHeader::Substitution { quoted }) = self.short_header {
+            self.short_header = Some(ShortHeader::Other);
+            if let Some(body) = line
                 .trim_end_matches([' ', '\t', '\n'])
-                .strip_suffix(if prefix.ends_with('"') { ")\"" } else { ")" })
-            && self_contained_words(body.as_bytes())
-        {
-            self.text.clear();
-            return true;
+                .strip_suffix(if quoted { ")\"" } else { ")" })
+                && self_contained_words(body.as_bytes())
+            {
+                self.text.clear();
+                return true;
+            }
         }
         self.text.push_str(line);
         if self

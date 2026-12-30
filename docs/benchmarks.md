@@ -1,5 +1,58 @@
 # Startup and execution / 起動と実行性能
 
+<a id="remember-subst-close"></a>
+## 2026-12-30 · Carry the closing delimiter / 置換の終端を引き継ぐ
+
+WSL2 Linux 6.18.58.1 x86-64, Ryzen 9 5950X, rustc 1.96.0,
+`cargo build --release --locked`, Bash 5.3.20. Compare `b1c26c8`
+(base), `c12b7b0` (rescan) and tree `67fe408` (remember).
+Final GNU file / .text 4,079,840 / 3,486,193 B, down 896 / 832 B
+from the rescan and 512 / 512 B from the base. No distribution
+or other architecture build in this follow-up.
+
+Reproduce the CPU 20 check with absolute binary paths. The long case
+adds 256 literal bytes to each opening line. Thirteen interleaved
+rounds, median ms, status and both streams checked.
+
+```sh
+driver=$(mktemp)
+{
+  sed -e 's/(64, 128, 256)/(2048,)/' -e '/^            ("array",/,$d' tools/bench_input_followups.py
+  cat <<'UNITS'
+            ("long", "x=$(printf " + "word"*64 + "NN\n)\n"),
+            ("literal-opener", "x='$(foo)'$(\n: NN)\n"),
+            ("inline-quoted", 'printf "%s" "$(echo NN\n:)"\n'),
+            ("inline-substitution", "x=$(echo NN\n)\n"),
+            ("substitution", "x=$(\n: NN)\n"),
+            ("closed-substitution", "x=$(echo NN)\n"),
+UNITS
+  sed -n '/^        ):$/,$p' tools/bench_input_followups.py
+} > "$driver"
+PYTHONPATH="$PWD/tools" taskset -c 20 python3 "$driver" --fragments --runs 13 "$rescan" "$new" "$base" "$bash53"
+rm "$driver"
+```
+
+| Unit × 2,048 | Running base / rescan / remember / Bash | Launch base / rescan / remember / Bash |
+|---|---:|---:|
+| `inline-substitution` | 21.367 / 18.809 / 18.947 / 18.668 | 21.459 / 19.679 / 19.672 / 19.549 |
+| `inline-quoted` | 34.938 / 31.954 / 31.968 / 32.319 | 35.590 / 31.772 / 31.851 / 32.552 |
+| `long` | 270.133 / 263.017 / 261.037 / 264.220 | 271.784 / 265.904 / 263.853 / 268.295 |
+| `literal-opener` | 24.080 / 24.014 / 23.812 / 23.548 | 24.009 / 23.904 / 23.774 / 23.779 |
+| `substitution` | 16.565 / 16.236 / 16.320 / 15.869 | 16.251 / 16.559 / 16.221 / 16.114 |
+| `closed-substitution` | 20.147 / 20.169 / 20.095 / 17.656 | 20.160 / 20.128 / 20.164 / 18.388 |
+
+The full unmodified driver on CPU 16, nine rounds, gave 3.654 → 3.658
+and 5.289 → 5.316 ms for 256 inline and quoted units after startup
+(rescan → remember). At 4,096 on CPU 14, eleven rounds in reverse
+order, these were 37.688 → 37.407 and 65.356 → 63.662 ms. No consistent
+second speedup. Keep the smaller implementation at comparable speed.
+All cases in this table still exceed 2/3 of Bash time.
+
+起動後と起動込みを分けて同じ入力を 13 回ずつ計測した。2 行の置換での
+一時解析の省略は有効。終端を記憶する追加変更は 256 件と 4,096 件でも
+速度差が安定しなかったため、同等速度で小さい実装を採用した。表の全項目で
+Bash 比 2/3 は未達。今回は GNU 版のみで配布版・他の CPU は未計測。
+
 <a id="simple-subst-close"></a>
 ## 2026-12-30 · Two-line substitution validation / 2 行の置換の検査
 

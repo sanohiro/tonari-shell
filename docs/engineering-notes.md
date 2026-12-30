@@ -1,5 +1,20 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Remembering the substitution delimiter / 置換の終端を記憶する
+
+Following the [re2c state example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69),
+carry the opening quote flag in `ShortHeader`. This removes the second
+search for `$(`. Consume the flag on the first continuation, including
+a failed match. Keep the outer nesting check active. Later lines such
+as `)` and `fi` can be here-document data. Check both output and the
+next `read` with `test_pipe_body_fragments_return_stdin_to_read`.
+[Native comparison](benchmarks.md#remember-subst-close)
+
+開始時の引用符の有無を保存し、`$(` の再探索を省いた。直後の行だけで使い、
+一致しなければ深さの検査を残して通常の解析に戻る。さらに後の行の `)` や
+`fi` はヒアドキュメントの本文かもしれない。上記の試験で出力と次の
+`read` の内容を確認できる。
+
 ## 2026-12-30 · Closing a simple substitution / 単純な置換の終端
 
 [re2c's refill example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69)
