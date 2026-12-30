@@ -1,5 +1,124 @@
 # Startup and execution / 起動と実行性能
 
+<a id="pipeline-capacity-1230"></a>
+## 2026-12-30 · Medium Linux producers / Linux での中規模の組み込み出力
+
+WSL2 Linux 6.18 x86-64, Ryzen 9 5950X, C locale, Bash 5.3.20.
+Default pipe 65,536 B. A request to grow to 131,072 B succeeded.
+First trial with a fixed 64 KiB limit against the `c181932` pipe
+changes alone on `22a4fb7`. Seven interleaved runs per
+case, median ms. For each payload run 96 lastpipe and pipefail
+pipelines, checking each status and the final value. The format
+scan cap, 4,096-byte atomic path and 65,537-byte child are controls.
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case pipeline-prefill-2048 --case pipeline-prefill-4096 \
+  --case pipeline-prefill-4097 --case pipeline-prefill-8192 --case pipeline-prefill-16384 \
+  --case pipeline-prefill-32768 --case pipeline-prefill-65536 --case pipeline-prefill-65537 \
+  --case pipeline-format-long --case builtin-merged-pipeline
+```
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-prefill-2048` | 1.847 / 2.100 (2.227) / 43.858 | 3.070 / 3.254 / 44.000 |
+| `pipeline-prefill-4096` | 1.870 / 2.076 (2.324) / 45.551 | 4.094 / 4.541 / 65.020 |
+| `pipeline-prefill-4097` | 23.398 / 2.186 (2.271) / 46.951 | 24.382 / 3.254 / 46.317 |
+| `pipeline-prefill-8192` | 27.671 / 2.476 (3.349) / 62.942 | 25.052 / 3.746 / 57.524 |
+| `pipeline-prefill-16384` | 25.044 / 2.815 (3.176) / 73.395 | 25.848 / 4.009 / 76.061 |
+| `pipeline-prefill-32768` | 28.006 / 3.799 (5.140) / 107.727 | 29.266 / 5.056 / 110.668 |
+| `pipeline-prefill-65536` | 39.083 / 5.965 (8.037) / 216.093 | 36.585 / 6.877 / 200.749 |
+| `pipeline-prefill-65537` | 37.910 / 44.537 (59.651) / 232.797 | 41.652 / 45.905 / 241.418 |
+| `pipeline-format-long` | 3.518 / 3.920 (7.140) / 25.548 | 4.953 / 5.219 / 27.864 |
+| `builtin-merged-pipeline` | 8.710 / 8.882 (9.025) / 16.788 | 12.971 / 13.950 / 24.815 |
+
+The GNU `cargo build --release --locked` file grew from 4,070,512 to
+4,074,056 bytes (+3,544), .text from 3,478,705 to 3,481,457 (+2,752).
+In this trial, the eligible 4,097–65,536 B pipelines were 6.6–11.2× faster.
+In 19 started runs at 4,096, 2,048, format-full and 8,192, the
+respective medians were 1.709 → 1.832, 1.712 → 1.812, 2.354 → 2.607
+and 23.416 → 2.425 ms. Another 17 started runs with the binaries
+reversed gave 2.576 → 2.599 (2,048), 2.524 → 2.601 (4,096),
+2.122 → 2.007 (format-full), 3.172 → 3.360 (format-long)
+and 36.364 → 43.043 (65,537). Short controls were noisy. The
+oversized control was slower again even though it used the child.
+
+A Linux unit check exercised insufficient capacity, a nonempty pipe
+and the blocking reader. The 114 shell checks passed. An extra
+252-case UTF-8 comparison included merged pipes, explicit stderr
+and command substitutions. In 12 trials with an immediate `true`
+reader, `set -o pipefail; printf %s "$v" | true; echo "$?/${PIPESTATUS[*]}"`
+gave `0/0 0` for both Tonaris and `141/141 0` for Bash on 65,536 B.
+A producer that finishes before the reader closes can succeed.
+At 262,144 B all three gave `141/141 0`.
+
+Linux で 4,097〜65,536 B のパイプ 96 回は 6.6〜11.2 倍速くなった。
+一方、短い入力は再計測でもばらつきがあり、従来の子プロセスを使う
+65,537 B の対照は順序を入れ替えても約 18% 遅かった。GNU 版は全体で
+3,544 B、機械語で 2,752 B 増えた。読み手が即終了する場合、65,536 B では
+両 Tonari が成功、Bash が SIGPIPE、262,144 B では全て SIGPIPE だった。
+
+### Check the bound before rendering / 描画前に出力上限を確認
+
+The second trial queried available capacity after validating the
+format, before allocating or writing the rendered output. Use the
+actual capacity as the cutoff. Same CPU 18, seven interleaved runs.
+At 65,537 B, running time was 31.306 / 4.827 / 169.944 ms before /
+after / Bash. At 131,072 B it was 42.231 / 7.789 / 300.371 and one
+byte over it was 38.703 / 39.018 / 292.200. Both experiments still
+elided a child observable through a late `CHLD` trap. The second GNU
+version was 4,074,056 / 3,481,457 bytes.
+
+After restricting `lastpipe` consumers, the 65,536-byte pipeline still
+improved from 34.678 to 5.508 ms (Bash 196.338). At 262,144 bytes
+the child path took 65.346 / 61.490 / 890.435 ms. Review identified
+another observable trap through a `read` subscript. Git tree
+`07a0416` also restricts targets. The following GNU binary includes
+that fix and the inline substitution trial, with no inline substitutions
+in the pipeline workloads. File / .text bytes 4,080,160 / 3,486,513.
+Compare to the same 4,070,512-byte control above. Prefix setup for the
+two largest cases uses `printf -v` with a field width. All sizes use 96
+pipelines in the prefill rows. Run-to-run spread reflects shared host load.
+
+| Case | Running, old / new (p95) / Bash | Launch, old / new / Bash |
+|---|---:|---:|
+| `pipeline-prefill-2048` | 2.913 / 2.987 (3.978) / 66.414 | 5.636 / 5.781 / 72.475 |
+| `pipeline-prefill-4096` | 2.841 / 3.074 (7.727) / 68.976 | 3.745 / 4.774 / 70.828 |
+| `pipeline-prefill-4097` | 37.341 / 2.628 (4.698) / 80.129 | 36.950 / 5.029 / 71.080 |
+| `pipeline-prefill-8192` | 38.897 / 3.221 (5.485) / 89.693 | 41.968 / 6.634 / 88.671 |
+| `pipeline-prefill-16384` | 34.864 / 3.177 (4.895) / 110.852 | 46.042 / 5.735 / 137.680 |
+| `pipeline-prefill-65536` | 46.393 / 6.712 (9.709) / 272.094 | 45.840 / 8.389 / 310.676 |
+| `pipeline-prefill-65537` | 42.519 / 5.961 (8.017) / 261.322 | 46.069 / 7.813 / 249.481 |
+| `pipeline-prefill-131072` | 51.665 / 9.803 (12.703) / 413.382 | 48.315 / 9.911 / 355.448 |
+| `pipeline-prefill-131073` | 43.658 / 43.975 (45.563) / 370.768 | 47.151 / 44.709 / 360.030 |
+| `pipeline-format-full` | 2.096 / 1.980 (2.251) / 39.446 | 3.141 / 3.022 / 41.279 |
+| `pipeline-format-long` | 3.389 / 3.419 (3.608) / 24.969 | 4.504 / 4.359 / 26.761 |
+| `builtin-merged-pipeline` | 9.643 / 9.161 (9.679) / 18.634 | 11.820 / 11.269 / 20.852 |
+| `r8-control-pipe` | 1.100 / 1.008 (1.117) / 19.122 | 2.026 / 2.158 / 17.750 |
+
+```sh
+taskset -c 18 python3 tools/bench_scripts.py "$new" --previous "$old" --bash "$bash53" \
+  --runs 7 --timing both --case pipeline-prefill-2048 --case pipeline-prefill-4096 --case pipeline-prefill-4097 \
+  --case pipeline-prefill-8192 --case pipeline-prefill-16384 --case pipeline-prefill-65536 \
+  --case pipeline-prefill-65537 --case pipeline-prefill-131072 --case pipeline-prefill-131073 \
+  --case pipeline-format-full --case pipeline-format-long --case builtin-merged-pipeline \
+  --case r8-control-pipe
+```
+```sh
+cargo test --locked larger_prefill_requires_an_empty_pipe_with_room
+REFERENCE_BASH="$bash53" python3 tests/shell.py "$new" -k lastpipe -k pipeline -k redirect -k printf
+```
+
+GDB confirmed that the final guard still skips a child at 8,192 and
+131,072 B and falls back one byte above normal and reduced capacity.
+The small controls vary. Preserve the child for consumers that can
+change traps even when that costs a fork.
+
+2案目では実際の容量と未読データを描画前に確認する。最初の案で遅くなった
+65,537 B も短縮し、実容量より1バイト多いときは従来の子プロセスを使う。
+`lastpipe` の末尾から `CHLD` を設定できる場合は子を残す。配列添字による
+設定も保護した版で、通常時と容量を下げたときの境界を GDB で確認した。
+
 <a id="piped-subst-arguments"></a>
 ## 2026-12-30 · Substitutions in simple arguments / 単純な引数内の置換
 

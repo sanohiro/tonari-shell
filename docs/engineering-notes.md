@@ -1,5 +1,44 @@
 # Engineering notes / 開発知見
 
+## 2026-12-30 · Linux pipe capacity and lastpipe traps / Linux のパイプ容量と lastpipe のトラップ
+
+[GNU Bash](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/redir.c#L432-L451)
+checks pipe capacity for here documents. For a plain foreground
+`printf` or `echo`, use the bound on rendered bytes after validating
+the format. Above `PIPE_BUF`, check the actual capacity of the private
+Linux pipe and verify that it is empty. [Capacity alone](https://man7.org/linux/man-pages/man2/F_GETPIPE_SZ.2const.html)
+cannot predict the remaining usable space. [Linux packs the write into
+pages](https://github.com/torvalds/linux/blob/v6.12/fs/pipe.c#L423-L520).
+Set only the writer nonblocking and never replay partial output. Require
+the parent to hold the unused reader and exclude tracing because `PS4`
+can execute code. If any check fails, launch the child normally.
+[Measurements and controls](benchmarks.md#pipeline-capacity-1230)
+
+Linux の空のパイプに限り、組み込みの出力の上限が `PIPE_BUF` を超えても、
+実際の容量と未読データの有無を確認して読み手の起動前に書く。親が
+読み端を保持し、`PS4` の展開がない場合に限定する。書き端だけを
+ノンブロッキングにし、書いたデータは再送しない。検査に通らなければ
+従来の子プロセスで実行する。
+
+Review reproduced a missing `CHLD` on x86-64 WSL2. With the
+[one-byte witness](compatibility.md) the `22a4fb7` executable
+`/tmp/tonari-loops.GNvekRr9/base-gnu` printed `x/0` instead of `x/1`.
+The capacity trial extended it to 16,384 bytes. Even after retaining
+a child for functions, `/tmp/tonari-loops.GNvekRr9/c3-gnu`
+(`5.2.0(1)-tonari`) missed the trap in
+`test_lastpipe_read_subscript_installs_child_trap`. With 100,000
+bytes and the target `y[${ trap "seen=1" CHLD; echo k; }]` the array
+count and callback flag were `1/0` instead of `1/1`. The tail can
+install a trap before collection. Keep the child unless the tail is
+a simple status builtin or a plain read with literal options and
+ordinary variables. Check both literal and expanded subscript targets.
+
+`lastpipe` の最後の段は子の回収前にトラップを追加できる。1バイトの
+既存の差が試作では16,384バイトでも発生し、関数に対策した後も配列の
+添字から設定した `CHLD` が届かなかった。末尾が単純な状態を返す組み込み、
+または固定オプションで通常の変数に読む `read` の場合以外は子を残した。
+添字を直接書いた場合と引数展開で渡す場合の両方で `1/1` を確認した。
+
 ## 2026-12-30 · Command substitutions after arguments / 引数に続くコマンド置換
 
 After `e846767`, `printf "%s" "$(` at the end of a physical line
@@ -123,7 +162,7 @@ exact delimiter as [documented](compatibility.md).
 
 ## 2026-12-30 · Prefill a new pipe with builtin output / 組み込みの出力を空のパイプに先に書く
 
-[GNU Bash checks](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/redir.c#L462-L492)
+[GNU Bash checks](https://github.com/gnu-mirror-unofficial/bash/blob/9439ce094c9aa7557a9d53ac7b412a23aa66e36b/redir.c#L432-L451)
 whether a here document can fit before starting a reader. Tonari already
 uses the platform's `PIPE_BUF` for a fresh here-input pipe. Apply the
 same bound in `execute::start` for plain `printf` and `echo`, retaining

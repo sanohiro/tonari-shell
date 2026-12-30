@@ -156,6 +156,62 @@ fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((private_fd(read.into())?, private_fd(write.into())?))
 }
 
+// Called only after validating a plain builtin whose output may exceed
+// PIPE_BUF. This descriptor is private until we start the consumer.
+#[inline(never)]
+fn reserve_pipe_output(_writer: RawFd, _size: usize) -> bool {
+    // Linux packs a single write to an empty pipe into full pages. Check
+    // the actual capacity after expansion, including under quota pressure.
+    // Only the write end is nonblocking. Never wait for a future reader.
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(size) = libc::c_int::try_from(_size) else {
+            return false;
+        };
+        let mut pending: libc::c_int = 0;
+        unsafe {
+            libc::fcntl(_writer, libc::F_GETPIPE_SZ) >= size
+                && libc::ioctl(_writer, libc::FIONREAD, &mut pending) == 0
+                && pending == 0
+                && libc::fcntl(_writer, libc::F_SETFL, libc::O_NONBLOCK) == 0
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn larger_prefill_requires_an_empty_pipe_with_room() {
+    use std::io::{Read, Write};
+    let (mut reader, mut writer) = io::pipe().unwrap();
+    let fd = writer.as_raw_fd();
+    let capacity = unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) };
+    if capacity <= libc::PIPE_BUF as i32 {
+        assert!(!reserve_pipe_output(fd, libc::PIPE_BUF + 1));
+        return;
+    }
+    assert!(!reserve_pipe_output(fd, capacity as usize + 1));
+    writer.write_all(b"x").unwrap();
+    assert!(!reserve_pipe_output(fd, libc::PIPE_BUF + 1));
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK,
+        0
+    );
+    reader.read_exact(&mut [0]).unwrap();
+    let n = capacity as usize;
+    assert!(reserve_pipe_output(fd, n));
+    assert_ne!(
+        unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK,
+        0
+    );
+    assert_eq!(
+        unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK,
+        0
+    );
+    writer.write_all(&vec![0; n]).unwrap();
+}
+
 enum Stage {
     Child(libc::pid_t),
     GroupedChild(libc::pid_t),
@@ -474,6 +530,7 @@ struct StagePipes<'a> {
     output: Option<OwnedFd>,
     next_reader: Option<&'a OwnedFd>,
     live_writer: bool,
+    keep_pid: bool,
 }
 
 fn start_raw(
@@ -609,6 +666,7 @@ fn start(
         output,
         next_reader,
         live_writer,
+        keep_pid,
     }: StagePipes<'_>,
     last_status: u8,
     session: &mut Session,
@@ -627,6 +685,7 @@ fn start(
     // starting, as in `(echo a) | true`; Bash's forked reader outlives it.
     if !launch.background
         && launch.group.is_none()
+        && !keep_pid
         && !session.traps.observes_commands()
         && cmd.redirects.is_empty()
         && (input.is_some() || output.is_some())
@@ -678,20 +737,23 @@ fn start(
         matches!(cmd.redirects.as_slice(), [r] if r.fd == 2 && r.target == Target::Duplicate && r.word == "1")
     });
     if let Some(builtin) = builtin
-        && output.is_some()
+        && let Some(writer) = output.as_ref()
         && input.is_none()
         && !launch.background
         && launch.group.is_none()
+        && !keep_pid
         && !session.traps.observes_commands()
         && (cmd.redirects.is_empty() || merged_pipe.is_some())
-        && let Some(plain) = PlainOutput::new(builtin, cmd, libc::PIPE_BUF)
+        && let Some(plain) = PlainOutput::new(
+            builtin,
+            cmd,
+            libc::PIPE_BUF,
+            // The PS4 expansion can run shell code after pipe creation.
+            (!session.xtrace && next_reader.is_some()).then_some(writer),
+        )
     {
-        // A fresh pipe can take PIPE_BUF bytes even under pipe quota
-        // pressure. We still own its reader, so this write can finish before
-        // starting the consumer. Managed jobs and trapped children need a PID.
         use std::io::Write;
         let (bytes, status) = plain.render(session);
-        debug_assert!(bytes.len() <= libc::PIPE_BUF);
         let result = std::fs::File::from(output.unwrap()).write_all(&bytes);
         return Ok(Stage::Status(output_status(&cmd.words[0], result, status)));
     }
@@ -2341,6 +2403,53 @@ pub(crate) fn run_single(
     })
 }
 
+// A lastpipe tail runs in this shell and can install a CHLD trap before
+// the other stages are reaped. Only skip children for simple consumers
+// that cannot run shell code or change the trap.
+fn simple_consumer(tail: &SimpleCommand<Word>, session: &Session) -> bool {
+    let Some(name @ ("read" | "true" | "false" | ":")) =
+        tail.words.first().and_then(Word::as_literal)
+    else {
+        return false;
+    };
+    if tail.compound.is_some()
+        || !tail.redirects.is_empty()
+        || session.xtrace
+        || session.functions.contains_key(name)
+        || session.disabled_builtins.contains(name)
+        || !tail.assignments.is_empty()
+            && !matches!(&*tail.assignments, [(key, Assignment::Scalar(Word::Literal(value)))]
+                if key == "IFS" && value.is_empty() && !session.is_nameref(key) && !session.integer(key))
+    {
+        return false;
+    }
+    let mut args = &tail.words[1..];
+    if name != "read" {
+        return args.iter().all(|word| word.as_literal().is_some());
+    }
+    // Even a quoted literal subscript can run commands when read assigns it.
+    // Only recognize plain targets and literal byte/character counts here.
+    if args.first().and_then(Word::as_literal) == Some("-r") {
+        args = &args[1..];
+    }
+    if let [flag, count, rest @ ..] = args
+        && matches!(flag.as_literal(), Some("-N" | "-n"))
+        && count
+            .as_literal()
+            .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        args = rest;
+    }
+    if args.is_empty() {
+        session.plain_read_target("REPLY")
+    } else {
+        args.iter().all(|word| {
+            word.as_literal()
+                .is_some_and(|name| session.plain_read_target(name))
+        })
+    }
+}
+
 pub fn run_pipeline(
     pipeline: Pipeline<Word>,
     last_status: u8,
@@ -2407,6 +2516,11 @@ pub fn run_pipeline(
             None
         };
     let length = pipeline.len();
+    let keep_pid = !managed
+        && session.shopt.lastpipe
+        && pipeline
+            .last()
+            .is_some_and(|tail| !simple_consumer(tail, session));
     let mut stages: Vec<Stage> = Vec::with_capacity(length);
     let mut last_flow = None;
     for (i, mut raw) in pipeline.into_iter().enumerate() {
@@ -2471,6 +2585,7 @@ pub fn run_pipeline(
                     output,
                     next_reader: input.as_ref(),
                     live_writer: stages.last().is_some_and(|stage| stage.pid().is_some()),
+                    keep_pid,
                 },
                 last_status,
                 session,

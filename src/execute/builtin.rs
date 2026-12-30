@@ -843,7 +843,16 @@ pub(super) enum PlainOutput<'a> {
 }
 
 impl<'a> PlainOutput<'a> {
-    pub(super) fn new(builtin: Builtin, cmd: &'a PreparedCommand, limit: usize) -> Option<Self> {
+    pub(super) fn new(
+        builtin: Builtin,
+        cmd: &'a PreparedCommand,
+        limit: usize,
+        pipe: Option<&OwnedFd>,
+    ) -> Option<Self> {
+        // Probe capacity only after all syntax and side-effect checks.
+        let fits = |bytes| {
+            bytes <= limit || pipe.is_some_and(|fd| reserve_pipe_output(fd.as_raw_fd(), bytes))
+        };
         if !cmd.assignments.is_empty() {
             return None;
         }
@@ -856,7 +865,7 @@ impl<'a> PlainOutput<'a> {
                     .iter()
                     .try_fold(0usize, |n, s| n.checked_add(s.len() + 1))?
                     .max(1);
-                (bound <= limit).then_some(Self::Echo(words))
+                fits(bound).then_some(Self::Echo(words))
             }
             Builtin::Printf => {
                 let options_end = words.first().is_some_and(|s| s == "--");
@@ -908,7 +917,7 @@ impl<'a> PlainOutput<'a> {
                             .saturating_mul(passes)
                             .saturating_add(values.iter().map(String::len).sum::<usize>())
                     };
-                    if bound > limit {
+                    if !fits(bound) {
                         return None;
                     }
                 }
@@ -942,7 +951,7 @@ impl<'a> PlainOutput<'a> {
                 [opt] if opt == "-L" || opt == "-P" => Some(Self::Pwd(Some(opt == "-P"))),
                 _ => None,
             },
-            _ => Self::new(builtin, cmd, usize::MAX),
+            _ => Self::new(builtin, cmd, usize::MAX, None),
         }
     }
 
@@ -1175,7 +1184,7 @@ fn run_redirected_builtin(
     if !final_command
         && let [Action::Dup(src, 1, _)] = actions
         && *src != 1
-        && let Some(output) = PlainOutput::new(builtin, cmd, 512)
+        && let Some(output) = PlainOutput::new(builtin, cmd, 512, None)
         && let Ok(reservation) = fd::duplicate_except(*src, 0, |_| false)
         && (reservation.as_raw_fd() >= 1 || {
             let mut limit = std::mem::MaybeUninit::uninit();

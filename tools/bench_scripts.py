@@ -1075,7 +1075,13 @@ echo "$i"
         f'printf %s "$text" | IFS= read -r -N {n} value || exit 1',
         '[[ $value == "$text" ]] && echo ok', "ok",
         'set -o pipefail; shopt -s lastpipe; text=' + "x" * n, 96)
-       for n in (510, 511, 1024, 2048, 4094, 4095, 4096, 4097)},
+       for n in (510, 511, 1024, 2048, 4094, 4095, 4096, 4097,
+                 8192, 16384, 32768, 65536, 65537)},
+    **{f"pipeline-prefill-{n}": eval_loop(
+        f'printf %s "$text" | IFS= read -r -N {n} value || exit 1',
+        '[[ $value == "$text" ]] && echo ok', "ok",
+        f"set -o pipefail; shopt -s lastpipe; printf -v text '%-{n}s' x", 96)
+       for n in (131072, 131073, 262144)},
     **{f"pipeline-prefill-{kind}-page": eval_loop(
         command + ' | /bin/cat >out || exit 1',
         '[[ $(<out) == "$text" ]] && echo ok', "ok",

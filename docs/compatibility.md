@@ -398,6 +398,26 @@ Tonari は inner、GNU は outer。上限4で標準エラーを閉じた上記�
 GNU 版で out に混入する診断を Tonari は書かない。上限を下げた後も
 有効な記述子については、退避できても復元できない一時的な close を拒否する。
 
+With job control off, a `lastpipe` consumer can install a child trap
+while the pipeline is running. On Linux x86-64, Tonari and GNU Bash
+5.3.20 printed `x/1` for the following command. Tonari at `22a4fb7`
+printed `x/0`. Retain the child when the consumer can install a trap,
+including through a function or an array subscript. See
+`test_lastpipe_consumer_installs_child_trap` and
+`test_lastpipe_read_subscript_installs_child_trap`.
+
+```bash
+shopt -s lastpipe
+seen=0
+printf x | { trap 'seen=1' CHLD; read -r -N 1 item; }
+echo "$item/$seen"
+```
+
+ジョブ制御が無効なら `lastpipe` の末尾でトラップを追加できる。
+上の例は以前 `x/0` だったが、現在は Bash と同じ `x/1` になる。
+末尾の関数や `read` の配列添字からでもトラップを設定し得るため、
+その場合は先行段の子プロセスを残す。
+
 After `exec 20>&1; ulimit -Sn 15`, `exec -- 20>&-` succeeds in both
 shells. With `exec 20>&- 3>&20`, the second redirect fails in both.
 GNU 5.3.20 loses fd 20. Tonari preserves it for the caller because the

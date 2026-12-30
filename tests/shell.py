@@ -5872,14 +5872,42 @@ select ref in 2+4; do echo "$a"; break; done 2>/dev/null <<< 1""",
                 self.assertTrue(result.stderr)
 
     def test_pipeline_builtin_prefill_boundaries(self):
-        for size in (510, 511, 512, 513, 2048, 4094, 4095, 4096, 4097, 8192):
+        for size in (510, 511, 512, 513, 2048, 4094, 4095, 4096, 4097, 8192,
+                     32768, 65535, 65536, 65537):
             text = 'x' * size
-            self.compare('set -o pipefail; shopt -s lastpipe; text=' + text + r'''
-printf %s "$text" | IFS= read -r -N "${#text}" value
-printf '%s/%s/%s\n' "$?" "${PIPESTATUS[*]}" "$value"
+            self.compare(rf'''set -o pipefail; shopt -s lastpipe; text={text}
+printf %s "$text" | IFS= read -r -N {size} value
+printf '%s/%s/%s\n' "$?" "${{PIPESTATUS[*]}}" "$value"
 echo "$text" |& cat
-echo "$?/${PIPESTATUS[*]}"''', 0,
+echo "$?/${{PIPESTATUS[*]}}"''', 0,
                          f"0/0 0/{text}\n{text}\n0/0 0\n".encode(), minimum=(4, 2))
+
+    def test_lastpipe_consumer_installs_child_trap(self):
+        for size in (8, 4096, 16384, 131072):
+            for tail in ("{ consume; }", "consume", "eval consume"):
+                source = f"""shopt -s lastpipe
+seen=0
+printf -v text '%0{size}d' 0
+consume() {{ trap 'seen=1' CHLD; IFS= read -r -N {size} value; }}
+printf %s "$text" | {tail}
+echo "$?/${{PIPESTATUS[*]}}/${{#value}}/$seen"
+"""
+                p = self.command(TONARI, source)
+                self.assertEqual((p.returncode, p.stdout, p.stderr),
+                                 (0, f"0/0 0/{size}/1\n".encode(), b""))
+
+    def test_lastpipe_read_subscript_installs_child_trap(self):
+        for target in ("'y[${ trap \"seen=1\" CHLD; echo k; }]'", '"$key"'):
+            source = """shopt -s lastpipe
+seen=0
+declare -A y
+key='y[${ trap "seen=1" CHLD; echo k; }]'
+printf -v text %0100000d 0
+printf %s "$text" | read -r -N 1 """ + target + """
+echo "${#y[@]}/$seen"
+"""
+            p = self.command(TONARI, source)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"1/1\n", b""))
 
     def test_pipeline_printf_repeated_formats(self):
         for fmt, count, expected in (
