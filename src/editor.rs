@@ -898,7 +898,9 @@ impl KillRing {
 }
 
 pub enum Start<'a> {
-    Command(String, Option<correction::Watch>, bool),
+    // When marked, tell the caller if an external editor already opened
+    // the command region before returning a line for execution.
+    Command(String, Option<correction::Watch>, Option<&'a mut bool>),
     Read { initial: &'a str, files_only: bool },
 }
 
@@ -1191,16 +1193,16 @@ pub fn line(
     let mut edit = EditorState::default();
     let mut mark = 0usize;
     let mut screen = Screen::new(terminal_size);
-    let (mut text, read, mut watch) = match start {
-        Start::Command(initial, watch, mark_prompt) => {
-            screen.prompt.mark = mark_prompt;
-            screen.prompt.pending_mark = mark_prompt;
-            (initial, None, watch)
+    let (mut text, read, mut watch, command_started) = match start {
+        Start::Command(initial, watch, started) => {
+            screen.prompt.mark = started.is_some();
+            screen.prompt.pending_mark = screen.prompt.mark;
+            (initial, None, watch, started)
         }
         Start::Read {
             initial,
             files_only,
-        } => (initial.to_owned(), Some(files_only), None),
+        } => (initial.to_owned(), Some(files_only), None, None),
     };
     screen.syntax.command_prompt = read.is_none() && primary_prompt;
     screen.syntax.refresh(session);
@@ -2105,7 +2107,13 @@ pub fn line(
                     status,
                     keys.queued,
                 );
-                screen.finish_handoff()?;
+                if let Some(started) = command_started {
+                    if matches!(result, Input::Line(_)) {
+                        *started = true;
+                    } else {
+                        screen.finish_handoff()?;
+                    }
+                }
                 return Ok(result);
             }
             Action::ViCommand => {

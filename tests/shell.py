@@ -16665,6 +16665,26 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
         self.assertIn(b"\x1b]133;D;1\x07", data)
         self.assertEqual(data.count(b"\x1b]133;A\x07"), 1)
 
+    def test_resize_marks_cover_one_submission(self):
+        self.env.update(TERM_PROGRAM="bcon", VISUAL="true", EDITOR="true")
+        for setup, keys, status in (
+            (b"", b"\x1b[200~echo first\nfalse\x1b[201~\r", 1),
+            (b"", b"\x1b[200~echo first\n)\x1b[201~\r", 2),
+            (b"", b"echo first\x18\x05", 0),
+            (b"set -o vi\r", b"echo first\x1bv", 0),
+        ):
+            with self.subTest(keys=keys):
+                fd = self.terminal_session(editing=True)
+                end = PROMPT + b"\x1b]133;B\x07"
+                if setup:
+                    os.write(fd, setup)
+                    self.read_until(fd, end)
+                os.write(fd, keys)
+                data = self.read_until(fd, end)
+                self.assertEqual(re.findall(rb"\x1b\]133;([CD][^\x07]*)\x07", data),
+                                 [b"C", b"D;%d" % status], data)
+                self.assertIn(b"first\r\n", data.split(b"\x1b]133;C\x07")[1])
+
     def test_resize_mark_during_binding(self):
         self.env["TERM_PROGRAM"] = "bcon"
         fd = self.terminal_session(editing=True)

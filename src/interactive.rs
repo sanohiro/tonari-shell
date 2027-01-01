@@ -125,6 +125,13 @@ pub(super) fn interactive(session: &mut Session, status: u8, editing: bool) -> i
     interactive_loop(session, status, editing, terminal_input)
 }
 
+fn finish_command_mark(running: &mut bool, status: u8) -> io::Result<()> {
+    if std::mem::take(running) && io::stderr().is_terminal() {
+        write!(io::stderr(), "\x1b]133;D;{status}\x07")?;
+    }
+    Ok(())
+}
+
 pub(super) fn interactive_loop(
     session: &mut Session,
     mut status: u8,
@@ -145,8 +152,15 @@ pub(super) fn interactive_loop(
     let mut previous_pasted = String::new();
     let mut previous_large_read = false;
     let mut marked = false;
+    let mut running = false;
     loop {
         if source.is_empty() {
+            // A single paste can yield multiple programs. Report its final
+            // status only when leaving the queue for the next prompt.
+            if paste_offset >= paste.len() || !editable_history.is_empty() {
+                finish_command_mark(&mut running, status)?;
+                marked = false;
+            }
             crate::session::trim_vec(&mut source);
             if let Some(command) = &mut session.current_command {
                 command.compact_idle_source();
@@ -236,7 +250,7 @@ pub(super) fn interactive_loop(
                 editor::Start::Command(
                     std::mem::take(&mut editable_history),
                     correction.take(),
-                    mark_prompt,
+                    mark_prompt.then_some(&mut running),
                 ),
                 source.is_empty(),
                 terminal_size,
@@ -489,9 +503,9 @@ pub(super) fn interactive_loop(
                     };
                     // Stop protecting edited rows before a child or nested
                     // read takes the terminal. Pair C with D after execution.
-                    let report = std::mem::take(&mut marked);
-                    if report {
+                    if marked && !running {
                         io::stderr().write_all(b"\x1b]133;C\x07")?;
+                        running = true;
                     }
                     if let Some(p) = session.get("PS0").filter(|p| !p.is_empty()) {
                         stderr_text!("{}", prompt::render_text(session, p, status));
@@ -530,9 +544,6 @@ pub(super) fn interactive_loop(
                         | Flow::Exit(s) => s,
                         _ => 1,
                     };
-                    if report && io::stderr().is_terminal() {
-                        write!(io::stderr(), "\x1b]133;D;{status}\x07")?;
-                    }
                     correction = session
                         .command_watch
                         .take()
@@ -551,6 +562,7 @@ pub(super) fn interactive_loop(
                         session.finish_history_line();
                     }
                     if session.onecmd || matches!(flow, Flow::Exit(_) | Flow::Return(_)) {
+                        finish_command_mark(&mut running, status)?;
                         return Ok(status);
                     }
                 }
@@ -584,6 +596,7 @@ pub(super) fn interactive_loop(
             }
         }
         if !more && !startup::defer_interactive_exit(session, startup::ExitReason::Eof) {
+            finish_command_mark(&mut running, status)?;
             return Ok(startup::logout(session, status, status));
         }
         source.clear();

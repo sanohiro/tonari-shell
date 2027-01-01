@@ -21,6 +21,10 @@ key or paste still needs repainting before the decoder waits again.
 After a shell binding, re-read the terminal size. In
 `test_resize_mark_during_binding` a nested `read -e` consumed SIGWINCH
 and the restored 40-cell draft otherwise stayed on one row at width 30.
+In `test_resize_marks_cover_one_submission`, a paste ending in `false`
+must yield D;1 after the last program. Closing at the first program
+gave D;0. Ctrl-X Ctrl-E and vi v must carry the external editor's C
+through execution. A second C/D pair loses the output association in bcon.
 See [PTY measurements](benchmarks.md#marked-resize) and
 [coverage](compatibility.md#marked-resize).
 
@@ -39,6 +43,10 @@ bcon と kitty ではプロンプトと入力開始に印を付け、切れた�
 `test_resize_mark_during_binding` では入れ子の `read -e` が SIGWINCH を
 消費し、30 桁に縮めても元の 40 セルが 1 行に描かれた。キー割り当てから
 戻った時点で端末サイズを再取得する。
+`test_resize_marks_cover_one_submission` では貼り付けの最初のコマンドで
+閉じると、末尾が `false` でも D;0 になった。最後まで待って D;1 を返す。
+Ctrl-X Ctrl-E と vi の v では外部エディターに渡す時点の C を実行まで
+引き継ぐ。C/D を二度出すと bcon で出力とプロンプトの対応が失われる。
 [計測](benchmarks.md#marked-resize)・[確認範囲](compatibility.md#marked-resize)を参照。
 
 ## 2026-12-30 · Remembering the substitution delimiter / 置換の終端を記憶する
