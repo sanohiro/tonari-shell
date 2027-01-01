@@ -149,14 +149,14 @@ impl Screen {
         let mut limit = usize::MAX;
         let (pos, caret) = loop {
             self.output.clear();
-            let mut pos = self.prompt.draw(prompt, self.width, &mut self.output);
+            let mut pos = self.prompt.paint(prompt, self.width, &mut self.output);
             let width = self.width;
             let rows = self.height.saturating_sub(pos.row + 3).clamp(1, 16);
             // Reserve one cell for each truncation mark on a single-row viewport.
             // A full prompt would leave no place for the caret or its draft.
             if pos.row >= self.height || pos.col + 2 >= width * rows {
                 self.output.clear();
-                pos = Position::default();
+                pos = self.prompt.paint("", self.width, &mut self.output);
             }
             let available = width * rows - pos.col;
             let marks = available >= 4;
@@ -211,6 +211,7 @@ impl Screen {
             }
             limit = budget.saturating_sub(rows.max(budget / 4));
         };
+        self.prompt.pending_mark = false;
         if !self.view.image.is_empty() && self.output == self.view.image {
             self.output.clear();
             move_to(

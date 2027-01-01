@@ -144,6 +144,7 @@ pub(super) fn interactive_loop(
     let mut paste_recorded = false;
     let mut previous_pasted = String::new();
     let mut previous_large_read = false;
+    let mut marked = false;
     loop {
         if source.is_empty() {
             crate::session::trim_vec(&mut source);
@@ -177,9 +178,11 @@ pub(super) fn interactive_loop(
         } else {
             session.refresh_terminal_size()
         };
+        let mut hook_marks_prompt = false;
         if source.is_empty() && !queued {
             for hook in session.array_values("PROMPT_COMMAND") {
                 if !hook.is_empty() {
+                    hook_marks_prompt |= hook.contains("133;");
                     session.jobs.running_prompt_hook = true;
                     let flow = eval_text(session, &hook, status);
                     session.jobs.running_prompt_hook = false;
@@ -210,12 +213,31 @@ pub(super) fn interactive_loop(
             paste_offset += size;
             Ok(Some(true))
         } else if line_editing {
+            // These terminals keep a marked prompt fixed during reflow.
+            // Let existing shell integration own the entire marker sequence.
+            let mark_prompt = source.is_empty()
+                && !hook_marks_prompt
+                && (matches!(
+                    session.scalar_setting("TERM_PROGRAM").as_deref(),
+                    Some("bcon" | "kitty")
+                ) || session.scalar_setting("TERM").as_deref() == Some("xterm-kitty"))
+                && !prompt.contains("\x1b]133;")
+                && !session
+                    .scalar_setting("PS0")
+                    .is_some_and(|s| s.contains("133;"));
+            if source.is_empty() {
+                marked = mark_prompt;
+            }
             match editor::line(
                 &prompt,
                 &mut history,
                 session,
                 status,
-                editor::Start::Command(std::mem::take(&mut editable_history), correction.take()),
+                editor::Start::Command(
+                    std::mem::take(&mut editable_history),
+                    correction.take(),
+                    mark_prompt,
+                ),
                 source.is_empty(),
                 terminal_size,
             ) {
@@ -465,6 +487,12 @@ pub(super) fn interactive_loop(
                     } else {
                         session.begin_history_line(text)
                     };
+                    // Stop protecting edited rows before a child or nested
+                    // read takes the terminal. Pair C with D after execution.
+                    let report = std::mem::take(&mut marked);
+                    if report {
+                        io::stderr().write_all(b"\x1b]133;C\x07")?;
+                    }
                     if let Some(p) = session.get("PS0").filter(|p| !p.is_empty()) {
                         stderr_text!("{}", prompt::render_text(session, p, status));
                     }
@@ -502,6 +530,9 @@ pub(super) fn interactive_loop(
                         | Flow::Exit(s) => s,
                         _ => 1,
                     };
+                    if report && io::stderr().is_terminal() {
+                        write!(io::stderr(), "\x1b]133;D;{status}\x07")?;
+                    }
                     correction = session
                         .command_watch
                         .take()

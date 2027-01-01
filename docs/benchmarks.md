@@ -1,5 +1,48 @@
 # Startup and execution / 起動と実行性能
 
+<a id="marked-resize"></a>
+## 2027-01-02 · Editing across width changes / 編集中の幅変更
+
+Apple M1, macOS arm64, rustc 1.100.1, `cargo build --release`,
+Bash 5.3.20. Run
+`python3.13 tools/bench_resize.py BASE FIRST target/release/tonari /opt/homebrew/bin/bash`.
+BASE is `c685fc67`. FIRST adds the initial bcon/kitty A mark and retains
+both redraws. The final editor refreshes A/B on width changes and skips
+the intermediate redraw at an idle key boundary. See the
+[screen witness](engineering-notes.md#marked-resize).
+
+48 rotating rounds, PTY with TERM_PROGRAM=bcon and syntax highlighting
+off. After `tonari$ echo `, time 43 individually echoed ASCII keys,
+then 50 → 30 → 50 → 80 → 37 → 100 three times from 80 columns.
+Time through the first visible suffix, count all bytes including later
+redraws. Median [range] over round means for typing and round medians
+for resize. Sizes are local Cargo binaries before distribution packaging.
+
+| Build / 版 | µs/key | B/43 keys | µs/resize | B/6 resizes | File / __text B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BASE | 41.13 [20.77–58.60] | 43 | 126.14 [50.19–189.58] | 776 | 3,388,400 / 3,063,164 |
+| FIRST | 41.98 [14.21–81.52] | 43 | 135.58 [55.33–188.90] | 776 | 3,388,400 / 3,064,956 |
+| Final / 最終版 | 40.85 [16.02–56.91] | 43 | 128.58 [58.62–198.77] | 484 | 3,388,400 / 3,065,084 |
+| Bash | 23.57 [13.68–53.86] | 43 | 128.39 [56.56–199.27] | 394 | — |
+
+Keep the single redraw for the repeatable 292 B saving per six changes.
+Timing ranges overlap. No speedup claim. Typing stays at one byte per
+key and misses the Bash target. An initial 11-round run during other
+tests gave 27.83 / 42.83 µs per key for BASE / revised. Use the longer
+isolated runs. Python 3.9 lacks `termios.tcsetwinsize` for the pager test.
+Use Python 3.13 for that suite.
+
+上のコマンドで版の順を交代し 48 回計測した。初版は開始の印だけを追加し
+二重描画を維持した。最終版は幅変更時に A/B を更新し、通常のキー待ちで
+中間描画を省く。強調表示を切り、43 キーを 1 文字ずつ応答まで測った後、
+上記の幅変更を 3 周した。末尾が最初に見えるまでの時間と後続分を含む
+全バイトを測る。表は各回の打鍵平均・幅変更中央値の中央値と範囲。
+サイズは配布用加工前のローカルビルド。6 回で毎回 292 B 減るため採用した。
+時間の範囲は重なり、高速化の断定はできない。打鍵は 1 B のままで Bash 比の
+目標は未達。他の試験と並行した 11 回では修正前と修正版が 27.83 / 42.83 µs
+だったため、単独で回数を増やした。Python 3.9 ではページャー試験の API が
+なく、3.13 を使用した。
+
 <a id="remember-subst-close"></a>
 ## 2026-12-30 · Carry the closing delimiter / 置換の終端を引き継ぐ
 

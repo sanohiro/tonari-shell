@@ -16550,6 +16550,151 @@ words(){ COMPREPLY=( $(compgen -W 'missing/ regular/ realdir/' -- "$2") ); }
             enter(b"\x1311\r")
             self.assertEqual((self.cwd / "result").read_text(), "<Example Home/item-11/>")
 
+    def test_resize_wrapped_draft_preserves_output(self):
+        # Replay actual PTY output. bcon splits hard rows above the edited
+        # region. A clipping terminal keeps one row even without a mark.
+        import unicodedata
+
+        def cells(s):
+            return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+
+        def wrap(s, width):
+            lines = [""]
+            for c in s:
+                if c == "\n" or cells(lines[-1]) + cells(c) > width:
+                    lines.append("")
+                if c != "\n":
+                    lines[-1] += c
+            return lines
+
+        def paint(data):
+            nonlocal row, anchor
+            for token in re.findall(r"\x1b\]133;[AB]\x07|\x1b\[\d*[ACDJ]|.", data.decode(), re.S):
+                if token == "\x1b]133;A\x07":
+                    anchor = row
+                elif token == "\x1b]133;B\x07":
+                    continue
+                elif token == "\x1b[J":
+                    del screen[row:]
+                    screen.append("")
+                elif token.startswith("\x1b["):
+                    if token.endswith("A"):
+                        row = max(0, row - int(token[2:-1]))
+                elif token == "\n":
+                    row += 1
+                    screen.append("")
+                elif token != "\r":
+                    screen[row] += token
+
+        draft = "echo 0123456789 abcdefghij ABCDEFGHIJ klmnopqrst"
+        for program in ("bcon", "kitty", "clip"):
+            for upper, text in (("", draft), ("dir/path", draft), ("", draft + " "),
+                                ("dir/path", draft + "\n" + "日本語の入力" * 4)):
+                with self.subTest(program=program, upper=upper, text=text):
+                    if program != "clip" and "\n" in text:
+                        upper = "directory/" * 4
+                    self.env["TERM_PROGRAM"] = program
+                    fd = self.terminal_session(editing=True)
+                    picker = text.endswith(" ")
+
+                    def resize(w):
+                        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, w, 0, 0))
+
+                    def receive(marker):
+                        data = self.read_until(fd, marker)
+                        while select.select([fd], [], [], 0.01)[0]:
+                            data += os.read(fd, 4096)
+                        return data
+
+                    resize(80)
+                    ps = upper + "\\n" if upper else ""
+                    setup = "complete -W 'alpha beta gamma' echo; " if picker else ""
+                    os.write(fd, f"{setup}PS1='{ps}host> '; echo KEEP\r".encode())
+                    data = receive(b"KEEP\r\n")
+                    screen, row, anchor = ["KEEP", ""], 1, None
+                    if b"host> " not in data.split(b"KEEP\r\n")[-1]:
+                        data += receive(b"host> ")
+                    paint(data.split(b"KEEP\r\n")[-1].split(b"\x1b[?2004h")[-1])
+                    os.write(fd, b"\x1b[200~" + text.encode() + b"\x1b[201~")
+                    paint(receive(text[-4:].encode()))
+                    if upper and text == draft:
+                        os.write(fd, b"\x02" * 3)
+                        paint(receive(b"\x1b[51C"))
+                    if picker:
+                        os.write(fd, b"\t\t")
+                        paint(receive(b"Enter insert"))
+                    copies = []
+                    for width in (50, 30, 50, 80, 37, 100):
+                        fixed = 0 if program == "clip" else row if anchor is None else anchor
+                        before = [part for s in screen[:fixed] for part in wrap(s, width)]
+                        row += len(before) - fixed
+                        screen = before + [wrap(s, width)[0] for s in screen[fixed:]]
+                        resize(width)
+                        frame = receive(b"Enter insert" if picker else b"host> ")
+                        paint(frame)
+                        shown = text + ("alpha " if picker else "")
+                        expected = ["KEEP"] + (wrap(upper, width) if upper else []) + wrap("host> " + shown, width - 1)
+                        if upper and text == draft:
+                            self.assertTrue(frame.endswith(f"\r\x1b[{51 % (width - 1)}C".encode()), frame)
+                        if picker:
+                            self.assertEqual(screen[:len(expected)], expected, width)
+                            self.assertIn("gamma", "".join(screen[len(expected):]))
+                            self.assertIn("Enter insert", screen[-1])
+                        else:
+                            self.assertEqual(screen, expected, width)
+                            copies.append(frame.count(b"host> "))
+                    if picker:
+                        os.write(fd, b"\x07")
+                        paint(receive(b"host> "))
+                        self.assertEqual(screen, ["KEEP", "host> " + text])
+                    else:
+                        self.assertEqual(copies, [1] * 6)
+                    if upper and text == draft:
+                        os.write(fd, b"X\r")
+                        receive(b"klmnopqXrst\r\n")
+
+    def test_resize_prompt_mark_ends_before_nested_editor(self):
+        self.env["TERM_PROGRAM"] = "bcon"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"echo previous; read -e -p 'input> ' x; false\r")
+        data = self.read_until(fd, b"\x1b[Jinput> ")
+        self.assertIn(b"\x1b]133;C\x07previous\r\n", data)
+        self.assertNotIn(b"\x1b]133;A", data)
+        os.write(fd, b"ok\r")
+        data = self.read_until(fd, PROMPT + b"\x1b]133;B\x07")
+        self.assertIn(b"\x1b]133;D;1\x07", data)
+        self.assertEqual(data.count(b"\x1b]133;A\x07"), 1)
+
+    def test_resize_mark_during_binding(self):
+        self.env["TERM_PROGRAM"] = "bcon"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"""bind -x '"\\C-g":echo previous; read -e -p "input> " x'\r""")
+        self.read_until(fd, PROMPT + b"\x1b]133;B\x07")
+        os.write(fd, b"echo " + b"x" * 24 + b"END")
+        self.read_until(fd, b"END")
+        os.write(fd, b"\x07")
+        data = self.read_until(fd, b"\x1b[Jinput> ")
+        self.assertIn(b"\x1b]133;C\x07previous\r\n", data)
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 30, 0, 0))
+        self.read_until(fd, b"input> ")
+        os.write(fd, b"ok\r")
+        data = self.read_until(fd, b"END")
+        self.assertIn(b"x" * 16 + b"\r\r\n" + b"x" * 8 + b"END", data)
+        self.assertIn(b"\x1b]133;D\x07", data)
+
+    def test_resize_prompt_mark_and_burst(self):
+        self.env["TERM_PROGRAM"] = "bcon"
+        fd = self.terminal_session(editing=True)
+        os.write(fd, b"PS1='\\[\\e]133;A\\a\\]host> '\r")
+        data = self.read_until(fd, b"\x07host> ")
+        self.assertEqual(data.count(b"\x1b]133;A\x07"), 1)
+        os.write(fd, b"echo " + b"x" * 60 + b"END")
+        self.read_until(fd, b"END")
+        for width in (50, 30, 50, 80, 37, 100):
+            fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, width, 0, 0))
+        os.write(fd, b"Z\r")
+        self.read_until(fd, b"\x1b[?2004l" + b"x" * 60 + b"ENDZ\r\n")
+
     def test_resize_leaves_upper_prompt_lines_in_place(self):
         import struct
 

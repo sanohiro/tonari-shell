@@ -1,5 +1,46 @@
 # Engineering notes / 開発知見
 
+<a id="marked-resize"></a>
+## 2027-01-02 · Resizing an edited command / 編集中の幅変更
+
+On macOS arm64, Tonari 1.0.3 at `c685fc67` with `PS1='host> '` and
+`echo 0123456789 abcdefghij ABCDEFGHIJ klmnopqrst` before Enter
+wrote 49 + 5 cells at width 50. At 30 it sent CR, CUU 1, ED 0 twice.
+Replaying the PTY bytes with bcon's unmarked editor rule left
+`host> echo 0123456789 abcdefgh` above the draft. The 49-cell hard
+row had split in two. CUU 2 would erase previous output on a clipping
+terminal. A cursor report alone cannot distinguish reflow above the
+prompt from reflow within it.
+
+bcon `8c834ba` (`Grid::edited_row`, `handle_osc_133`) fixes rows from A
+until C while reading keys. Mark the prompt and input on bcon and kitty,
+restore clipped upper prompt rows, and end the region before handing
+control to a command or callback. Keep conservative cursor movement
+elsewhere. At a key boundary resume the editing loop directly. A partial
+key or paste still needs repainting before the decoder waits again.
+After a shell binding, re-read the terminal size. In
+`test_resize_mark_during_binding` a nested `read -e` consumed SIGWINCH
+and the restored 40-cell draft otherwise stayed on one row at width 30.
+See [PTY measurements](benchmarks.md#marked-resize) and
+[coverage](compatibility.md#marked-resize).
+
+macOS arm64 の Tonari 1.0.3（`c685fc67`）で上記の入力を確定せずに
+80 → 50 → 30 桁と変更した。50 桁では 49 + 5 セル、30 桁では
+CR・1 行上移動・画面末尾までの消去を 2 回出力した。bcon の印なしの
+規則で PTY 出力を再生すると、49 セルの行が分割され、先頭 30 セルが
+残った。一律に 2 行戻ると切り取り型で直前の出力を消す。現在位置だけでは
+プロンプトより前の折り返しと入力内の折り返しを区別できない。
+
+bcon の上記実装ではキー入力中に A から C までの編集範囲が固定される。
+bcon と kitty ではプロンプトと入力開始に印を付け、切れた上段も復元する。
+コマンドやキー割り当てなどに端末を渡す前に編集範囲を閉じる。
+それ以外では上に戻る量を増やさない。通常のキー待ちでは編集ループで
+一度だけ描画し、キー列や貼り付けの途中では読み取り再開前にも描画する。
+`test_resize_mark_during_binding` では入れ子の `read -e` が SIGWINCH を
+消費し、30 桁に縮めても元の 40 セルが 1 行に描かれた。キー割り当てから
+戻った時点で端末サイズを再取得する。
+[計測](benchmarks.md#marked-resize)・[確認範囲](compatibility.md#marked-resize)を参照。
+
 ## 2026-12-30 · Remembering the substitution delimiter / 置換の終端を記憶する
 
 Following the [re2c state example](https://github.com/skvadrik/re2c/blob/4.2/examples/rust/state/push.re#L17-L69),
