@@ -125,6 +125,13 @@ pub(super) fn interactive(session: &mut Session, status: u8, editing: bool) -> i
     interactive_loop(session, status, editing, terminal_input)
 }
 
+fn finish_command_mark(running: &mut bool, status: u8) -> io::Result<()> {
+    if std::mem::take(running) && io::stderr().is_terminal() {
+        write!(io::stderr(), "\x1b]133;D;{status}\x07")?;
+    }
+    Ok(())
+}
+
 pub(super) fn interactive_loop(
     session: &mut Session,
     mut status: u8,
@@ -144,8 +151,16 @@ pub(super) fn interactive_loop(
     let mut paste_recorded = false;
     let mut previous_pasted = String::new();
     let mut previous_large_read = false;
+    let mut marked = false;
+    let mut running = false;
     loop {
         if source.is_empty() {
+            // A single paste can yield multiple programs. Report its final
+            // status only when leaving the queue for the next prompt.
+            if paste_offset >= paste.len() || !editable_history.is_empty() {
+                finish_command_mark(&mut running, status)?;
+                marked = false;
+            }
             crate::session::trim_vec(&mut source);
             if let Some(command) = &mut session.current_command {
                 command.compact_idle_source();
@@ -177,9 +192,11 @@ pub(super) fn interactive_loop(
         } else {
             session.refresh_terminal_size()
         };
+        let mut hook_marks_prompt = false;
         if source.is_empty() && !queued {
             for hook in session.array_values("PROMPT_COMMAND") {
                 if !hook.is_empty() {
+                    hook_marks_prompt |= hook.contains("133;");
                     session.jobs.running_prompt_hook = true;
                     let flow = eval_text(session, &hook, status);
                     session.jobs.running_prompt_hook = false;
@@ -210,12 +227,31 @@ pub(super) fn interactive_loop(
             paste_offset += size;
             Ok(Some(true))
         } else if line_editing {
+            // These terminals keep a marked prompt fixed during reflow.
+            // Let existing shell integration own the entire marker sequence.
+            let mark_prompt = source.is_empty()
+                && !hook_marks_prompt
+                && (matches!(
+                    session.scalar_setting("TERM_PROGRAM").as_deref(),
+                    Some("bcon" | "kitty")
+                ) || session.scalar_setting("TERM").as_deref() == Some("xterm-kitty"))
+                && !prompt.contains("\x1b]133;")
+                && !session
+                    .scalar_setting("PS0")
+                    .is_some_and(|s| s.contains("133;"));
+            if source.is_empty() {
+                marked = mark_prompt;
+            }
             match editor::line(
                 &prompt,
                 &mut history,
                 session,
                 status,
-                editor::Start::Command(std::mem::take(&mut editable_history), correction.take()),
+                editor::Start::Command(
+                    std::mem::take(&mut editable_history),
+                    correction.take(),
+                    mark_prompt.then_some(&mut running),
+                ),
                 source.is_empty(),
                 terminal_size,
             ) {
@@ -465,6 +501,12 @@ pub(super) fn interactive_loop(
                     } else {
                         session.begin_history_line(text)
                     };
+                    // Stop protecting edited rows before a child or nested
+                    // read takes the terminal. Pair C with D after execution.
+                    if marked && !running {
+                        io::stderr().write_all(b"\x1b]133;C\x07")?;
+                        running = true;
+                    }
                     if let Some(p) = session.get("PS0").filter(|p| !p.is_empty()) {
                         stderr_text!("{}", prompt::render_text(session, p, status));
                     }
@@ -520,6 +562,7 @@ pub(super) fn interactive_loop(
                         session.finish_history_line();
                     }
                     if session.onecmd || matches!(flow, Flow::Exit(_) | Flow::Return(_)) {
+                        finish_command_mark(&mut running, status)?;
                         return Ok(status);
                     }
                 }
@@ -553,6 +596,7 @@ pub(super) fn interactive_loop(
             }
         }
         if !more && !startup::defer_interactive_exit(session, startup::ExitReason::Eof) {
+            finish_command_mark(&mut running, status)?;
             return Ok(startup::logout(session, status, status));
         }
         source.clear();

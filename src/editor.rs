@@ -162,6 +162,10 @@ struct PromptFrame {
     // Rows of earlier prompt lines left in place by a resize. While set, only
     // the last line is drawn.
     retained: usize,
+    // A prompt mark makes bcon and kitty leave the edited rows to us.
+    // Refresh it on restart or width change, never on ordinary keystrokes.
+    mark: bool,
+    pending_mark: bool,
 }
 
 // The colors and link set by earlier prompt lines still apply to the last one.
@@ -187,6 +191,17 @@ fn active_styles(text: &str) -> String {
 }
 
 impl PromptFrame {
+    fn paint(&mut self, prompt: &str, width: usize, out: &mut String) -> Position {
+        if self.pending_mark {
+            out.push_str("\x1b]133;A\x07");
+        }
+        let pos = self.draw(prompt, width, out);
+        if self.pending_mark {
+            out.push_str("\x1b]133;B\x07");
+        }
+        pos
+    }
+
     fn draw(&mut self, prompt: &str, width: usize, out: &mut String) -> Position {
         let tail;
         let prompt = match memchr::memrchr(b'\n', prompt.as_bytes()) {
@@ -229,10 +244,28 @@ impl PromptFrame {
 }
 
 impl Screen {
+    // Like a submitted command, a callback can put another terminal into
+    // raw mode. End the edited region before handing over the terminal.
+    fn handoff(&self) -> io::Result<()> {
+        io::stderr().write_all(if self.prompt.mark {
+            b"\r\n\x1b]133;C\x07"
+        } else {
+            b"\r\n"
+        })
+    }
+
+    fn finish_handoff(&self) -> io::Result<()> {
+        if self.prompt.mark && io::IsTerminal::is_terminal(&io::stderr()) {
+            io::stderr().write_all(b"\x1b]133;D\x07")?;
+        }
+        Ok(())
+    }
+
     // Start the next frame on the current row with the complete prompt.
     fn restart(&mut self) {
         self.row = 0;
         self.prompt.retained = 0;
+        self.prompt.pending_mark = self.prompt.mark;
         self.tail = None;
         self.view.invalidate();
     }
@@ -242,7 +275,9 @@ impl Screen {
         self.row += std::mem::take(&mut self.prompt.retained);
         self.tail = None;
         self.view.invalidate();
-        self.draw("", "", 0, "")
+        self.draw("", "", 0, "")?;
+        self.prompt.pending_mark = self.prompt.mark;
+        Ok(())
     }
 
     fn list_choices(
@@ -387,7 +422,11 @@ impl Screen {
         };
         if rows > 0 && cols > 0 {
             let width = usable_columns(cols);
-            if width != self.width && !self.windowed {
+            // A marked editor owns even the upper prompt rows. They may
+            // have been clipped, so restore them on each width change.
+            if width != self.width && self.prompt.mark {
+                self.prompt.pending_mark = true;
+            } else if width != self.width && !self.windowed {
                 // A terminal may rewrap the earlier prompt lines, or clip them.
                 // Leave those lines in place and redraw from the last one, so
                 // that narrowing a window does not stack copies of the prompt.
@@ -496,7 +535,7 @@ impl Screen {
         }
         let out = &mut self.output;
         begin_redraw(out, self.row);
-        let mut pos = self.prompt.draw(prompt, self.width, out);
+        let mut pos = self.prompt.paint(prompt, self.width, out);
         self.syntax.draw(text, 0..cursor, self.width, out, &mut pos);
         let caret = pos;
         self.syntax
@@ -509,6 +548,7 @@ impl Screen {
         if pos.row >= self.height {
             return self.window_frame(prompt, text, cursor, suggestion);
         }
+        self.prompt.pending_mark = false;
         self.view.invalidate();
         self.windowed = false;
         if pos.row != caret.row || pos.col != caret.col {
@@ -858,7 +898,9 @@ impl KillRing {
 }
 
 pub enum Start<'a> {
-    Command(String, Option<correction::Watch>),
+    // When marked, tell the caller if an external editor already opened
+    // the command region before returning a line for execution.
+    Command(String, Option<correction::Watch>, Option<&'a mut bool>),
     Read { initial: &'a str, files_only: bool },
 }
 
@@ -1072,11 +1114,12 @@ fn read_trap(
 ) -> io::Result<Option<Input>> {
     // A handler may run another terminal program, including a nested read.
     drop(term.take());
-    io::stderr().write_all(b"\r\n")?;
+    screen.handoff()?;
     let flow = {
         let _deadline = crate::input_deadline(None);
         crate::traps::dispatch(session, status)
     };
+    screen.finish_handoff()?;
     if !matches!(flow, crate::Flow::Continue(_)) {
         return Ok(Some(Input::Control(flow)));
     }
@@ -1150,12 +1193,16 @@ pub fn line(
     let mut edit = EditorState::default();
     let mut mark = 0usize;
     let mut screen = Screen::new(terminal_size);
-    let (mut text, read, mut watch) = match start {
-        Start::Command(initial, watch) => (initial, None, watch),
+    let (mut text, read, mut watch, command_started) = match start {
+        Start::Command(initial, watch, started) => {
+            screen.prompt.mark = started.is_some();
+            screen.prompt.pending_mark = screen.prompt.mark;
+            (initial, None, watch, started)
+        }
         Start::Read {
             initial,
             files_only,
-        } => (initial.to_owned(), Some(files_only), None),
+        } => (initial.to_owned(), Some(files_only), None, None),
     };
     screen.syntax.command_prompt = read.is_none() && primary_prompt;
     screen.syntax.refresh(session);
@@ -1198,7 +1245,11 @@ pub fn line(
             }
         }
         if RESIZED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            // A queued edit can still describe the previous geometry.
             edit.middle = None;
+            edit.motion = false;
+            edit.appended = None;
+            edit.erased = None;
             screen.resize();
         }
         if let Some(state) = &mut search {
@@ -1483,6 +1534,17 @@ pub fn line(
         if page_drawn {
             picker::clear_choices(&mut screen)?;
         }
+        // At a key boundary the loop repaints the complete frame, including
+        // hints. Mid-sequence reads still need read_interrupted's immediate
+        // repaint before they resume waiting for the remaining bytes.
+        if next_key
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+            && RESIZED.load(std::sync::atomic::Ordering::Relaxed)
+            && !session.traps.terminal_pending()
+        {
+            continue 'editing;
+        }
         if next_key.is_err() && session.traps.terminal_pending() {
             tab_preview = None;
             menu = None;
@@ -1631,7 +1693,7 @@ pub fn line(
                     );
                 }
                 drop(term);
-                io::stderr().write_all(b"\r\n")?;
+                screen.handoff()?;
                 let flow = edit.execute_binding(
                     session,
                     &command,
@@ -1640,6 +1702,7 @@ pub fn line(
                     &mut cursor,
                     &mut mark,
                 );
+                screen.finish_handoff()?;
                 screen.syntax.refresh(session);
                 edit.last_argument = None;
                 edit.killing = false;
@@ -1653,6 +1716,8 @@ pub fn line(
                 }
                 term = Some(Terminal::enter(session)?);
                 screen.restart();
+                // A nested editor may have consumed the resize signal.
+                screen.resize();
                 continue;
             }
             Binding::Edit(a) => a,
@@ -2034,14 +2099,22 @@ pub fn line(
             }
             Action::EditAndExecute | Action::ViEditAndExecute => {
                 drop(term);
-                io::stderr().write_all(b"\r\n")?;
-                return Ok(editing::edit_and_execute(
+                screen.handoff()?;
+                let result = editing::edit_and_execute(
                     session,
                     text,
                     action == Action::ViEditAndExecute,
                     status,
                     keys.queued,
-                ));
+                );
+                if let Some(started) = command_started {
+                    if matches!(result, Input::Line(_)) {
+                        *started = true;
+                    } else {
+                        screen.finish_handoff()?;
+                    }
+                }
+                return Ok(result);
             }
             Action::ViCommand => {
                 session.bindings.map = Keymap::Command;

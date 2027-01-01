@@ -1,5 +1,38 @@
 # Bash compatibility audit / Bash 互換性の検証
 
+<a id="marked-resize"></a>
+## 2027-01-02 · Terminal reflow / 端末の折り返し直し
+
+Run `python3 tests/shell.py target/release/tonari -k resize`.
+For the [54-cell draft](engineering-notes.md#marked-resize), Bash 5.3.20
+on macOS arm64 sends the whole line without an explicit break at 50
+columns. Tonari reserves the last cell and uses hard line breaks. For
+`TERM_PROGRAM=bcon`, `TERM_PROGRAM=kitty` or `TERM=xterm-kitty`, the
+primary editor emits OSC 133 A/B and closes the edit with C before
+execution and D with the resulting status. The rendered prompt and
+literal markers in PS0 or PROMPT_COMMAND take precedence. Indirect
+markers from arbitrary hooks cannot be detected reliably.
+
+The PTY replay models marked reflow and clipping at 80 → 50 → 30 → 50
+→ 80 → 37 → 100, including an output sentinel, multiple prompt lines,
+Japanese, multiline paste, a moved caret and the completion picker.
+The tests also cover rapid changes and nested editors. No live Linux
+bcon or kitty session was available. A terminal that reflows edited
+rows despite the mark or lacks integration may still leave a prefix.
+
+上記コマンドで確認する。macOS arm64 の Bash 5.3.20 は 50 桁でも
+[54 セルの例](engineering-notes.md#marked-resize)を途中で改行せずに出力する。
+Tonari は右端を空け、明示的に改行する。上記の bcon・kitty 設定では
+主プロンプトに OSC 133 A/B、実行前に C、終了時に D と終了状態を出す。
+展開済みプロンプトや PS0・PROMPT_COMMAND の直接記述を優先する。
+関数などを介した任意の出力は確実には検出できない。
+
+PTY の出力を上記の幅で再生し、印を認識する折り返し型と切り取り型で
+直前の出力、複数行プロンプト、日本語、複数行貼り付け、途中のカーソル、
+補完候補を確認する。連続変更と入れ子の入力も別途試す。Linux の bcon と
+kitty の実機は未確認。印を無視して再分割する端末や連携のない端末では
+入力の一部が残る場合がある。
+
 ## 2026-12-30 · Continued history text / 履歴展開内の継続行
 
 In `tests/shell.py -k double_quote_continuation_inside_history`, `!!`
